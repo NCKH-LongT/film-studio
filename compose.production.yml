@@ -37,6 +37,8 @@ services:
     ports: !reset []
   web:
     <<: *app
+    environment:
+      FRONTEND_URL: ${FILM_FRONTEND_URL:-${FRONTEND_URL:?FRONTEND_URL or FILM_FRONTEND_URL is required}}
     ports: !override
       - "127.0.0.1:${FILM_WEB_HOST_PORT:-47180}:43180"
   ai-worker:

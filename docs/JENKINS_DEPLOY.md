@@ -56,6 +56,8 @@ server {
 
 Nếu đặt `FILM_WEB_HOST_PORT` trong credential, đổi cổng của `proxy_pass` tương ứng. Nếu Nginx chạy trong container, `127.0.0.1` là chính container Nginx; cho Nginx vào cùng mạng Compose rồi dùng `proxy_pass http://web:43180;` thay vì địa chỉ loopback.
 
+Với Nginx Proxy Manager trong container, cấu hình Proxy Host dùng **Scheme** `http`, **Forward Hostname/IP** `filmstudio-prod-web-1`, **Forward Port** `43180` sau khi cho Nginx vào mạng `filmstudio-prod_default`. Credential production phải đặt `FRONTEND_URL=https://<domain-thực-tế>` (hoặc `FILM_FRONTEND_URL`); web dùng origin này để kiểm tra các request POST sau reverse proxy. Nếu domain sai, đăng ký và đăng nhập sẽ trả `403 Origin mismatch`.
+
 Khi gặp 502/504, chạy trên host: `curl -I --max-time 5 http://127.0.0.1:47180/`, `docker ps --filter label=com.docker.compose.project=filmstudio-prod --format '{{.Names}} {{.Ports}}'`, `sudo nginx -t` và xem `error.log` của Nginx. Nếu `curl` trả `200` mà domain vẫn timeout, kiểm tra `proxy_pass` và vị trí chạy Nginx. Cảnh báo `next start` với `output: standalone` không phải nguyên nhân timeout; từ bản này web dùng chế độ build phù hợp với `next start`.
 
 ## Kiểm tra và khôi phục
