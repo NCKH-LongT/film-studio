@@ -135,6 +135,11 @@ NODE
       when {
         expression { (env.BRANCH_NAME ?: env.FILM_GIT_BRANCH) in ['main', 'origin/main', 'refs/heads/main', 'refs/remotes/origin/main'] }
       }
+      environment {
+        JWT_SECRET = credentials('filmstudio-prod-jwt-secret')
+        FILM_POSTGRES_PASSWORD = credentials('filmstudio-prod-postgres-password')
+        S3_SECRET_KEY = credentials('filmstudio-prod-s3-secret-key')
+      }
       steps {
         writeFile file: 'compose.production.generated.yml', text: '''
 x-app: &app
@@ -142,8 +147,16 @@ x-app: &app
   restart: unless-stopped
 x-backend: &backend
   <<: *app
-  env_file: !override
-    - "${FILM_PROD_ENV_FILE:?}"
+  env_file: !reset []
+x-backend-env: &backend-env
+  JWT_SECRET: "${JWT_SECRET:?}"
+  DATABASE_URL: "postgresql://film:${FILM_POSTGRES_PASSWORD:?}@postgres:5432/filmstudio?schema=public"
+  S3_ACCESS_KEY: "${FILM_S3_ACCESS_KEY:-filmstudio}"
+  S3_SECRET_KEY: "${S3_SECRET_KEY:?}"
+  S3_BUCKET: "${FILM_S3_BUCKET:-film-studio}"
+  FRONTEND_URL: "${FILM_FRONTEND_URL:-http://localhost:47180}"
+  ENABLE_PAID_PROVIDERS: "false"
+  MCP_LOCAL_DEV: "false"
 services:
   postgres:
     ports: !reset []
@@ -158,56 +171,46 @@ services:
     ports: !reset []
     restart: unless-stopped
     environment:
-      MINIO_ROOT_USER: "${S3_ACCESS_KEY:?}"
+      MINIO_ROOT_USER: "${FILM_S3_ACCESS_KEY:-filmstudio}"
       MINIO_ROOT_PASSWORD: "${S3_SECRET_KEY:?}"
   api:
     <<: *backend
     ports: !reset []
-    environment:
-      DATABASE_URL: "postgresql://film:${FILM_POSTGRES_PASSWORD:?}@postgres:5432/filmstudio?schema=public"
+    environment: *backend-env
   web:
     <<: *app
     ports: !override
       - "127.0.0.1:${FILM_WEB_HOST_PORT:-47180}:43180"
   ai-worker:
     <<: *backend
-    environment:
-      DATABASE_URL: "postgresql://film:${FILM_POSTGRES_PASSWORD:?}@postgres:5432/filmstudio?schema=public"
+    environment: *backend-env
   media-worker:
     <<: *backend
-    environment:
-      DATABASE_URL: "postgresql://film:${FILM_POSTGRES_PASSWORD:?}@postgres:5432/filmstudio?schema=public"
+    environment: *backend-env
   render-worker:
     <<: *backend
-    environment:
-      DATABASE_URL: "postgresql://film:${FILM_POSTGRES_PASSWORD:?}@postgres:5432/filmstudio?schema=public"
+    environment: *backend-env
 '''
         sh '''
           set +x
-          umask 077
-          secret_dir="${JENKINS_HOME:?Deploy must run on the Jenkins node with persistent storage}/filmstudio-prod"
-          mkdir -p "$secret_dir"
-          export FILM_PROD_ENV_FILE="$secret_dir/.env"
-          if [ ! -f "$FILM_PROD_ENV_FILE" ]; then
-            jwt_secret=$(openssl rand -hex 32)
-            postgres_password=$(openssl rand -hex 24)
-            s3_password=$(openssl rand -hex 24)
-            cat > "$FILM_PROD_ENV_FILE.tmp" <<EOF
-JWT_SECRET=$jwt_secret
-FILM_POSTGRES_PASSWORD=$postgres_password
-S3_ACCESS_KEY=filmstudio
-S3_SECRET_KEY=$s3_password
-S3_BUCKET=film-studio
-ENABLE_PAID_PROVIDERS=false
-MCP_LOCAL_DEV=false
-EOF
-            mv "$FILM_PROD_ENV_FILE.tmp" "$FILM_PROD_ENV_FILE"
+          if [ "${#JWT_SECRET}" -lt 32 ]; then
+            echo 'filmstudio-prod-jwt-secret must have at least 32 characters' >&2
+            exit 1
+          fi
+          case "$FILM_POSTGRES_PASSWORD" in
+            ''|*[!a-zA-Z0-9_-]*)
+              echo 'filmstudio-prod-postgres-password must use URL-safe letters, digits, underscores or hyphens' >&2
+              exit 1
+              ;;
+          esac
+          if [ "${#S3_SECRET_KEY}" -lt 8 ]; then
+            echo 'filmstudio-prod-s3-secret-key must have at least 8 characters' >&2
+            exit 1
           fi
           export FILM_DEPLOY_IMAGE_TAG="filmstudio-ci-$BUILD_NUMBER"
-          set -x
 
           production() {
-            docker compose --env-file "$FILM_PROD_ENV_FILE" -p filmstudio-prod \\
+            docker compose -p filmstudio-prod \\
               -f docker-compose.yml -f compose.production.generated.yml --profile app "$@"
           }
           production config --quiet
