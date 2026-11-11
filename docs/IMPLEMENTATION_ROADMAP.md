@@ -15,6 +15,7 @@
 - Secure storage upload, checksums, duplicate handling, file type guard.
 - Desktop Bridge folder watcher + outbox as an optional runtime.
 - MCP Gateway scaffolding with scoped tools for metadata and import batch; Work integration feature flagged until capabilities verified.
+- Add read-only `film_get_project_state` and `film_get_work_packet` prototypes so Work can discover the latest approved script and ongoing production tasks.
 **Exit:** Markdown+PNG from web/Bridge -> pending review -> approve -> persistent asset preview. Work metadata accepted and binary missing gracefully handled.
 
 ### M2 — Film Asset Studio
@@ -24,6 +25,7 @@
 
 ### M3 — Script Studio MVP
 - Film Bible, Episode/Scene/Shot structured editor, rich `@asset` mentions, autosave, versions.
+- Finish bidirectional Work MCP: durable project state/tasks, WorkSession, optimistic script patch proposals and Review Inbox, following `docs/CHATGPT_WORK_BIDIRECTIONAL_MCP.md`.
 - Story-first extraction and asset-first constrained story creation via mock provider.
 - Review generation proposals, script diff and impact viewer.
 **Exit:** one film EP01 with 3 scenes and 10 shots; all references remain valid after reload.
@@ -40,7 +42,8 @@
 **Exit:** first/last frames saved and linked for 3-shot sequence, no silent overwrite.
 
 ### M6 — Video Jobs
-- Verified Veo/Viggle provider adapters with capability checks; async queue/webhooks/polling, takes, reviews, extract frames.
+- Implement Kling 3.0 first/last-frame and Viggle H3 Reference-to-Video / Remix adapters per `docs/VIDEO_PROVIDERS_VIGGLE_KLING.md`.
+- Verified Veo/Viggle/Kling provider adapters with capability checks; async queue/webhooks/polling, takes, reviews, extract frames.
 **Exit:** at least 3 shots produce/receive candidate video and selection is preserved.
 
 ### M7 — Post-production
