@@ -104,33 +104,47 @@ check_endpoint() {
 database_login() {
   local tag="$1"
   compose "$tag" "$root" exec -T postgres sh -c \
-    'PGPASSWORD="$POSTGRES_PASSWORD" psql -h 127.0.0.1 -U film -d filmstudio -X -Atqc "SELECT 1" >/dev/null 2>&1'
+    'PGPASSWORD="$POSTGRES_PASSWORD" psql -h postgres -U film -d filmstudio -X -Atqc "SELECT 1" >/dev/null 2>&1'
+}
+app_database_login() {
+  local tag="$1"
+  compose "$tag" "$root" run --rm --no-deps api node -e '
+    const { PrismaClient } = require("@prisma/client");
+    const db = new PrismaClient();
+    db.$queryRawUnsafe("SELECT 1")
+      .catch(() => { process.exitCode = 1; })
+      .finally(() => db.$disconnect());
+  '
 }
 verify_database() {
-  local tag="$1" running
-  if database_login "$tag"; then
-    echo 'PostgreSQL credentials verified'
-    return 0
+  local tag="$1" running reconciled=false
+  if ! database_login "$tag"; then
+    if [[ -s "$root/.release-tag" ]]; then
+      echo 'PostgreSQL password does not match the existing volume; restore the password from the last successful release in filmstudio-prod-env' >&2
+      return 1
+    fi
+    running="$(compose "$tag" "$root" ps --status running --services)"
+    if grep -Eq '^(api|web|ai-worker|media-worker|render-worker)$' <<< "$running"; then
+      echo 'PostgreSQL password mismatch while production application containers are running; refusing automatic rotation' >&2
+      return 1
+    fi
+    if [[ "$(compose "$tag" "$root" exec -T postgres psql -U film -d filmstudio -X -Atqc "SELECT rolsuper FROM pg_roles WHERE rolname='film'" 2>/dev/null)" != t ]]; then
+      echo 'PostgreSQL password mismatch; local database superuser access is unavailable, so data was left unchanged' >&2
+      return 1
+    fi
+    compose "$tag" "$root" exec -T postgres sh -ec '
+      printf "ALTER ROLE film WITH PASSWORD '\''%s'\'';\n" "$POSTGRES_PASSWORD" |
+        psql -U film -d filmstudio -X -v ON_ERROR_STOP=1 -q >/dev/null
+    '
+    database_login "$tag" || { echo 'PostgreSQL password reconciliation did not pass network authentication' >&2; return 1; }
+    reconciled=true
   fi
-  if [[ -s "$root/.release-tag" ]]; then
-    echo 'PostgreSQL password does not match the existing volume; restore the password from the last successful release in filmstudio-prod-env' >&2
-    return 1
+  app_database_login "$tag" || { echo 'API container cannot authenticate to PostgreSQL with its DATABASE_URL; migration was not started' >&2; return 1; }
+  if [[ "$reconciled" == true ]]; then
+    echo 'PostgreSQL password reconciled for first release; API database connection verified; existing data preserved'
+  else
+    echo 'PostgreSQL and API database credentials verified'
   fi
-  running="$(compose "$tag" "$root" ps --status running --services)"
-  if grep -Eq '^(api|web|ai-worker|media-worker|render-worker)$' <<< "$running"; then
-    echo 'PostgreSQL password mismatch while production application containers are running; refusing automatic rotation' >&2
-    return 1
-  fi
-  if [[ "$(compose "$tag" "$root" exec -T postgres psql -U film -d filmstudio -X -Atqc "SELECT rolsuper FROM pg_roles WHERE rolname='film'" 2>/dev/null)" != t ]]; then
-    echo 'PostgreSQL password mismatch; local database superuser access is unavailable, so data was left unchanged' >&2
-    return 1
-  fi
-  compose "$tag" "$root" exec -T postgres sh -ec '
-    printf "ALTER ROLE film WITH PASSWORD '\''%s'\'';\n" "$POSTGRES_PASSWORD" |
-      psql -U film -d filmstudio -X -v ON_ERROR_STOP=1 -q >/dev/null
-  '
-  database_login "$tag" || { echo 'PostgreSQL password reconciliation did not pass TCP authentication' >&2; return 1; }
-  echo 'PostgreSQL password reconciled for first release; existing data preserved'
 }
 rollback() {
   [[ -f "$root/.pending-tag" ]] || { echo 'No pending release to roll back'; return 0; }
