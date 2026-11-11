@@ -43,7 +43,7 @@ try {
   for (const [name, value] of Object.entries({ client_id: registered.data.client_id, redirect_uri: redirect, response_type: 'code', code_challenge: challenge, code_challenge_method: 'S256', state: 'test-state', resource: `${origin}/mcp`, scope: 'film:read film:draft' })) authorize.searchParams.set(name, value);
   const page = await fetch(authorize);
   assert.equal(page.status, 200);
-  assert.ok((page.headers.get('content-security-policy') || '').includes(`form-action ${origin}`));
+  assert.doesNotMatch(page.headers.get('content-security-policy') || '', /form-action/);
   const pageHtml = await page.text();
   assert.ok(pageHtml.includes(`action="${origin}/oauth/authorize"`));
   const ticket = pageHtml.match(/name="ticket" value="([^"]+)"/)?.[1];
@@ -53,7 +53,7 @@ try {
   assert.match(await invalidTicket.text(), /Phiên kết nối đã hết hạn/);
   const badPassword = await fetch(gatewayUrl + '/oauth/authorize', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ ticket, email, password: 'incorrect-password', decision: 'approve' }), redirect: 'manual' });
   assert.equal(badPassword.status, 401);
-  assert.match(badPassword.headers.get('content-security-policy') || '', /form-action https:\/\//);
+  assert.doesNotMatch(badPassword.headers.get('content-security-policy') || '', /form-action/);
   assert.match(await badPassword.text(), /Thông tin đăng nhập không đúng/);
   const approved = await fetch(gatewayUrl + '/oauth/authorize', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ ticket, email, password, decision: 'approve' }), redirect: 'manual' });
   assert.equal(approved.status, 303);
