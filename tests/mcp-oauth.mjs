@@ -38,7 +38,8 @@ try {
   const badRedirect = await json('/oauth/register', { redirect_uris: ['https://attacker.example/callback'] });
   assert.equal(badRedirect.response.status, 400);
   const registration = await fetch(`${api}/v1/auth/register`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email, password, workspaceName: 'OAuth Test' }) });
-  assert.equal(registration.status, 201, await registration.text());
+  assert.equal(registration.status, 201, await registration.clone().text());
+  const registeredUserTokens = await registration.json();
   const authorize = new URL(gatewayUrl + '/oauth/authorize');
   for (const [name, value] of Object.entries({ client_id: registered.data.client_id, redirect_uri: redirect, response_type: 'code', code_challenge: challenge, code_challenge_method: 'S256', state: 'test-state', resource: `${origin}/mcp`, scope: 'film:read film:draft' })) authorize.searchParams.set(name, value);
   const page = await fetch(authorize);
@@ -90,7 +91,30 @@ try {
   assert.equal(refreshed.status, 200, await refreshed.clone().text());
   const next = await refreshed.json();
   assert.ok(next.access_token !== credentials.access_token);
-  console.log(JSON.stringify({ ok: true, checks: ['OAuth discovery', 'DCR redirect restriction', 'expired session message', 'login retry', 'authorization with Film Studio login', 'repeated approval redirects to same callback', 'PKCE token exchange', 'completed approval status', 'single-use code', 'MCP tool authentication', 'refresh token rotation'] }));
+  const sessionAuthorize = new URL(authorize);
+  sessionAuthorize.searchParams.set('state', 'session-state');
+  const sessionPage = await fetch(sessionAuthorize, { headers: { cookie: `film_refresh=${registeredUserTokens.refreshToken}` } });
+  assert.equal(sessionPage.status, 200);
+  const sessionHtml = await sessionPage.text();
+  assert.match(sessionHtml, /Tiếp tục bằng phiên web/);
+  const sessionTicket = sessionHtml.match(/name="ticket" value="([^"]+)"/)?.[1];
+  assert.ok(sessionTicket);
+  const sessionApproved = await fetch(gatewayUrl + '/oauth/authorize', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', cookie: `film_refresh=${registeredUserTokens.refreshToken}` }, body: new URLSearchParams({ ticket: sessionTicket, decision: 'approve-session' }), redirect: 'manual' });
+  assert.equal(sessionApproved.status, 303);
+  assert.ok(sessionApproved.headers.getSetCookie().some(value => value.startsWith('film_access=') && value.includes('HttpOnly') && value.includes('Secure')));
+  const browserRefreshCookie = sessionApproved.headers.getSetCookie().find(value => value.startsWith('film_refresh='));
+  const browserRefresh = browserRefreshCookie?.match(/^film_refresh=([^;]+)/)?.[1];
+  assert.ok(browserRefresh);
+  const oldBrowserToken = await fetch(`${api}/v1/auth/refresh`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ refreshToken: registeredUserTokens.refreshToken }) });
+  assert.equal(oldBrowserToken.status, 401);
+  const webStillLoggedIn = await fetch(`${api}/v1/auth/refresh`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ refreshToken: browserRefresh }) });
+  assert.equal(webStillLoggedIn.status, 201, await webStillLoggedIn.clone().text());
+  const sessionCallback = new URL(sessionApproved.headers.get('location'));
+  assert.equal(sessionCallback.searchParams.get('state'), 'session-state');
+  const sessionToken = await fetch(gatewayUrl + '/oauth/token', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ ...tokenRequest, code: sessionCallback.searchParams.get('code') }) });
+  assert.equal(sessionToken.status, 200, await sessionToken.clone().text());
+  assert.ok((await rpc((await sessionToken.json()).access_token, 'tools/list')).tools.length > 0);
+  console.log(JSON.stringify({ ok: true, checks: ['OAuth discovery', 'DCR redirect restriction', 'expired session message', 'login retry', 'authorization with Film Studio login', 'repeated approval redirects to same callback', 'PKCE token exchange', 'completed approval status', 'single-use code', 'MCP tool authentication', 'refresh token rotation', 'web session authorization with separate refresh tokens'] }));
 } finally {
   server?.kill('SIGTERM');
 }

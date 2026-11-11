@@ -38,6 +38,14 @@ export class StudioService {
     await this.db.refreshToken.update({ where: { id: existing.id }, data: { revokedAt: new Date() } });
     return this.tokens(existing.userId, existing.user.email);
   }
+  async authorizeMcp(refreshToken: string) {
+    const existing = await this.db.refreshToken.findUnique({ where: { hash: sha256(refreshToken) }, include: { user: true } });
+    if (!existing || existing.revokedAt || existing.expiresAt < new Date()) throw new UnauthorizedException('Invalid refresh token');
+    const updated = await this.db.refreshToken.updateMany({ where: { id: existing.id, revokedAt: null, expiresAt: { gt: new Date() } }, data: { revokedAt: new Date() } });
+    if (updated.count !== 1) throw new UnauthorizedException('Invalid refresh token');
+    const [web, mcp] = await Promise.all([this.tokens(existing.userId, existing.user.email), this.tokens(existing.userId, existing.user.email)]);
+    return { web, mcp };
+  }
   private async tokens(userId: string, email: string) {
     const accessToken = jwt.sign({ sub: userId, email }, this.secret(), { expiresIn: '15m' });
     const refreshToken = randomBytes(40).toString('base64url');
