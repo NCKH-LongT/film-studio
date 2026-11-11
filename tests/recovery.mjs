@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 
 const base = process.env.API_URL || 'http://localhost:43181';
-const compose = (...args) => execFileSync('docker', ['compose', '--profile', 'app', ...args], { stdio: 'pipe' });
+const run = promisify(execFile);
+const compose = (...args) => run('docker', ['compose', '--profile', 'app', ...args]);
 async function call(path, token, body, method = 'GET') {
-  const response = await fetch(`${base}/v1/${path}`, { method, headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...(body ? { 'content-type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined });
+  const response = await fetch(`${base}/v1/${path}`, { method, headers: { connection: 'close', ...(token ? { authorization: `Bearer ${token}` } : {}), ...(body ? { 'content-type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined });
   const data = await response.json();
   assert.ok(response.ok, `${path}: ${response.status} ${JSON.stringify(data)}`);
   return data;
@@ -17,11 +19,11 @@ const project = await call('projects', token, { workspaceId: me.memberships[0].w
 const episode = await call(`projects/${project.id}/episodes`, token, { number: 1, title: 'Episode' }, 'POST');
 const scene = await call(`episodes/${episode.id}/scenes`, token, { stableId: 'EP01-SC01', order: 1, title: 'Scene', content: { action: 'A quiet opening.' } }, 'POST');
 
-compose('stop', 'ai-worker');
+await compose('stop', 'ai-worker');
 try {
   const queued = await call(`projects/${project.id}/scenes/${scene.id}/suggestions`, token, { provider: 'mock', model: 'mock-text', instruction: 'Continue after restart', idempotencyKey: `recovery-${Date.now()}` }, 'POST');
   assert.equal(queued.status, 'QUEUED');
-  compose('start', 'ai-worker');
+  await compose('start', 'ai-worker');
   let result;
   for (let i = 0; i < 80; i++) {
     const jobs = await call(`projects/${project.id}/jobs`, token);
@@ -33,5 +35,5 @@ try {
   assert.match(result.result.text, /Continue after restart/);
   console.log(JSON.stringify({ ok: true, checks: ['job queued while worker stopped', 'worker restart', 'job completed'] }));
 } finally {
-  compose('start', 'ai-worker');
+  await compose('start', 'ai-worker');
 }
