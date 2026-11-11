@@ -1,0 +1,46 @@
+import { Worker } from 'bullmq';
+import { PrismaClient } from '@prisma/client';
+import { GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { createHash } from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Readable } from 'node:stream';
+
+const ffmpeg=require('ffmpeg-static') as string,ffprobe=require('ffprobe-static').path as string,exec=promisify(execFile),db=new PrismaClient();
+const u=new URL(process.env.REDIS_URL||'redis://localhost:43183');
+const s3=new S3Client({region:'us-east-1',endpoint:process.env.S3_ENDPOINT||'http://localhost:43190',forcePathStyle:true,credentials:{accessKeyId:process.env.S3_ACCESS_KEY||'filmdev',secretAccessKey:process.env.S3_SECRET_KEY||'filmdevpassword'}});
+const bucket=process.env.S3_BUCKET||'film-studio';
+async function download(key:string){const o=await s3.send(new GetObjectCommand({Bucket:bucket,Key:key}));const chunks:Buffer[]=[];for await(const c of o.Body as Readable)chunks.push(Buffer.from(c));return Buffer.concat(chunks);}
+function srtTime(seconds:number){const ms=Math.round(seconds*1000),h=Math.floor(ms/3600000),m=Math.floor(ms%3600000/60000),s=Math.floor(ms%60000/1000),n=ms%1000;return `${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')},${String(n).padStart(3,'0')}`;}
+async function render(renderJobId:string){
+  const job=await db.renderJob.findUnique({where:{id:renderJobId},include:{timelineVersion:true}});if(!job)return;if(job.status==='READY')return;
+  await db.renderJob.update({where:{id:renderJobId},data:{status:'PROCESSING'}});
+  const tracks=job.timelineVersion.tracks as {clips:{takeId:string;trimStartSec:number;durationSec:number}[];subtitles?:{startSec:number;endSec:number;text:string}[]};
+  const dir=await mkdtemp(join(tmpdir(),'film-render-'));
+  try {
+    const ratio=job.timelineVersion.aspectRatio,width=ratio==='9:16'?360:640,height=ratio==='9:16'?640:360,fps=job.timelineVersion.fps;
+    const list:string[]=[];let expected=0;
+    for(let i=0;i<tracks.clips.length;i++){
+      const clip=tracks.clips[i]!,take=await db.videoTake.findUnique({where:{id:clip.takeId}});if(!take||take.status!=='APPROVED')throw new Error('Timeline contains unapproved take');
+      const source=join(dir,`source-${i}.mp4`),normalized=join(dir,`clip-${i}.mp4`);await writeFile(source,await download(take.storageKey));
+      await exec(ffmpeg,['-hide_banner','-loglevel','error','-ss',String(clip.trimStartSec),'-i',source,'-f','lavfi','-i','anullsrc=channel_layout=stereo:sample_rate=48000','-t',String(clip.durationSec),'-map','0:v:0','-map','1:a:0','-vf',`scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,setsar=1`,'-r',String(fps),'-c:v','libx264','-preset','veryfast','-crf','25','-pix_fmt','yuv420p','-c:a','aac','-ar','48000','-ac','2','-shortest','-y',normalized],{timeout:120000});
+      list.push(`file '${normalized}'`);expected+=clip.durationSec;
+    }
+    const listFile=join(dir,'list.txt'),output=join(dir,'film.mp4');await writeFile(listFile,list.join('\n'));
+    await exec(ffmpeg,['-hide_banner','-loglevel','error','-f','concat','-safe','0','-i',listFile,'-c','copy','-movflags','+faststart','-y',output],{timeout:180000});
+    const probe=await exec(ffprobe,['-v','error','-show_entries','format=duration','-of','json',output],{timeout:30000});const duration=Number(JSON.parse(probe.stdout).format.duration);
+    if(!Number.isFinite(duration)||Math.abs(duration-expected)>Math.max(1.5,tracks.clips.length*0.2))throw new Error(`Render duration mismatch: expected ${expected}, got ${duration}`);
+    const bytes=await readFile(output),checksum=createHash('sha256').update(bytes).digest('hex'),key=`renders/${job.projectId}/${renderJobId}/${checksum}.mp4`;
+    await s3.send(new PutObjectCommand({Bucket:bucket,Key:key,Body:bytes,ContentType:'video/mp4',Metadata:{sha256:checksum}}));
+    let subtitleKey:string|undefined;
+    if(tracks.subtitles?.length){const text=tracks.subtitles.map((s,i)=>`${i+1}\n${srtTime(s.startSec)} --> ${srtTime(s.endSec)}\n${s.text.replace(/[\r\n]+/g,' ')}\n`).join('\n');subtitleKey=`renders/${job.projectId}/${renderJobId}/subtitles.srt`;await s3.send(new PutObjectCommand({Bucket:bucket,Key:subtitleKey,Body:Buffer.from(text),ContentType:'text/plain; charset=utf-8'}));}
+    await db.renderJob.update({where:{id:renderJobId},data:{status:'READY',storageKey:key,subtitleKey,sha256:checksum,durationSec:duration}});
+  }catch(error){await db.renderJob.update({where:{id:renderJobId},data:{status:'FAILED',error:error instanceof Error?error.message:String(error)}});throw error;}
+  finally{await rm(dir,{recursive:true,force:true});}
+}
+const worker=new Worker('film-renders',async job=>render(job.data.renderJobId),{connection:{host:u.hostname,port:Number(u.port||6379)},concurrency:1});
+worker.on('failed',(job,error)=>console.error(`Render ${job?.id} failed: ${error.message}`));console.log('Render worker ready');
+process.on('SIGINT',async()=>{await worker.close();await db.$disconnect();process.exit(0);});

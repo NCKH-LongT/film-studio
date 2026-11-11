@@ -1,0 +1,46 @@
+import { BadRequestException, Body, Controller, Get, Headers, Inject, Param, Post, Put, Res, UploadedFile, UseInterceptors } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import type { Request, Response } from 'express';
+import { Readable } from 'node:stream';
+import { StudioService } from './studio.service';
+
+@Controller()
+export class StudioController {
+  constructor(@Inject(StudioService) private studio: StudioService) {}
+  private user(auth?: string) { return this.studio.actor(auth).sub; }
+
+  @Get('health') health() { return { ok: true, service: 'film-studio-api' }; }
+  @Post('auth/register') register(@Body() b: { email: string; password: string; workspaceName: string }) { return this.studio.register(b.email, b.password, b.workspaceName); }
+  @Post('auth/login') login(@Body() b: { email: string; password: string }) { return this.studio.login(b.email, b.password); }
+  @Post('auth/refresh') refresh(@Body() b: { refreshToken: string }) { return this.studio.refresh(b.refreshToken); }
+  @Post('bridge/pair/start') pairStart(@Headers('authorization') a: string, @Body() b: { workspaceId: string }) { return this.studio.startBridgePair(this.user(a), b.workspaceId); }
+  @Post('bridge/pair/complete') pairComplete(@Body() b: { code: string; name: string }) { return this.studio.completeBridgePair(b.code, b.name); }
+  @Post('bridge/devices/:id/revoke') revokeBridge(@Headers('authorization') a: string, @Param('id') id: string) { return this.studio.revokeBridge(this.user(a), id); }
+  @Get('auth/me') me(@Headers('authorization') a?: string) { return this.studio.me(this.user(a)); }
+
+  @Get('projects') projects(@Headers('authorization') a?: string) { return this.studio.listProjects(this.user(a)); }
+  @Post('projects') createProject(@Headers('authorization') a: string, @Body() b: { workspaceId: string; name: string; language?: string; aspectRatio?: string }) { return this.studio.createProject(this.user(a), b.workspaceId, b); }
+  @Get('projects/:id') project(@Headers('authorization') a: string, @Param('id') id: string) { return this.studio.getProject(this.user(a), id); }
+  @Put('projects/:id/bible') bible(@Headers('authorization') a: string, @Param('id') id: string, @Body() b: unknown) { return this.studio.updateBible(this.user(a), id, b); }
+  @Get('projects/:id/assets') assets(@Headers('authorization') a: string, @Param('id') id: string) { return this.studio.listAssets(this.user(a), id); }
+  @Post('projects/:id/assets') createAsset(@Headers('authorization') a: string, @Param('id') id: string, @Body() b: unknown) { return this.studio.createAsset(this.user(a), id, b); }
+  @Get('assets/versions/:id/media') async media(@Headers('authorization') a: string, @Param('id') id: string, @Res() res: Response) {
+    const object = await this.studio.object(this.user(a), id);
+    res.setHeader('Content-Type', object.ContentType || 'application/octet-stream');
+    res.setHeader('Cache-Control', 'private, max-age=300');
+    (object.Body as Readable).pipe(res);
+  }
+
+  @Get('projects/:id/imports') batches(@Headers('authorization') a: string, @Param('id') id: string) { return this.studio.listBatches(this.user(a), id); }
+  @Post('projects/:id/imports') createBatch(@Headers('authorization') a: string, @Param('id') id: string, @Body() b: { sourceType: string; idempotencyKey: string }) { return this.studio.createBatch(this.user(a), id, b.sourceType, b.idempotencyKey); }
+  @Post('projects/:id/import-zip') @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 50 * 1048576 } })) importZip(@Headers('authorization') a: string, @Param('id') id: string, @UploadedFile() file: Express.Multer.File) { return this.studio.importZip(this.user(a), id, file); }
+  @Post('imports/batches/:id/items') addItem(@Headers('authorization') a: string, @Param('id') id: string, @Body() b: any) { return this.studio.addItem(this.user(a), id, b); }
+  @Post('imports/items/:id/upload') @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 50 * 1048576 } })) upload(@Headers('authorization') a: string, @Param('id') id: string, @UploadedFile() file: Express.Multer.File) { return this.studio.uploadItem(this.user(a), id, file); }
+  @Get('imports/items/:id/media') async importMedia(@Headers('authorization') a: string, @Param('id') id: string, @Res() res: Response) {
+    const object = await this.studio.importObject(this.user(a), id);
+    res.setHeader('Content-Type', object.ContentType || 'application/octet-stream');
+    res.setHeader('Cache-Control', 'private, no-store');
+    (object.Body as Readable).pipe(res);
+  }
+  @Post('imports/items/:id/review') review(@Headers('authorization') a: string, @Param('id') id: string, @Body() b: { action: 'approve'|'reject' }) { if (!['approve','reject'].includes(b.action)) throw new BadRequestException(); return this.studio.reviewItem(this.user(a), id, b.action); }
+}

@@ -1,0 +1,86 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: film
+      POSTGRES_PASSWORD: film_dev_only
+      POSTGRES_DB: filmstudio
+    ports: ["43182:5432"]
+    volumes: ["postgres_data:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U film -d filmstudio"]
+      interval: 5s
+      retries: 20
+  redis:
+    image: redis:7-alpine
+    ports: ["43183:6379"]
+    volumes: ["redis_data:/data"]
+  minio:
+    image: pgsty/silo:RELEASE.2026-11-09T00-00-00Z
+    command: server /data --console-address :9001
+    environment:
+      MINIO_ROOT_USER: filmdev
+      MINIO_ROOT_PASSWORD: filmdevpassword
+    ports: ["43190:9000", "43191:9001"]
+    volumes: ["minio_data:/data"]
+  api:
+    profiles: ["app"]
+    image: film-studio:local
+    build: .
+    command: ["sh", "-c", "pnpm db:migrate && pnpm --filter @film/api start"]
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://film:film_dev_only@postgres:5432/filmstudio?schema=public
+      REDIS_URL: redis://redis:6379
+      S3_ENDPOINT: http://minio:9000
+    ports: ["43181:43181"]
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_started }
+      minio: { condition: service_started }
+  web:
+    profiles: ["app"]
+    image: film-studio:local
+    pull_policy: never
+    command: ["pnpm", "--filter", "@film/web", "start"]
+    environment:
+      API_URL: http://api:43181
+      NODE_ENV: production
+    ports: ["43180:43180"]
+    depends_on: [api]
+  ai-worker:
+    profiles: ["app"]
+    image: film-studio:local
+    pull_policy: never
+    command: ["pnpm", "--filter", "@film/ai-worker", "start"]
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://film:film_dev_only@postgres:5432/filmstudio?schema=public
+      REDIS_URL: redis://redis:6379
+    depends_on: [api]
+  media-worker:
+    profiles: ["app"]
+    image: film-studio:local
+    pull_policy: never
+    command: ["pnpm", "--filter", "@film/media-worker", "start"]
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://film:film_dev_only@postgres:5432/filmstudio?schema=public
+      REDIS_URL: redis://redis:6379
+      S3_ENDPOINT: http://minio:9000
+    depends_on: [api]
+  render-worker:
+    profiles: ["app"]
+    image: film-studio:local
+    pull_policy: never
+    command: ["pnpm", "--filter", "@film/render-worker", "start"]
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://film:film_dev_only@postgres:5432/filmstudio?schema=public
+      REDIS_URL: redis://redis:6379
+      S3_ENDPOINT: http://minio:9000
+    depends_on: [api]
+volumes:
+  postgres_data:
+  redis_data:
+  minio_data:

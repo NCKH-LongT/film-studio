@@ -1,0 +1,8 @@
+{
+  "name": "@film/web",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": { "dev": "next dev --port 43180", "build": "next build", "start": "next start --port 43180", "typecheck": "tsc --noEmit" },
+  "dependencies": { "next": "16.4.6", "react": "19.3.1", "react-dom": "19.3.1", "@film/schemas": "workspace:*" },
+  "devDependencies": { "typescript": "^5.9.0", "@types/node": "^22.15.0", "@types/react": "^19.0.0", "@types/react-dom": "^19.0.0" }
+}

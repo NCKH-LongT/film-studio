@@ -1,0 +1,194 @@
+import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
+import { AssetType, Prisma, Role } from '@prisma/client';
+import { CreateBucketCommand, GetObjectCommand, HeadBucketCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { assetInput, exportManifest, parseAssetDocument, projectInput, safeRelativePath, sha256 } from '@film/schemas';
+import { compare, hash } from 'bcryptjs';
+import jwt from 'jsonwebtoken';
+import { randomBytes } from 'node:crypto';
+import { Db } from './db';
+import { readZip } from './zip';
+
+type Actor = { sub: string; email: string };
+const rank: Record<Role, number> = { VIEWER: 0, REVIEWER: 1, EDITOR: 2, OWNER: 3 };
+
+@Injectable()
+export class StudioService {
+  private s3 = new S3Client({ region: 'us-east-1', endpoint: process.env.S3_ENDPOINT || 'http://localhost:43190', forcePathStyle: true, credentials: { accessKeyId: process.env.S3_ACCESS_KEY || 'filmdev', secretAccessKey: process.env.S3_SECRET_KEY || 'filmdevpassword' } });
+  private bucket = process.env.S3_BUCKET || 'film-studio';
+  constructor(@Inject(Db) private db: Db) {}
+
+  private secret() { const s = process.env.JWT_SECRET; if (!s || s.length < 32) throw new Error('JWT_SECRET must have at least 32 characters'); return s; }
+  async register(email: string, password: string, name: string) {
+    email = email.trim().toLowerCase();
+    if (!/^\S+@\S+\.\S+$/.test(email) || password.length < 10 || !name.trim()) throw new BadRequestException('Valid email, 10-character password and workspace name required');
+    const existing = await this.db.user.findUnique({ where: { email } });
+    if (existing) throw new ConflictException('Email already registered');
+    const user = await this.db.user.create({ data: { email, passwordHash: await hash(password, 12), memberships: { create: { role: 'OWNER', workspace: { create: { name: name.trim() } } } } }, include: { memberships: true } });
+    return this.tokens(user.id, user.email);
+  }
+  async login(email: string, password: string) {
+    const user = await this.db.user.findUnique({ where: { email: email.trim().toLowerCase() } });
+    if (!user || !(await compare(password, user.passwordHash))) throw new UnauthorizedException('Invalid credentials');
+    return this.tokens(user.id, user.email);
+  }
+  async refresh(token: string) {
+    const key = sha256(token);
+    const existing = await this.db.refreshToken.findUnique({ where: { hash: key }, include: { user: true } });
+    if (!existing || existing.revokedAt || existing.expiresAt < new Date()) throw new UnauthorizedException('Invalid refresh token');
+    await this.db.refreshToken.update({ where: { id: existing.id }, data: { revokedAt: new Date() } });
+    return this.tokens(existing.userId, existing.user.email);
+  }
+  private async tokens(userId: string, email: string) {
+    const accessToken = jwt.sign({ sub: userId, email }, this.secret(), { expiresIn: '15m' });
+    const refreshToken = randomBytes(40).toString('base64url');
+    await this.db.refreshToken.create({ data: { userId, hash: sha256(refreshToken), expiresAt: new Date(Date.now() + 30 * 86400000) } });
+    return { accessToken, refreshToken };
+  }
+  actor(header?: string): Actor { try { return jwt.verify((header || '').replace(/^Bearer /, ''), this.secret()) as Actor; } catch { throw new UnauthorizedException(); } }
+  async member(userId: string, workspaceId: string, min: Role = 'VIEWER') {
+    const m = await this.db.workspaceMember.findUnique({ where: { userId_workspaceId: { userId, workspaceId } } });
+    if (!m || rank[m.role] < rank[min]) throw new ForbiddenException();
+    return m;
+  }
+  async project(userId: string, projectId: string, min: Role = 'VIEWER') {
+    const project = await this.db.project.findUnique({ where: { id: projectId } });
+    if (!project) throw new NotFoundException('Project not found');
+    await this.member(userId, project.workspaceId, min);
+    return project;
+  }
+  async me(userId: string) { return this.db.user.findUnique({ where: { id: userId }, select: { id: true, email: true, memberships: { include: { workspace: true } } } }); }
+  async listProjects(userId: string) { return this.db.project.findMany({ where: { workspace: { members: { some: { userId } } } }, orderBy: { updatedAt: 'desc' } }); }
+  async createProject(userId: string, workspaceId: string, raw: unknown) { await this.member(userId, workspaceId, 'EDITOR'); const input = projectInput.parse(raw); return this.db.project.create({ data: { workspaceId, ...input } }); }
+  async getProject(userId: string, id: string) { await this.project(userId, id); return this.db.project.findUnique({ where: { id }, include: { episodes: { orderBy: { number: 'asc' } }, _count: { select: { assets: true, imports: true, jobs: true } } } }); }
+  async updateBible(userId: string, id: string, bible: unknown) { await this.project(userId, id, 'EDITOR'); return this.db.project.update({ where: { id }, data: { bible: bible as Prisma.InputJsonValue } }); }
+
+  async listAssets(userId: string, projectId: string) { await this.project(userId, projectId); return this.db.asset.findMany({ where: { projectId }, include: { versions: { orderBy: { versionNo: 'desc' }, take: 5 } }, orderBy: { createdAt: 'desc' } }); }
+  async createAsset(userId: string, projectId: string, raw: unknown) {
+    await this.project(userId, projectId, 'EDITOR'); const x = assetInput.parse(raw);
+    return this.db.asset.create({ data: { projectId, logicalId: x.logicalId, type: x.type as AssetType, name: x.name, description: x.description, versions: { create: { versionNo: 1, metadata: x.metadata as Prisma.InputJsonValue, sha256: sha256(JSON.stringify(x)), sourceKind: 'manual' } } }, include: { versions: true } });
+  }
+
+  async createBatch(userId: string, projectId: string, sourceType: string, idempotencyKey: string) {
+    await this.project(userId, projectId, 'EDITOR');
+    if (!['web','bridge','mcp'].includes(sourceType) || !idempotencyKey || idempotencyKey.length < 8) throw new BadRequestException('Invalid batch');
+    return this.db.importBatch.upsert({ where: { projectId_sourceType_idempotencyKey: { projectId, sourceType, idempotencyKey } }, update: {}, create: { projectId, sourceType, idempotencyKey } });
+  }
+  async listBatches(userId: string, projectId: string) { await this.project(userId, projectId); return this.db.importBatch.findMany({ where: { projectId }, include: { items: true }, orderBy: { createdAt: 'desc' } }); }
+  async importZip(userId: string, projectId: string, file: Express.Multer.File) {
+    await this.project(userId, projectId, 'EDITOR');
+    if (!file?.buffer || file.size > 50 * 1048576) throw new BadRequestException('ZIP missing or too large');
+    const archive = await readZip(file.buffer);
+    const manifestPath = [...archive.keys()].find(path => path === 'manifests/export-manifest.json' || path.endsWith('/manifests/export-manifest.json'));
+    const prefix = manifestPath?.slice(0, -'manifests/export-manifest.json'.length) || '';
+    const files = new Map([...archive].filter(([path]) => path.startsWith(prefix)).map(([path, body]) => [path.slice(prefix.length), body]));
+    const rawManifest = files.get('manifests/export-manifest.json');
+    if (!rawManifest) throw new BadRequestException('ZIP needs manifests/export-manifest.json');
+    let manifest: ReturnType<typeof exportManifest.parse>;
+    try { manifest = exportManifest.parse(JSON.parse(rawManifest.toString('utf8'))); } catch { throw new BadRequestException('Invalid export manifest'); }
+    const groups = new Map<string, typeof manifest.items>();
+    for (const entry of manifest.items) {
+      try { safeRelativePath(entry.path); } catch { throw new BadRequestException('Unsafe manifest path'); }
+      if (!files.has(entry.path)) throw new BadRequestException(`Missing file: ${entry.path}`);
+      groups.set(entry.logicalId, [...(groups.get(entry.logicalId) || []), entry]);
+    }
+    const batch = await this.createBatch(userId, projectId, 'web', manifest.exportId);
+    for (const [logicalId, entries] of groups) {
+      const mdEntry = entries.find(e => /\.(md|json|ya?ml)$/i.test(e.path));
+      const imageEntry = entries.find(e => /\.(png|jpe?g|webp)$/i.test(e.path));
+      let parsed: ReturnType<typeof parseAssetDocument> | null = null;
+      if (mdEntry) { try { parsed = parseAssetDocument(mdEntry.path, files.get(mdEntry.path)!.toString('utf8')); } catch { throw new BadRequestException('Invalid asset document'); } }
+      if (parsed && parsed.id !== logicalId) throw new BadRequestException(`ID mismatch: ${logicalId}`);
+      const type = (parsed?.type || entries[0]?.type || 'IMAGE').replace(/_image$/i,'').toUpperCase();
+      if (!Object.values(AssetType).includes(type as AssetType)) throw new BadRequestException(`Unsupported asset type: ${type}`);
+      const item = await this.addItem(userId, batch.id, { logicalId, type, name: parsed?.name || logicalId, markdown: parsed?.markdown, metadata: parsed?.data || {}, requiresBinary: !!imageEntry || !!parsed?.images && Object.keys(parsed.images).length > 0 });
+      if (imageEntry) {
+        const body = files.get(imageEntry.path)!;
+        await this.uploadItem(userId, item.id, { buffer: body, size: body.length, originalname: imageEntry.path } as Express.Multer.File);
+      }
+    }
+    return this.db.importBatch.findUnique({ where: { id: batch.id }, include: { items: true } });
+  }
+  async addItem(userId: string, batchId: string, input: { logicalId: string; type: string; name: string; markdown?: string; metadata?: Record<string, unknown>; requiresBinary?: boolean; path?: string }) {
+    const batch = await this.db.importBatch.findUnique({ where: { id: batchId } }); if (!batch) throw new NotFoundException();
+    await this.project(userId, batch.projectId, 'EDITOR');
+    if (!/^[A-Za-z0-9_-]{2,80}$/.test(input.logicalId) || !input.name || !input.type) throw new BadRequestException('Invalid import item');
+    if (input.path) { try { safeRelativePath(input.path); } catch { throw new BadRequestException('Unsafe import path'); } }
+    if (input.path && /\.(json|ya?ml)$/i.test(input.path)) {
+      let parsed: ReturnType<typeof parseAssetDocument>;
+      try { parsed = parseAssetDocument(input.path, input.markdown || ''); } catch { throw new BadRequestException('Invalid JSON/YAML asset document'); }
+      if (parsed.id !== input.logicalId || parsed.type.toUpperCase() !== input.type.toUpperCase()) throw new BadRequestException('Asset document ID/type mismatch');
+      input = { ...input, name: parsed.name, markdown: parsed.markdown, metadata: parsed.data, requiresBinary: input.requiresBinary || !!parsed.images && Object.keys(parsed.images).length > 0 };
+    }
+    const existing = await this.db.importItem.findFirst({ where: { batchId, logicalId: input.logicalId } });
+    if (existing) {
+      if (existing.name !== input.name || existing.type !== input.type || existing.markdown !== (input.markdown || null)) throw new ConflictException('Export ID already contains a different item');
+      return existing;
+    }
+    const metadata = input.metadata || {};
+    const contentSha = sha256(JSON.stringify({ logicalId: input.logicalId, type: input.type, name: input.name, markdown: input.markdown || '', metadata }));
+    return this.db.importItem.upsert({ where: { batchId_logicalId_contentSha: { batchId, logicalId: input.logicalId, contentSha } }, update: {}, create: { batchId, logicalId: input.logicalId, type: input.type, name: input.name, markdown: input.markdown, normalizedData: metadata as Prisma.InputJsonValue, contentSha, mediaState: input.requiresBinary ? 'PENDING_BINARY' : 'NONE' } });
+  }
+  private async ensureBucket() { try { await this.s3.send(new HeadBucketCommand({ Bucket: this.bucket })); } catch { await this.s3.send(new CreateBucketCommand({ Bucket: this.bucket })); } }
+  async uploadItem(userId: string, itemId: string, file: Express.Multer.File) {
+    const item = await this.db.importItem.findUnique({ where: { id: itemId }, include: { batch: true } }); if (!item) throw new NotFoundException();
+    await this.project(userId, item.batch.projectId, 'EDITOR');
+    if (!file || file.size > Number(process.env.MAX_UPLOAD_MB || 50) * 1048576) throw new BadRequestException('File missing or too large');
+    const b = file.buffer; const png = b.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])); const jpg = b.subarray(0,3).equals(Buffer.from([255,216,255])); const webp = b.toString('ascii',0,4)==='RIFF' && b.toString('ascii',8,12)==='WEBP';
+    if (!png && !jpg && !webp) throw new BadRequestException('Only PNG, JPEG and WebP images are supported here');
+    const mime = png ? 'image/png' : jpg ? 'image/jpeg' : 'image/webp'; const checksum = sha256(b); const key = `imports/${item.batch.projectId}/${item.id}/${checksum}`;
+    if (item.storageKey === key) return item;
+    if (item.storageKey) throw new ConflictException('Import item already has different binary');
+    await this.ensureBucket(); await this.s3.send(new PutObjectCommand({ Bucket: this.bucket, Key: key, Body: b, ContentType: mime, Metadata: { sha256: checksum } }));
+    return this.db.importItem.update({ where: { id: itemId }, data: { storageKey: key, mediaState: 'READY', contentSha: sha256(item.contentSha + checksum) } });
+  }
+  async reviewItem(userId: string, itemId: string, action: 'approve'|'reject') {
+    const item = await this.db.importItem.findUnique({ where: { id: itemId }, include: { batch: true } }); if (!item) throw new NotFoundException();
+    await this.project(userId, item.batch.projectId, 'REVIEWER');
+    if (item.reviewStatus !== 'PENDING') throw new ConflictException('Item already reviewed');
+    if (action === 'reject') return this.db.importItem.update({ where: { id: itemId }, data: { reviewStatus: 'REJECTED' } });
+    if (item.mediaState === 'PENDING_BINARY') throw new BadRequestException('Image file required before approval');
+    const type = item.type.toUpperCase(); if (!Object.values(AssetType).includes(type as AssetType)) throw new BadRequestException('Unsupported asset type');
+    return this.db.$transaction(async tx => {
+      let asset = await tx.asset.findUnique({ where: { projectId_logicalId: { projectId: item.batch.projectId, logicalId: item.logicalId } }, include: { versions: { orderBy: { versionNo: 'desc' }, take: 1 } } });
+      if (!asset) asset = await tx.asset.create({ data: { projectId: item.batch.projectId, logicalId: item.logicalId, type: type as AssetType, name: item.name }, include: { versions: { orderBy: { versionNo: 'desc' }, take: 1 } } });
+      const last = asset.versions[0];
+      if (last?.sha256 !== item.contentSha) {
+        const v = await tx.assetVersion.create({ data: { assetId: asset.id, versionNo: (last?.versionNo || 0) + 1, metadata: item.normalizedData as Prisma.InputJsonValue, markdown: item.markdown, storageKey: item.storageKey, sha256: item.contentSha, sourceKind: item.batch.sourceType, sourceItemId: item.id } });
+        await tx.asset.update({ where: { id: asset.id }, data: { masterVersionId: v.id, name: item.name } });
+      }
+      await tx.importItem.update({ where: { id: itemId }, data: { reviewStatus: 'APPROVED' } });
+      return { assetId: asset.id, versionNo: (last?.versionNo || 0) + (last?.sha256 === item.contentSha ? 0 : 1) };
+    });
+  }
+  async object(userId: string, versionId: string) {
+    const version = await this.db.assetVersion.findUnique({ where: { id: versionId }, include: { asset: true } }); if (!version?.storageKey) throw new NotFoundException();
+    await this.project(userId, version.asset.projectId);
+    return this.s3.send(new GetObjectCommand({ Bucket: this.bucket, Key: version.storageKey }));
+  }
+  async importObject(userId: string, itemId: string) {
+    const item = await this.db.importItem.findUnique({ where: { id: itemId }, include: { batch: true } }); if (!item?.storageKey) throw new NotFoundException();
+    await this.project(userId, item.batch.projectId);
+    return this.s3.send(new GetObjectCommand({ Bucket: this.bucket, Key: item.storageKey }));
+  }
+  async startBridgePair(userId: string, workspaceId: string) {
+    await this.member(userId, workspaceId, 'OWNER');
+    const code = randomBytes(8).toString('hex').toUpperCase();
+    const expiresAt = new Date(Date.now() + Number(process.env.BRIDGE_PAIR_TTL || 600) * 1000);
+    await this.db.bridgePairCode.create({ data: { workspaceId, actorUserId: userId, codeHash: sha256(code), expiresAt } });
+    return { code, expiresAt };
+  }
+  async completeBridgePair(code: string, name: string) {
+    const pair = await this.db.bridgePairCode.findUnique({ where: { codeHash: sha256(code.trim().toUpperCase()) } });
+    if (!pair || pair.usedAt || pair.expiresAt < new Date() || !name?.trim()) throw new BadRequestException('Invalid or expired pairing code');
+    const device = await this.db.importDevice.create({ data: { workspaceId: pair.workspaceId, actorUserId: pair.actorUserId, name: name.trim(), tokenHash: sha256(randomBytes(40)) } });
+    const token = jwt.sign({ sub: pair.actorUserId, workspaceId: pair.workspaceId, deviceId: device.id }, this.secret(), { expiresIn: '30d' });
+    await this.db.importDevice.update({ where: { id: device.id }, data: { tokenHash: sha256(token) } });
+    await this.db.bridgePairCode.update({ where: { id: pair.id }, data: { usedAt: new Date() } });
+    return { deviceId: device.id, token, workspaceId: pair.workspaceId };
+  }
+  async revokeBridge(userId: string, deviceId: string) {
+    const device = await this.db.importDevice.findUnique({ where: { id: deviceId } }); if (!device) throw new NotFoundException();
+    await this.member(userId, device.workspaceId, 'OWNER');
+    return this.db.importDevice.update({ where: { id: deviceId }, data: { revokedAt: new Date() }, select: { id: true, revokedAt: true } });
+  }
+}

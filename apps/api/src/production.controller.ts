@@ -1,0 +1,25 @@
+import { Body, Controller, Get, Headers, Inject, Param, Post, Put, Query } from '@nestjs/common';
+import { StudioService } from './studio.service';
+import { ProductionService } from './production.service';
+
+@Controller()
+export class ProductionController {
+  constructor(@Inject(StudioService) private studio: StudioService, @Inject(ProductionService) private production: ProductionService) {}
+  private user(a: string) { return this.studio.actor(a).sub; }
+  @Get('projects/:id/episodes') episodes(@Headers('authorization') a: string, @Param('id') id: string) { return this.production.episodes(this.user(a), id); }
+  @Post('projects/:id/episodes') createEpisode(@Headers('authorization') a: string, @Param('id') id: string, @Body() b: { number: number; title: string }) { return this.production.createEpisode(this.user(a), id, b); }
+  @Post('episodes/:id/scenes') createScene(@Headers('authorization') a: string, @Param('id') id: string, @Body() b: unknown) { return this.production.createScene(this.user(a), id, b); }
+  @Put('scenes/:id') updateScene(@Headers('authorization') a: string, @Param('id') id: string, @Body() b: { expectedRevision: number; title?: string; content?: Record<string, unknown> }) { return this.production.updateScene(this.user(a), id, b); }
+  @Post('scenes/:id/shots') createShot(@Headers('authorization') a: string, @Param('id') id: string, @Body() b: unknown) { return this.production.createShot(this.user(a), id, b); }
+  @Post('scenes/:id/assets') linkAsset(@Headers('authorization') a: string, @Param('id') id: string, @Body() b: { assetVersionId: string; role: string }) { return this.production.linkAsset(this.user(a), id, b); }
+  @Post('episodes/:id/approve') approveEpisode(@Headers('authorization') a: string, @Param('id') id: string) { return this.production.approveEpisode(this.user(a), id); }
+  @Get('projects/:id/state') projectState(@Headers('authorization') a: string, @Param('id') id: string) { return this.production.projectState(this.user(a), id); }
+  @Get('projects/:id/work-packet') workPacket(@Headers('authorization') a: string, @Param('id') id: string, @Query('sceneId') sceneId: string) { return this.production.workPacket(this.user(a), id, sceneId); }
+  @Post('projects/:id/work-sessions') startSession(@Headers('authorization') a: string, @Param('id') id: string, @Body() b: { sceneId: string }) { return this.production.startSession(this.user(a), id, b.sceneId); }
+  @Post('work-sessions/:id/patches') submitPatch(@Headers('authorization') a: string, @Param('id') id: string, @Body() b: any) { return this.production.submitPatch(this.user(a), id, b); }
+  @Get('projects/:id/proposals') proposals(@Headers('authorization') a: string, @Param('id') id: string) { return this.production.proposals(this.user(a), id); }
+  @Post('proposals/:id/review') reviewProposal(@Headers('authorization') a: string, @Param('id') id: string, @Body() b: { action: 'approve'|'reject' }) { return this.production.reviewProposal(this.user(a), id, b.action); }
+  @Get('shots/:id/frames') frames(@Headers('authorization') a: string, @Param('id') id: string) { return this.production.frames(this.user(a), id); }
+  @Post('shots/:id/frames') linkFrame(@Headers('authorization') a: string, @Param('id') id: string, @Body() b: { role: 'first'|'last'; assetVersionId: string }) { return this.production.linkFrame(this.user(a), id, b.role, b.assetVersionId); }
+  @Post('shots/:id/continue-from/:previousId') continueFrame(@Headers('authorization') a: string, @Param('id') id: string, @Param('previousId') previousId: string) { return this.production.continueFrame(this.user(a), previousId, id); }
+}

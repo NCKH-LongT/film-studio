@@ -1,0 +1,18 @@
+packages:
+  - apps/*
+  - packages/*
+allowBuilds:
+  "@prisma/client": true
+  "@prisma/engines": true
+  "@scarf/scarf": false
+  esbuild: true
+  prisma: true
+  msgpackr-extract: false
+  ffmpeg-static: true
+minimumReleaseAgeExclude:
+  - "@ai-sdk/anthropic@4.0.102"
+  - "@ai-sdk/gateway@4.0.142"
+  - "@ai-sdk/google@4.0.117"
+  - "@ai-sdk/provider-utils@5.0.79"
+  - "@ai-sdk/xai@5.0.43"
+  - ai@7.0.169

@@ -1,0 +1,37 @@
+{
+  "name": "film-studio",
+  "private": true,
+  "packageManager": "pnpm@12.18.0",
+  "scripts": {
+    "dev": "turbo dev --filter=@film/api --filter=@film/web --filter=@film/ai-worker --filter=@film/media-worker --filter=@film/render-worker",
+    "build": "turbo build",
+    "typecheck": "turbo typecheck",
+    "test": "vitest run",
+    "test:smoke": "node tests/smoke.mjs",
+    "test:production": "node tests/production.mjs",
+    "test:episode": "node tests/episode.mjs",
+    "test:zip": "node tests/zip-import.mjs",
+    "test:bridge": "node tests/bridge.mjs",
+    "test:generation": "node tests/generation.mjs",
+    "test:frames": "node tests/frames.mjs",
+    "test:video": "node tests/video.mjs",
+    "test:render": "node tests/render.mjs",
+    "test:recovery": "node tests/recovery.mjs",
+    "db:generate": "prisma generate",
+    "db:migrate": "prisma migrate deploy",
+    "db:dev": "prisma migrate dev",
+    "check": "pnpm typecheck && pnpm test && pnpm build"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "prisma": "6.19.0",
+    "turbo": "^2.5.0",
+    "typescript": "^5.9.0",
+    "vitest": "^3.2.0"
+  },
+  "dependencies": {
+    "@prisma/client": "6.19.0"
+  }
+}

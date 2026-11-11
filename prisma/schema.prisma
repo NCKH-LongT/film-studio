@@ -1,0 +1,377 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  OWNER
+  EDITOR
+  REVIEWER
+  VIEWER
+}
+enum ReviewStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  INVALID
+}
+enum MediaState {
+  NONE
+  PENDING_BINARY
+  READY
+}
+enum AssetType {
+  CHARACTER
+  PROP
+  LOCATION
+  COSTUME
+  IMAGE
+  AUDIO
+  VIDEO
+}
+enum JobStatus {
+  QUEUED
+  PROCESSING
+  READY
+  REVIEW
+  APPROVED
+  REJECTED
+  FAILED
+  STALE
+}
+
+model User {
+  id String @id @default(cuid())
+  email String @unique
+  passwordHash String
+  createdAt DateTime @default(now())
+  memberships WorkspaceMember[]
+  refreshTokens RefreshToken[]
+}
+
+model RefreshToken {
+  id String @id @default(cuid())
+  userId String
+  hash String @unique
+  expiresAt DateTime
+  revokedAt DateTime?
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model Workspace {
+  id String @id @default(cuid())
+  name String
+  createdAt DateTime @default(now())
+  members WorkspaceMember[]
+  projects Project[]
+  devices ImportDevice[]
+  pairCodes BridgePairCode[]
+}
+
+model WorkspaceMember {
+  userId String
+  workspaceId String
+  role Role
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  @@id([userId, workspaceId])
+}
+
+model Project {
+  id String @id @default(cuid())
+  workspaceId String
+  name String
+  language String @default("vi")
+  aspectRatio String @default("16:9")
+  bible Json?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  workspace Workspace @relation(fields: [workspaceId], references: [id])
+  assets Asset[]
+  episodes Episode[]
+  imports ImportBatch[]
+  jobs GenerationJob[]
+  timelines TimelineVersion[]
+  renders RenderJob[]
+  workSessions WorkSession[]
+}
+
+model Asset {
+  id String @id @default(cuid())
+  projectId String
+  logicalId String
+  type AssetType
+  name String
+  description String @default("")
+  masterVersionId String?
+  createdAt DateTime @default(now())
+  project Project @relation(fields: [projectId], references: [id])
+  versions AssetVersion[]
+  links StoryAssetLink[]
+  @@unique([projectId, logicalId])
+}
+
+model AssetVersion {
+  id String @id @default(cuid())
+  assetId String
+  versionNo Int
+  metadata Json
+  markdown String?
+  storageKey String?
+  sha256 String
+  sourceKind String
+  sourceItemId String?
+  approvedAt DateTime @default(now())
+  asset Asset @relation(fields: [assetId], references: [id])
+  links StoryAssetLink[]
+  @@unique([assetId, versionNo])
+  @@index([sha256])
+}
+
+model ImportDevice {
+  id String @id @default(cuid())
+  workspaceId String
+  name String
+  actorUserId String
+  tokenHash String @unique
+  revokedAt DateTime?
+  createdAt DateTime @default(now())
+  workspace Workspace @relation(fields: [workspaceId], references: [id])
+}
+
+model BridgePairCode {
+  id String @id @default(cuid())
+  workspaceId String
+  actorUserId String
+  codeHash String @unique
+  expiresAt DateTime
+  usedAt DateTime?
+  workspace Workspace @relation(fields: [workspaceId], references: [id])
+}
+
+model ImportBatch {
+  id String @id @default(cuid())
+  projectId String
+  sourceType String
+  idempotencyKey String
+  status String @default("OPEN")
+  createdAt DateTime @default(now())
+  project Project @relation(fields: [projectId], references: [id])
+  items ImportItem[]
+  @@unique([projectId, sourceType, idempotencyKey])
+}
+
+model ImportItem {
+  id String @id @default(cuid())
+  batchId String
+  logicalId String
+  type String
+  schemaVersion String @default("1.0")
+  name String
+  normalizedData Json
+  markdown String?
+  contentSha String
+  storageKey String?
+  mediaState MediaState @default(NONE)
+  reviewStatus ReviewStatus @default(PENDING)
+  error String?
+  createdAt DateTime @default(now())
+  batch ImportBatch @relation(fields: [batchId], references: [id])
+  @@unique([batchId, logicalId, contentSha])
+}
+
+model Episode {
+  id String @id @default(cuid())
+  projectId String
+  number Int
+  title String
+  createdAt DateTime @default(now())
+  project Project @relation(fields: [projectId], references: [id])
+  versions ScriptVersion[]
+  scenes Scene[]
+  @@unique([projectId, number])
+}
+
+model ScriptVersion {
+  id String @id @default(cuid())
+  episodeId String
+  versionNo Int
+  markdown String
+  structuredJson Json
+  status ReviewStatus @default(PENDING)
+  parentVersionId String?
+  createdAt DateTime @default(now())
+  episode Episode @relation(fields: [episodeId], references: [id])
+  @@unique([episodeId, versionNo])
+}
+
+model Scene {
+  id String @id @default(cuid())
+  episodeId String
+  stableId String
+  order Int
+  title String
+  content Json
+  revision Int @default(1)
+  updatedAt DateTime @updatedAt
+  episode Episode @relation(fields: [episodeId], references: [id])
+  shots Shot[]
+  links StoryAssetLink[]
+  @@unique([episodeId, stableId])
+}
+
+model Shot {
+  id String @id @default(cuid())
+  sceneId String
+  stableId String
+  order Int
+  content Json
+  status JobStatus @default(READY)
+  approvedVideoTakeId String?
+  scene Scene @relation(fields: [sceneId], references: [id])
+  links StoryAssetLink[]
+  frames ShotFrame[]
+  outgoingFrameDependencies FrameDependency[] @relation("frameFrom")
+  incomingFrameDependencies FrameDependency[] @relation("frameTo")
+  takes VideoTake[]
+  @@unique([sceneId, stableId])
+}
+
+model StoryAssetLink {
+  id String @id @default(cuid())
+  sceneId String?
+  shotId String?
+  assetId String
+  assetVersionId String
+  role String
+  scene Scene? @relation(fields: [sceneId], references: [id])
+  shot Shot? @relation(fields: [shotId], references: [id])
+  asset Asset @relation(fields: [assetId], references: [id])
+  assetVersion AssetVersion @relation(fields: [assetVersionId], references: [id])
+}
+
+model WorkSession {
+  id String @id @default(cuid())
+  projectId String
+  actorUserId String
+  scope Json
+  baseRevision String
+  snapshotHash String
+  expiresAt DateTime
+  project Project @relation(fields: [projectId], references: [id])
+  proposals ScriptChangeProposal[]
+}
+
+model ScriptChangeProposal {
+  id String @id @default(cuid())
+  workSessionId String
+  baseRevision String
+  patch Json
+  summary String
+  idempotencyKey String
+  status ReviewStatus @default(PENDING)
+  createdAt DateTime @default(now())
+  workSession WorkSession @relation(fields: [workSessionId], references: [id])
+  @@unique([workSessionId, idempotencyKey])
+}
+
+model ShotFrame {
+  id String @id @default(cuid())
+  shotId String
+  role String
+  assetVersionId String
+  status JobStatus @default(READY)
+  shot Shot @relation(fields: [shotId], references: [id])
+  @@unique([shotId, role])
+}
+
+model FrameDependency {
+  id String @id @default(cuid())
+  fromShotId String
+  toShotId String
+  sourceRole String
+  targetRole String
+  fromShot Shot @relation("frameFrom", fields: [fromShotId], references: [id])
+  toShot Shot @relation("frameTo", fields: [toShotId], references: [id])
+  @@unique([fromShotId, toShotId, sourceRole, targetRole])
+}
+
+model VideoTake {
+  id String @id @default(cuid())
+  shotId String
+  storageKey String
+  sha256 String
+  durationSec Float?
+  status ReviewStatus @default(PENDING)
+  createdAt DateTime @default(now())
+  shot Shot @relation(fields: [shotId], references: [id])
+}
+
+model GenerationJob {
+  id String @id @default(cuid())
+  projectId String
+  targetType String
+  targetId String
+  provider String
+  model String
+  workflow String
+  input Json
+  result Json?
+  providerJobId String?
+  status JobStatus @default(QUEUED)
+  error String?
+  estimatedCost Decimal? @db.Decimal(12, 4)
+  actualCost Decimal? @db.Decimal(12, 4)
+  idempotencyKey String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  project Project @relation(fields: [projectId], references: [id])
+  @@unique([projectId, idempotencyKey])
+}
+
+model TimelineVersion {
+  id String @id @default(cuid())
+  projectId String
+  versionNo Int
+  fps Int @default(24)
+  aspectRatio String @default("16:9")
+  tracks Json
+  status ReviewStatus @default(PENDING)
+  createdAt DateTime @default(now())
+  project Project @relation(fields: [projectId], references: [id])
+  renders RenderJob[]
+  @@unique([projectId, versionNo])
+}
+
+model RenderJob {
+  id String @id @default(cuid())
+  projectId String
+  timelineVersionId String
+  status JobStatus @default(QUEUED)
+  storageKey String?
+  subtitleKey String?
+  sha256 String?
+  durationSec Float?
+  error String?
+  idempotencyKey String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  project Project @relation(fields: [projectId], references: [id])
+  timelineVersion TimelineVersion @relation(fields: [timelineVersionId], references: [id])
+  @@unique([projectId, idempotencyKey])
+}
+
+model AuditLog {
+  id String @id @default(cuid())
+  workspaceId String
+  actorId String?
+  action String
+  targetId String?
+  details Json?
+  createdAt DateTime @default(now())
+  @@index([workspaceId, createdAt])
+}

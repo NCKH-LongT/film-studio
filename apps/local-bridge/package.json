@@ -1,0 +1,8 @@
+{
+  "name": "@film/local-bridge",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": { "dev": "node --experimental-sqlite --import tsx src/cli.ts", "build": "tsc -p tsconfig.json", "typecheck": "tsc --noEmit" },
+  "dependencies": { "@film/schemas": "workspace:*", "chokidar": "^4.0.3" },
+  "devDependencies": { "@types/node": "^22.15.0", "tsx": "^4.20.0", "typescript": "^5.9.0" }
+}

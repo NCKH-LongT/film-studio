@@ -1,0 +1,53 @@
+import { Worker } from 'bullmq';
+import { PrismaClient, Prisma } from '@prisma/client';
+import { GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { createHash } from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Readable } from 'node:stream';
+const ffmpeg = require('ffmpeg-static') as string; const ffprobe = require('ffprobe-static').path as string;
+const exec = promisify(execFile); const db = new PrismaClient();
+const u = new URL(process.env.REDIS_URL || 'redis://localhost:43183');
+const s3 = new S3Client({ region: 'us-east-1', endpoint: process.env.S3_ENDPOINT || 'http://localhost:43190', forcePathStyle: true, credentials: { accessKeyId: process.env.S3_ACCESS_KEY || 'filmdev', secretAccessKey: process.env.S3_SECRET_KEY || 'filmdevpassword' } });
+const bucket = process.env.S3_BUCKET || 'film-studio';
+const sha = (b: Buffer) => createHash('sha256').update(b).digest('hex');
+async function download(key: string) { const o=await s3.send(new GetObjectCommand({Bucket:bucket,Key:key}));const chunks:Buffer[]=[];for await(const chunk of o.Body as Readable)chunks.push(Buffer.from(chunk));return Buffer.concat(chunks); }
+async function generate(jobId: string) {
+  const job=await db.generationJob.findUnique({where:{id:jobId}});if(!job)throw new Error('Job missing');if(job.status==='READY'||job.status==='APPROVED')return;
+  await db.generationJob.update({where:{id:jobId},data:{status:'PROCESSING'}});
+  const input=job.input as {durationSec:number;prompt:string};const dir=await mkdtemp(join(tmpdir(),'film-video-'));
+  try {
+    const output=join(dir,'take.mp4');
+    await exec(ffmpeg,['-hide_banner','-loglevel','error','-f','lavfi','-i','color=c=0x344b5c:s=640x360:r=24','-f','lavfi','-i','anullsrc=channel_layout=stereo:sample_rate=48000','-t',String(input.durationSec),'-c:v','libx264','-pix_fmt','yuv420p','-c:a','aac','-shortest','-y',output],{timeout:120000});
+    const probe=await exec(ffprobe,['-v','error','-show_entries','format=duration','-of','json',output],{timeout:30000});const duration=Number(JSON.parse(probe.stdout).format.duration);if(!Number.isFinite(duration)||duration<0.8)throw new Error('Invalid output duration');
+    const bytes=await readFile(output),checksum=sha(bytes),key=`takes/${job.projectId}/${job.targetId}/${checksum}.mp4`;
+    await s3.send(new PutObjectCommand({Bucket:bucket,Key:key,Body:bytes,ContentType:'video/mp4',Metadata:{sha256:checksum}}));
+    let take=await db.videoTake.findFirst({where:{shotId:job.targetId,storageKey:key}});if(!take)take=await db.videoTake.create({data:{shotId:job.targetId,storageKey:key,sha256:checksum,durationSec:duration}});
+    await db.generationJob.update({where:{id:jobId},data:{status:'READY',result:{takeId:take.id,durationSec:duration,sha256:checksum} as Prisma.InputJsonValue}});
+  } catch(error) { await db.generationJob.update({where:{id:jobId},data:{status:'FAILED',error:error instanceof Error?error.message:String(error)}});throw error; }
+  finally { await rm(dir,{recursive:true,force:true}); }
+}
+async function extractLast(takeId: string) {
+  const take=await db.videoTake.findUnique({where:{id:takeId},include:{shot:{include:{scene:{include:{episode:true}}}}}});if(!take||take.status!=='APPROVED'||take.shot.approvedVideoTakeId!==takeId)return;
+  const dir=await mkdtemp(join(tmpdir(),'film-frame-'));
+  try {
+    const video=join(dir,'take.mp4'),image=join(dir,'last.png');await writeFile(video,await download(take.storageKey));
+    await exec(ffmpeg,['-hide_banner','-loglevel','error','-sseof','-0.1','-i',video,'-frames:v','1','-update','1','-y',image],{timeout:30000});
+    const bytes=await readFile(image),checksum=sha(bytes),projectId=take.shot.scene.episode.projectId,key=`frames/${projectId}/${take.shotId}/${checksum}.png`;
+    await s3.send(new PutObjectCommand({Bucket:bucket,Key:key,Body:bytes,ContentType:'image/png',Metadata:{sha256:checksum}}));
+    const logicalId=`SHOT_${take.shotId}_ACTUAL_LAST`;
+    let asset=await db.asset.findUnique({where:{projectId_logicalId:{projectId,logicalId}},include:{versions:{orderBy:{versionNo:'desc'},take:1}}});
+    if(!asset)asset=await db.asset.create({data:{projectId,logicalId,type:'IMAGE',name:`Last frame ${take.shot.stableId}`},include:{versions:{orderBy:{versionNo:'desc'},take:1}}});
+    const last=asset.versions[0];let version=last;
+    if(!last||last.sha256!==checksum)version=await db.assetVersion.create({data:{assetId:asset.id,versionNo:(last?.versionNo||0)+1,metadata:{takeId} as Prisma.InputJsonValue,storageKey:key,sha256:checksum,sourceKind:'video-extract'}});
+    await db.asset.update({where:{id:asset.id},data:{masterVersionId:version!.id}});
+    await db.shotFrame.upsert({where:{shotId_role:{shotId:take.shotId,role:'actual_last'}},update:{assetVersionId:version!.id,status:'READY'},create:{shotId:take.shotId,role:'actual_last',assetVersionId:version!.id}});
+    const edges=await db.frameDependency.findMany({where:{fromShotId:take.shotId}});for(const edge of edges)await db.shot.update({where:{id:edge.toShotId},data:{status:'STALE'}});
+  } finally { await rm(dir,{recursive:true,force:true}); }
+}
+const worker=new Worker('film-video',async job=>{if(job.name==='generate')return generate(job.data.jobId);if(job.name==='extract-last')return extractLast(job.data.takeId);},{connection:{host:u.hostname,port:Number(u.port||6379)},concurrency:2});
+worker.on('failed',(job,error)=>console.error(`Media ${job?.id} failed: ${error.message}`));console.log('Media worker ready');
+process.on('SIGINT',async()=>{await worker.close();await db.$disconnect();process.exit(0);});

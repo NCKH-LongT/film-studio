@@ -1,26 +1,87 @@
 # AI Film Studio
 
-A modular AI filmmaking production platform: film idea, character/prop/location image library, annotated Markdown assets, visual screenplay editor, storyboard, first/last frame continuity, video generation, post-production and export.
+Local pilot for asset intake, screenplay planning, mock generation and MP4 export. The original specifications remain in [`docs`](docs); [implementation status](docs/IMPLEMENTATION_STATUS.md) records what works and what still needs development.
 
-> **Current status:** architecture and development specifications committed; the application source is **not yet implemented**.
+## Requirements
 
-## Key integration modes
+- Node.js 22, Corepack and pnpm 12.18.0
+- Docker Compose, Docker daemon, `jq`, `sha256sum`
+- About 5 GB free for images and test media
 
-- **ChatGPT Work + custom MCP (subject to account/workspace permissions)**: send draft screenplay/asset metadata and accessible file binaries to review. Chats/images are **not automatically readable** through MCP.
-- **ChatGPT Desktop / Work / Codex folder exchange**: export Markdown and actual images to a user-approved folder, then Local Bridge syncs it to Review Inbox.
-- **Direct API generation**: Gemini, Claude, Grok for compatible text tasks; image/video through providers with verified capabilities. All generations reviewable and versioned.
+## Run locally
 
-## Architecture documents
+```bash
+cp .env.example .env
+# Replace JWT_SECRET with a private random value before starting.
+docker compose up -d postgres redis minio
+corepack enable
+pnpm install --frozen-lockfile
+pnpm db:generate
+pnpm db:migrate
+pnpm dev
+```
 
-1. [Master implementation blueprint](docs/AI_FILM_STUDIO_MASTER_PLAN.md)
-2. [ChatGPT Work/MCP, Desktop Bridge and media ingestion](docs/WORK_AND_MCP_INTEGRATION.md)
-3. [Script Studio UX and domain specification](docs/SCRIPT_STUDIO_UX_AND_DOMAIN.md)
-4. [Milestones and maintainability rules](docs/IMPLEMENTATION_ROADMAP.md)
-5. [Viggle & Kling video APIs and generation workflows](docs/VIDEO_PROVIDERS_VIGGLE_KLING.md)
-6. [Bidirectional ChatGPT Work MCP: read project context, continue scene, submit revisions](docs/CHATGPT_WORK_BIDIRECTIONAL_MCP.md)
+Open http://localhost:43180, register, then create a project. The API health endpoint is http://localhost:43181/v1/health. The S3 console is at http://localhost:43191. The local object store uses the Silo distribution because the upstream MinIO community container image is not currently available; its S3 endpoint is compatible with this pilot.
 
-## Recommended first implementation milestone
+For an all-container run, after configuring `.env`:
 
-Implement M0 and M1: pnpm/Turborepo, Next.js + NestJS + Postgres/Redis/MinIO, Markdown/image importing, secure storage, review and approved asset versions, optional local bridge and MCP draft gateway.
+```bash
+docker compose build api
+docker compose --profile app up -d --no-build
+docker compose --profile app ps
+```
 
-**Important:** No generated images, videos or credentials should be committed to Git. Full AI workflows should only be enabled after provider capabilities and rights are verified.
+The web and API use ports 43180 and 43181. Do not run the host development servers at the same time as the app containers.
+
+## Verify
+
+```bash
+pnpm check
+pnpm test:smoke
+pnpm test:zip
+pnpm test:production
+pnpm test:episode
+pnpm test:bridge
+pnpm test:generation
+pnpm test:frames
+pnpm test:video
+pnpm test:render
+pnpm test:recovery
+```
+
+The integration scripts require the API, database, Redis, object store and three workers. They generate disposable users and projects; `test:render` checks a 60-second MP4 with `ffprobe`. Provider tests use mocks and never make paid calls. GitHub Actions runs static checks; Jenkinsfile runs the full local integration suite on an agent with Docker, Node 22 and pnpm/Corepack.
+
+`node scripts/capture-ui.mjs` creates sample records, checks browser autosave and pinned asset mentions, then writes screenshots to `docs/screenshots`. `node examples/make-sample-import.mjs /tmp/film-sample` creates a non-sensitive import package you can zip and upload.
+
+## Local Bridge and MCP
+
+The Local Bridge CLI is an optional client for a folder chosen by the user:
+
+```bash
+pnpm --filter @film/local-bridge dev pair http://localhost:43181 PAIR_CODE /absolute/path/to/export PROJECT_ID
+pnpm --filter @film/local-bridge dev scan /absolute/path/to/export
+pnpm --filter @film/local-bridge dev watch /absolute/path/to/export
+```
+
+Generate the pairing code in the web app. Bridge stores its device token and SQLite outbox in `.filmstudio/` outside Git. The MCP server is **local development only**: set `MCP_LOCAL_DEV=true`, run `pnpm --filter @film/mcp-server dev`, and authenticate with a user JWT on loopback. It cannot be connected to ChatGPT Work until HTTPS, OAuth 2.1 and account permissions are implemented and verified.
+
+## Storage and recovery
+
+```bash
+scripts/backup-local.sh backups/$(date +%Y%m%d-%H%M%S)
+scripts/restore-local.sh backups/BACKUP_DIRECTORY
+```
+
+These are cold snapshots of the PostgreSQL, Redis and object-store Compose volumes. They stop running Compose services, verify archive checksums on restore, and restart the services that were running. Restore replaces the volumes for the same Compose project; take a new backup first. Keep backups outside Git and protect them like private media.
+
+## Documents
+
+- [Implementation roadmap](docs/IMPLEMENTATION_ROADMAP.md)
+- [Current status and gaps](docs/IMPLEMENTATION_STATUS.md)
+- [Master plan](docs/AI_FILM_STUDIO_MASTER_PLAN.md)
+- [Script Studio UX/domain](docs/SCRIPT_STUDIO_UX_AND_DOMAIN.md)
+- [Work and MCP integration](docs/WORK_AND_MCP_INTEGRATION.md)
+- [Bidirectional MCP](docs/CHATGPT_WORK_BIDIRECTIONAL_MCP.md)
+- [Video provider workflows](docs/VIDEO_PROVIDERS_VIGGLE_KLING.md)
+
+Keep API keys, `.env`, personal media and backups out of Git. Paid provider calls require both `ENABLE_PAID_PROVIDERS=true` and a deliberate request from the UI/API.
