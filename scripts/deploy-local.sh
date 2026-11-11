@@ -37,13 +37,21 @@ compose() {
 }
 
 validate_env() {
-  local file="$1" jwt postgres s3
-  jwt="$(sed -n 's/^FILM_JWT_SECRET=//p' "$file" | tail -n 1)"
-  postgres="$(sed -n 's/^FILM_POSTGRES_PASSWORD=//p' "$file" | tail -n 1)"
-  s3="$(sed -n 's/^FILM_S3_SECRET_KEY=//p' "$file" | tail -n 1)"
-  [[ "${#jwt}" -ge 32 ]] || { echo 'FILM_JWT_SECRET must have at least 32 characters' >&2; return 1; }
-  [[ "$postgres" =~ ^[a-zA-Z0-9_-]+$ ]] || { echo 'FILM_POSTGRES_PASSWORD must use URL-safe characters' >&2; return 1; }
-  [[ "${#s3}" -ge 8 ]] || { echo 'FILM_S3_SECRET_KEY must have at least 8 characters' >&2; return 1; }
+  local file="$1" jwt postgres s3 frontend
+  read_value() { sed -n "s/^$1=//p" "$file" | tail -n 1; }
+  jwt="$(read_value FILM_JWT_SECRET)"
+  [[ -n "$jwt" ]] || jwt="$(read_value JWT_SECRET)"
+  postgres="$(read_value FILM_POSTGRES_PASSWORD)"
+  [[ -n "$postgres" ]] || postgres="$(read_value POSTGRES_PASSWORD)"
+  s3="$(read_value FILM_S3_SECRET_KEY)"
+  [[ -n "$s3" ]] || s3="$(read_value S3_SECRET_KEY)"
+  frontend="$(read_value FILM_FRONTEND_URL)"
+  [[ -n "$frontend" ]] || frontend="$(read_value FRONTEND_URL)"
+  [[ "${#jwt}" -ge 32 ]] || { echo 'Add JWT_SECRET (at least 32 characters) to filmstudio-prod-env' >&2; return 1; }
+  [[ "$postgres" =~ ^[a-zA-Z0-9_-]+$ ]] || { echo 'Add POSTGRES_PASSWORD with URL-safe characters to filmstudio-prod-env; DATABASE_URL alone is not used' >&2; return 1; }
+  [[ "$postgres" != film_dev_only && "$postgres" != film ]] || { echo 'Replace the development PostgreSQL password in filmstudio-prod-env' >&2; return 1; }
+  [[ "${#s3}" -ge 8 ]] || { echo 'Add S3_SECRET_KEY (at least 8 characters) to filmstudio-prod-env' >&2; return 1; }
+  [[ -n "$frontend" ]] || { echo 'Add FRONTEND_URL to filmstudio-prod-env' >&2; return 1; }
 }
 
 validate_env "$stage/.env"

@@ -9,13 +9,15 @@ Tạo credential có ID **`filmstudio-prod-env`**, kind **Secret file**. Nội d
 Nội dung tối thiểu:
 
 ```dotenv
-FILM_JWT_SECRET=<chuoi-ngau-nhien-toi-thieu-32-ky-tu>
-FILM_POSTGRES_PASSWORD=<chuoi-chu-so-gach-duoi-hoac-gach-ngang>
-FILM_S3_SECRET_KEY=<chuoi-ngau-nhien-toi-thieu-8-ky-tu>
-FILM_FRONTEND_URL=https://film.example.com
+JWT_SECRET=<chuoi-ngau-nhien-toi-thieu-32-ky-tu>
+POSTGRES_PASSWORD=<chuoi-chu-so-gach-duoi-hoac-gach-ngang>
+S3_SECRET_KEY=<chuoi-ngau-nhien-toi-thieu-8-ky-tu>
+FRONTEND_URL=https://film.example.com
 ```
 
-`FILM_POSTGRES_PASSWORD` chỉ dùng chữ ASCII, số, `_` và `-` vì Compose ghép nó vào URL PostgreSQL. Không đặt dấu nháy quanh giá trị. Có thể thêm `FILM_S3_ACCESS_KEY`, `FILM_S3_BUCKET`, `FILM_WEB_HOST_PORT` (mặc định `47180`) và các biến ứng dụng như API key. Giữ ổn định mật khẩu PostgreSQL và MinIO sau lần deploy đầu vì dữ liệu nằm trong Docker volumes. `FILM_FRONTEND_URL` phải là origin thực tế người dùng mở trên trình duyệt, không có dấu `/` cuối.
+`POSTGRES_PASSWORD` chỉ dùng chữ ASCII, số, `_` và `-` vì Compose ghép nó vào URL PostgreSQL. `DATABASE_URL` trong `.env` local không thay thế được biến này vì nó có thể trỏ tới `localhost` và mật khẩu development. Không đặt dấu nháy quanh giá trị. Có thể thêm `S3_ACCESS_KEY`, `S3_BUCKET`, `FILM_WEB_HOST_PORT` (mặc định `47180`) và các biến ứng dụng như API key. Các tên `FILM_JWT_SECRET`, `FILM_POSTGRES_PASSWORD`, `FILM_S3_SECRET_KEY`, `FILM_FRONTEND_URL`, `FILM_S3_ACCESS_KEY`, `FILM_S3_BUCKET` vẫn được chấp nhận để tương thích với bản cấu hình trước. Giữ ổn định mật khẩu PostgreSQL và MinIO sau lần deploy đầu vì dữ liệu nằm trong Docker volumes. `FRONTEND_URL` phải là origin thực tế người dùng mở trên trình duyệt, không có dấu `/` cuối.
+
+File `.env` local hiện tại chưa có `POSTGRES_PASSWORD` và `FRONTEND_URL` trỏ tới `localhost`; hãy tạo Secret File production riêng với giá trị thật trên server. Pipeline sẽ báo tên biến thiếu trước khi gọi Docker Compose.
 
 Pipeline ép `ENABLE_PAID_PROVIDERS=false` và `MCP_LOCAL_DEV=false`; việc cung cấp API key trong `.env` không tự bật các cuộc gọi tính phí. Không dùng `.env.example` làm production secret.
 
