@@ -11,6 +11,7 @@
     "test:production": "node tests/production.mjs",
     "test:episode": "node tests/episode.mjs",
     "test:zip": "node tests/zip-import.mjs",
+    "test:drive-group": "node --env-file=.env tests/drive-group.mjs",
     "test:bridge": "node tests/bridge.mjs",
     "test:generation": "node tests/generation.mjs",
     "test:ai-studio": "node tests/ai-studio.mjs",

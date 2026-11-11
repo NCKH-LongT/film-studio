@@ -1,0 +1,64 @@
+# Nhập bộ ảnh assets từ Google Drive
+
+## Chuẩn bị thư mục
+
+Chia sẻ **thư mục gốc** ở chế độ **Anyone with the link / Viewer** và bảo đảm các thư mục, ảnh bên trong kế thừa quyền xem. Cấu trúc khuyến nghị:
+
+```text
+Film EP01/
+├── Nhân vật/
+│   └── Minh Anh/
+│       ├── EP01/SC01/minh-anh-phong-khach.png
+│       └── EP02/SC04/minh-anh-ngoai-troi.jpg
+├── Props/
+│   └── Đèn lồng/
+│       └── EP01/SC01/den-long.webp
+└── Bối cảnh/
+    └── Sân ga/
+        └── EP01/SC01/san-ga.png
+```
+
+Tên ba thư mục cấp đầu được nhận diện bằng tiếng Việt (`Nhân vật`, `Props` hoặc `Đạo cụ`, `Bối cảnh`) hoặc tiếng Anh (`Characters`, `Props`, `Locations`). Mỗi thư mục ngay dưới một nhóm là **một bộ asset**; có thể đặt thêm thư mục con theo tập/cảnh. Tên `EP01`, `Episode 1`, `Tập 1` và `SC01`, `Scene 1`, `Cảnh 1` được đọc thành **gợi ý** tập/cảnh. Gợi ý từ tên thư mục không tạo liên kết kịch bản. Chỉ khi gắn một ảnh vào scene hoặc shot, Asset Library mới hiện tập phim đang dùng thật.
+
+Hỗ trợ ảnh PNG, JPEG, WebP, tối đa `MAX_UPLOAD_MB` cho mỗi ảnh (mặc định 50 MB), 500 ảnh và 150 thư mục mỗi lần quét. Google Docs, shortcut và định dạng ảnh khác được bỏ qua. Đặt tên file có ý nghĩa; tên file, mô tả Drive, đường dẫn, gợi ý tập/cảnh và dung lượng được giữ trong metadata của mỗi ảnh.
+
+## Cấu hình
+
+Tạo **Google Cloud API key** có quyền dùng Google Drive API và thêm dòng sau vào `.env` của API server:
+
+```dotenv
+GOOGLE_DRIVE_API_KEY=your-server-side-key
+```
+
+Với Jenkins trên cùng server, thêm dòng này vào **Secret File `filmstudio-prod-env` hiện có**. Không cần credential thứ hai. Không đặt key trong `NEXT_PUBLIC_*`, không commit `.env`. Sau khi chỉnh credential, chạy lại pipeline để API container nhận biến mới. Khoá này dùng để đọc dữ liệu Drive được chia sẻ công khai; thư mục riêng tư cần một cơ chế OAuth riêng và hiện chưa được hỗ trợ.
+
+## Sử dụng
+
+1. Vào project → **Review Inbox → Nhập bộ ảnh từ Google Drive** và dán URL dạng `https://drive.google.com/drive/folders/FOLDER_ID` (có thể kèm `resourcekey`).
+2. Bấm **Tải bộ ảnh**. Job chạy qua Redis; màn hình tự cập nhật trạng thái `QUEUED`, `PROCESSING`, `READY`, `PARTIAL` hoặc `FAILED`.
+3. Xem từng ảnh trong Review Inbox rồi bấm **Approve** hoặc **Reject**. Ảnh tải lỗi hiện `PENDING_BINARY`; có thể tải tệp thủ công vào item đó rồi duyệt, hoặc sửa quyền Drive và chạy lại cùng URL.
+4. Vào **Asset Library** để xem ba nhóm Nhân vật / Bối cảnh / Props. Mỗi thẻ là một bộ ảnh; bấm ảnh để phóng to và xem tên, thuộc tính, gợi ý tập/cảnh, tập đang dùng. Trong Script Studio, chọn đúng ảnh khi gắn vào scene; ở shot, chọn đúng ảnh cho first/last frame.
+
+Dán lại cùng URL sẽ quét để lấy ảnh mới. Ảnh đã tải không tải lại; ảnh đã duyệt không tạo phiên bản trùng. Nếu nội dung file Drive đổi, checksum/modified time tạo một item mới và cần duyệt lại. Phiên bản đã duyệt vẫn bất biến và các liên kết scene/shot cũ tiếp tục ghim vào phiên bản cũ.
+
+## API và source
+
+- `POST /v1/projects/:id/drive-imports` nhận `{ "folderUrl": "https://drive.google.com/drive/folders/..." }`; yêu cầu quyền EDITOR.
+- `GET /v1/projects/:id/imports` trả batch, trạng thái, lỗi và item; duyệt dùng endpoint `POST /v1/imports/items/:id/review` hiện có với quyền REVIEWER.
+- `apps/api/src/drive-import.helpers.ts`: kiểm tra URL cố định tới Drive, phân loại thư mục, đọc gợi ý tập/cảnh, gọi Drive `files.list` và `files.get?alt=media` với API key/resource key.
+- `apps/api/src/drive-import.service.ts`: BullMQ job quét theo nhánh, giới hạn kích thước/số lượng, tải bytes, gọi `StudioService.addItem` và `uploadItem` để dùng chung quyền và MinIO.
+- `StudioService.reviewItem`: dùng ID thư mục con làm stable `Asset.logicalId`, mỗi ảnh duyệt thành `AssetVersion` bất biến; kiểm tra SHA để tránh trùng. `listAssets` trả toàn bộ ảnh và tập phim được liên kết thật.
+- `apps/web/src/components/DriveImporter.tsx` và `AssetLibrary.tsx`: form, trạng thái và bộ sưu tập ảnh/preview.
+
+Nguồn kỹ thuật Google: [tìm file trong thư mục bằng `files.list`](https://developers.google.com/workspace/drive/api/guides/search-files), [tải file bằng `files.get`](https://developers.google.com/workspace/drive/api/guides/manage-downloads), [resource keys cho link chia sẻ](https://developers.google.com/workspace/drive/api/guides/resource-keys), [API key cho dữ liệu công khai](https://developers.google.com/workspace/guides/create-credentials).
+
+## Kiểm thử
+
+```bash
+pnpm test
+pnpm typecheck
+pnpm build
+API_URL=http://localhost:43181 pnpm test:drive-group
+```
+
+`test:drive-group` dùng PostgreSQL và MinIO thật, tạo dữ liệu Drive mẫu qua API và kiểm tra gom bộ ảnh, metadata, tập đang dùng, nhập trùng. Unit test mock Google HTTP và kiểm tra URL, phân loại, phân trang, giới hạn ảnh. Chưa chạy kiểm thử tải từ Drive thật vì cần folder URL công khai và API key do người vận hành cung cấp.

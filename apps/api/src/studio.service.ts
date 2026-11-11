@@ -63,7 +63,25 @@ export class StudioService {
   async getProject(userId: string, id: string) { await this.project(userId, id); return this.db.project.findUnique({ where: { id }, include: { episodes: { orderBy: { number: 'asc' } }, _count: { select: { assets: true, imports: true, jobs: true } } } }); }
   async updateBible(userId: string, id: string, bible: unknown) { await this.project(userId, id, 'EDITOR'); return this.db.project.update({ where: { id }, data: { bible: bible as Prisma.InputJsonValue } }); }
 
-  async listAssets(userId: string, projectId: string) { await this.project(userId, projectId); return this.db.asset.findMany({ where: { projectId }, include: { versions: { orderBy: { versionNo: 'desc' }, take: 5 } }, orderBy: { createdAt: 'desc' } }); }
+  async listAssets(userId: string, projectId: string) {
+    await this.project(userId, projectId);
+    const assets = await this.db.asset.findMany({ where: { projectId }, include: { versions: { orderBy: { versionNo: 'desc' }, include: { links: { include: { scene: { include: { episode: true } }, shot: { include: { scene: { include: { episode: true } } } } } } } } }, orderBy: { createdAt: 'desc' } });
+    const versionIds = assets.flatMap(asset => asset.versions.map(version => version.id));
+    const frames = versionIds.length ? await this.db.shotFrame.findMany({ where: { assetVersionId: { in: versionIds } }, include: { shot: { include: { scene: { include: { episode: true } } } } } }) : [];
+    return assets.map(asset => ({ ...asset, versions: asset.versions.map(version => {
+      const episodes = new Map<number, { number: number; title: string }>();
+      for (const link of version.links) {
+        const episode = link.scene?.episode || link.shot?.scene.episode;
+        if (episode) episodes.set(episode.number, { number: episode.number, title: episode.title });
+      }
+      for (const frame of frames) if (frame.assetVersionId === version.id) {
+        const episode = frame.shot.scene.episode;
+        episodes.set(episode.number, { number: episode.number, title: episode.title });
+      }
+      const { links: _links, ...rest } = version;
+      return { ...rest, episodes: [...episodes.values()].sort((a, b) => a.number - b.number) };
+    }) }));
+  }
   async createAsset(userId: string, projectId: string, raw: unknown) {
     await this.project(userId, projectId, 'EDITOR'); const x = assetInput.parse(raw);
     return this.db.asset.create({ data: { projectId, logicalId: x.logicalId, type: x.type as AssetType, name: x.name, description: x.description, versions: { create: { versionNo: 1, metadata: x.metadata as Prisma.InputJsonValue, sha256: sha256(JSON.stringify(x)), sourceKind: 'manual' } } }, include: { versions: true } });
@@ -71,7 +89,7 @@ export class StudioService {
 
   async createBatch(userId: string, projectId: string, sourceType: string, idempotencyKey: string) {
     await this.project(userId, projectId, 'EDITOR');
-    if (!['web','bridge','mcp','ai'].includes(sourceType) || !idempotencyKey || idempotencyKey.length < 8) throw new BadRequestException('Invalid batch');
+    if (!['web','bridge','mcp','ai','drive'].includes(sourceType) || !idempotencyKey || idempotencyKey.length < 8) throw new BadRequestException('Invalid batch');
     return this.db.importBatch.upsert({ where: { projectId_sourceType_idempotencyKey: { projectId, sourceType, idempotencyKey } }, update: {}, create: { projectId, sourceType, idempotencyKey } });
   }
   async listBatches(userId: string, projectId: string) { await this.project(userId, projectId); return this.db.importBatch.findMany({ where: { projectId }, include: { items: true }, orderBy: { createdAt: 'desc' } }); }
@@ -150,15 +168,21 @@ export class StudioService {
     if (item.mediaState === 'PENDING_BINARY') throw new BadRequestException('Image file required before approval');
     const type = item.type.toUpperCase(); if (!Object.values(AssetType).includes(type as AssetType)) throw new BadRequestException('Unsupported asset type');
     return this.db.$transaction(async tx => {
-      let asset = await tx.asset.findUnique({ where: { projectId_logicalId: { projectId: item.batch.projectId, logicalId: item.logicalId } }, include: { versions: { orderBy: { versionNo: 'desc' }, take: 1 } } });
-      if (!asset) asset = await tx.asset.create({ data: { projectId: item.batch.projectId, logicalId: item.logicalId, type: type as AssetType, name: item.name }, include: { versions: { orderBy: { versionNo: 'desc' }, take: 1 } } });
+      const metadata = item.normalizedData && typeof item.normalizedData === 'object' && !Array.isArray(item.normalizedData) ? item.normalizedData as Record<string, unknown> : {};
+      const groupId = item.batch.sourceType === 'drive' && typeof metadata.groupLogicalId === 'string' && /^DRV_[a-f0-9]{24}$/.test(metadata.groupLogicalId) ? metadata.groupLogicalId : item.logicalId;
+      const groupName = item.batch.sourceType === 'drive' && typeof metadata.groupName === 'string' ? metadata.groupName : item.name;
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${item.batch.projectId + ':' + groupId}))`;
+      let asset = await tx.asset.findUnique({ where: { projectId_logicalId: { projectId: item.batch.projectId, logicalId: groupId } }, include: { versions: { orderBy: { versionNo: 'desc' }, take: 1 } } });
+      if (!asset) asset = await tx.asset.create({ data: { projectId: item.batch.projectId, logicalId: groupId, type: type as AssetType, name: groupName }, include: { versions: { orderBy: { versionNo: 'desc' }, take: 1 } } });
+      if (asset.type !== type) throw new ConflictException('Asset type conflict');
       const last = asset.versions[0];
-      if (last?.sha256 !== item.contentSha) {
+      const duplicate = await tx.assetVersion.findFirst({ where: { assetId: asset.id, sha256: item.contentSha }, select: { versionNo: true } });
+      if (!duplicate) {
         const v = await tx.assetVersion.create({ data: { assetId: asset.id, versionNo: (last?.versionNo || 0) + 1, metadata: item.normalizedData as Prisma.InputJsonValue, markdown: item.markdown, storageKey: item.storageKey, sha256: item.contentSha, sourceKind: item.batch.sourceType, sourceItemId: item.id } });
-        await tx.asset.update({ where: { id: asset.id }, data: { masterVersionId: v.id, name: item.name } });
+        await tx.asset.update({ where: { id: asset.id }, data: { masterVersionId: v.id, name: groupName } });
       }
       await tx.importItem.update({ where: { id: itemId }, data: { reviewStatus: 'APPROVED' } });
-      return { assetId: asset.id, versionNo: (last?.versionNo || 0) + (last?.sha256 === item.contentSha ? 0 : 1) };
+      return { assetId: asset.id, versionNo: duplicate?.versionNo || (last?.versionNo || 0) + 1 };
     });
   }
   async object(userId: string, versionId: string) {

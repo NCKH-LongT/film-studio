@@ -79,6 +79,10 @@ try {
   await command('Runtime.evaluate', { expression: "Array.from(document.querySelectorAll('.tabs button')).find(b => b.textContent.includes('Asset Library'))?.click()" });
   await waitFor('Lantern Keeper');
   await screenshot('02-asset-library.png');
+  await command('Runtime.evaluate', { expression: "document.querySelector('.asset-thumbnail')?.click()" });
+  await waitFor('Tập phim đang dùng:');
+  await screenshot('05-asset-zoom.png');
+  await command('Runtime.evaluate', { expression: "document.querySelector('.asset-modal-close')?.click()" });
   await command('Runtime.evaluate', { expression: "Array.from(document.querySelectorAll('.tabs button')).find(b => b.textContent.includes('Script Studio'))?.click()" });
   await waitFor('The First Light');
   await command('Runtime.evaluate', { expression: "(() => { const field = document.querySelector('textarea'); field.focus(); field.setSelectionRange(field.value.length, field.value.length); })()" });
@@ -104,8 +108,8 @@ try {
   if (!pinned) throw new Error('Asset mention was not saved with a pinned version');
   await screenshot('03-script-studio.png');
   await command('Runtime.evaluate', { expression: "Array.from(document.querySelectorAll('.tabs button')).find(b => b.textContent.includes('AI Studio'))?.click()" });
-  await waitFor('Phác thảo phim trong web');
-  await command('Runtime.evaluate', { expression: "Array.from(document.querySelectorAll('.ai-form button')).find(b => b.textContent.includes('Tạo bản nháp cốt truyện'))?.click()" });
+  await waitFor('Kiểm tra luồng bằng Mock');
+  await command('Runtime.evaluate', { expression: "Array.from(document.querySelectorAll('.ai-form button')).find(b => b.textContent.includes('Tạo bản nháp mẫu'))?.click()" });
   await waitFor('Mở đầu');
   await screenshot('04-ai-studio.png');
   socket.close();

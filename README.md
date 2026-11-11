@@ -39,6 +39,7 @@ The web and API use ports 43180 and 43181. Do not run the host development serve
 pnpm check
 pnpm test:smoke
 pnpm test:zip
+pnpm test:drive-group
 pnpm test:production
 pnpm test:episode
 pnpm test:bridge
@@ -81,6 +82,7 @@ These are cold snapshots of the PostgreSQL, Redis and object-store Compose volum
 
 - [Source architecture and development guide (Vietnamese)](docs/CODE_GUIDE.md)
 - [Local usage guide (Vietnamese)](docs/USER_GUIDE.md)
+- [Google Drive asset import](docs/DRIVE_ASSET_IMPORT.md)
 - [BytePlus-style script workflow (Vietnamese)](docs/BYTEPLUS_SCRIPT_WORKFLOW.md)
 - [Implementation roadmap](docs/IMPLEMENTATION_ROADMAP.md)
 - [Current status and gaps](docs/IMPLEMENTATION_STATUS.md)

@@ -164,6 +164,8 @@ model ImportBatch {
   sourceType String
   idempotencyKey String
   status String @default("OPEN")
+  sourceUrl String?
+  error String?
   createdAt DateTime @default(now())
   project Project @relation(fields: [projectId], references: [id])
   items ImportItem[]

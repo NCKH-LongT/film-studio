@@ -3,6 +3,7 @@ import matter from 'gray-matter';
 import { z } from 'zod';
 
 export const assetTypes = ['CHARACTER', 'PROP', 'LOCATION', 'COSTUME', 'IMAGE', 'AUDIO', 'VIDEO'] as const;
+export const driveImportInput = z.object({ folderUrl: z.string().trim().url().max(2048) }).strict();
 export const projectInput = z.object({
   name: z.string().trim().min(1).max(120),
   synopsis: z.string().trim().max(5000).default(''),

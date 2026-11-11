@@ -3,10 +3,11 @@ import { FileInterceptor } from '@nestjs/platform-express';
 import type { Request, Response } from 'express';
 import { Readable } from 'node:stream';
 import { StudioService } from './studio.service';
+import { DriveImportService } from './drive-import.service';
 
 @Controller()
 export class StudioController {
-  constructor(@Inject(StudioService) private studio: StudioService) {}
+  constructor(@Inject(StudioService) private studio: StudioService, @Inject(DriveImportService) private drive: DriveImportService) {}
   private user(auth?: string) { return this.studio.actor(auth).sub; }
 
   @Get('health') health() { return { ok: true, service: 'film-studio-api' }; }
@@ -33,7 +34,8 @@ export class StudioController {
   }
 
   @Get('projects/:id/imports') batches(@Headers('authorization') a: string, @Param('id') id: string) { return this.studio.listBatches(this.user(a), id); }
-  @Post('projects/:id/imports') createBatch(@Headers('authorization') a: string, @Param('id') id: string, @Body() b: { sourceType: string; idempotencyKey: string }) { return this.studio.createBatch(this.user(a), id, b.sourceType, b.idempotencyKey); }
+  @Post('projects/:id/imports') createBatch(@Headers('authorization') a: string, @Param('id') id: string, @Body() b: { sourceType: string; idempotencyKey: string }) { if (b.sourceType === 'drive') throw new BadRequestException('Use drive-imports endpoint'); return this.studio.createBatch(this.user(a), id, b.sourceType, b.idempotencyKey); }
+  @Post('projects/:id/drive-imports') driveImport(@Headers('authorization') a: string, @Param('id') id: string, @Body() b: { folderUrl: string }) { return this.drive.start(this.user(a), id, b?.folderUrl || ''); }
   @Post('projects/:id/import-zip') @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 50 * 1048576 } })) importZip(@Headers('authorization') a: string, @Param('id') id: string, @UploadedFile() file: Express.Multer.File) { return this.studio.importZip(this.user(a), id, file); }
   @Post('imports/batches/:id/items') addItem(@Headers('authorization') a: string, @Param('id') id: string, @Body() b: any) { return this.studio.addItem(this.user(a), id, b); }
   @Post('imports/items/:id/upload') @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 50 * 1048576 } })) upload(@Headers('authorization') a: string, @Param('id') id: string, @UploadedFile() file: Express.Multer.File) { return this.studio.uploadItem(this.user(a), id, file); }

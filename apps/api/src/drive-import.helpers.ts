@@ -1,0 +1,140 @@
+import { BadRequestException } from '@nestjs/common';
+import { sha256 } from '@film/schemas';
+
+export type DriveFolderLink = { id: string; resourceKey?: string };
+export type DriveFile = { id: string; name: string; mimeType: string; size?: string; md5Checksum?: string; modifiedTime?: string; description?: string; resourceKey?: string; capabilities?: { canDownload?: boolean } };
+export type DriveImage = { file: DriveFile; type: 'CHARACTER' | 'PROP' | 'LOCATION'; groupId: string; groupName: string; path: string[] };
+const folderMime = 'application/vnd.google-apps.folder';
+export { folderMime };
+const plain = (value: string) => value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'D');
+
+export function parseDriveFolderLink(value: string): DriveFolderLink {
+  let url: URL;
+  try { url = new URL(value.trim()); } catch { throw new BadRequestException('Cần URL thư mục Google Drive hợp lệ'); }
+  const match = url.pathname.match(/^\/(?:drive\/(?:u\/\d+\/)?|drive\/u\/\d+\/)?folders\/([A-Za-z0-9_-]{10,})\/?$/);
+  if (url.protocol !== 'https:' || url.hostname !== 'drive.google.com' || !match || url.username || url.password || url.port) throw new BadRequestException('Chỉ chấp nhận link thư mục drive.google.com');
+  const resourceKey = url.searchParams.get('resourcekey') || undefined;
+  if (resourceKey && !/^[A-Za-z0-9_-]{1,200}$/.test(resourceKey)) throw new BadRequestException('Resource key không hợp lệ');
+  return { id: match[1]!, resourceKey };
+}
+
+export function driveCategory(name: string): DriveImage['type'] | null {
+  const value = plain(name).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().replace(/^(thu muc|folder) /, '');
+  if (['nhan vat', 'character', 'characters'].includes(value)) return 'CHARACTER';
+  if (['prop', 'props', 'dao cu'].includes(value)) return 'PROP';
+  if (['boi canh', 'location', 'locations', 'background', 'backgrounds'].includes(value)) return 'LOCATION';
+  return null;
+}
+
+export function episodeHint(parts: string[]): number | null {
+  for (const part of parts) {
+    const match = plain(part).match(/(?:^|[^a-z0-9])(?:ep|episode|tap)[\s_-]*0*(\d{1,3})(?:[^a-z0-9]|$)/i);
+    if (match) return Number(match[1]);
+  }
+  return null;
+}
+export function sceneHint(parts: string[]): string | null {
+  for (const part of parts) {
+    const match = plain(part).match(/(?:^|[^a-z0-9])(?:scene|sc|canh)[\s_-]*0*(\d{1,3})(?:[^a-z0-9]|$)/i);
+    if (match) return `SC${match[1]!.padStart(2, '0')}`;
+  }
+  return null;
+}
+export function driveLogicalIds(image: DriveImage) {
+  return {
+    groupLogicalId: `DRV_${sha256(image.groupId).slice(0, 24)}`,
+    itemLogicalId: `DIMG_${sha256(`${image.file.id}:${image.file.md5Checksum || image.file.modifiedTime || ''}`).slice(0, 32)}`,
+  };
+}
+
+export async function collectDriveImages(client: Pick<PublicDriveClient, 'folder' | 'children'>, rootId: string, resourceKey?: string): Promise<DriveImage[]> {
+  await client.folder(rootId, resourceKey);
+  const roots = await client.children(rootId, resourceKey);
+  const images: DriveImage[] = [];
+  let folders = 1;
+  let categories = 0;
+  const visited = new Set<string>([rootId]);
+  for (const category of roots) {
+    const type = category.mimeType === folderMime ? driveCategory(category.name) : null;
+    if (!type) continue;
+    categories++;
+    const groups = await client.children(category.id, category.resourceKey);
+    for (const group of groups) {
+      if (group.mimeType !== folderMime) continue;
+      const pending: { folder: DriveFile; path: string[] }[] = [{ folder: group, path: [category.name, group.name] }];
+      while (pending.length) {
+        const current = pending.shift()!;
+        if (visited.has(current.folder.id)) continue;
+        visited.add(current.folder.id);
+        if (++folders > 150) throw new BadRequestException('Vượt quá 150 thư mục');
+        for (const child of await client.children(current.folder.id, current.folder.resourceKey)) {
+          if (child.mimeType === folderMime) { pending.push({ folder: child, path: [...current.path, child.name] }); continue; }
+          if (!['image/png', 'image/jpeg', 'image/webp'].includes(child.mimeType)) continue;
+          images.push({ file: child, type, groupId: group.id, groupName: group.name, path: [...current.path, child.name] });
+          if (images.length > 500) throw new BadRequestException('Vượt quá 500 ảnh');
+        }
+      }
+    }
+  }
+  if (!categories) throw new BadRequestException('Thư mục gốc cần có Nhân vật, Props hoặc Bối cảnh');
+  return images;
+}
+
+export class PublicDriveClient {
+  constructor(private apiKey: string, private rootResource?: { id: string; key: string }) {}
+  private async request(id: string, query: Record<string, string>, resourceKey?: string): Promise<Response> {
+    const url = new URL(`https://www.googleapis.com/drive/v3/files/${id ? encodeURIComponent(id) : ''}`);
+    for (const [key, value] of Object.entries(query)) url.searchParams.set(key, value);
+    url.searchParams.set('key', this.apiKey);
+    const keys = [this.rootResource ? `${this.rootResource.id}/${this.rootResource.key}` : '', resourceKey || ''].filter(Boolean);
+    const headers = keys.length ? { 'X-Goog-Drive-Resource-Keys': [...new Set(keys)].join(',') } : undefined;
+    const response = await fetch(url, { headers, signal: AbortSignal.timeout(30_000) });
+    if (!response.ok) {
+      const body = await response.json().catch(() => ({})) as { error?: { message?: string } };
+      throw new Error(`Google Drive HTTP ${response.status}: ${(body.error?.message || 'Không thể đọc thư mục hoặc ảnh công khai').slice(0, 240)}`);
+    }
+    return response;
+  }
+  async folder(id: string, resourceKey?: string): Promise<DriveFile> {
+    const response = await this.request(id, { fields: 'id,name,mimeType,resourceKey', ...(resourceKey ? { resourceKey } : {}) }, resourceKey ? `${id}/${resourceKey}` : undefined);
+    const file = await response.json() as DriveFile;
+    if (file.mimeType !== folderMime) throw new BadRequestException('Link phải trỏ tới thư mục Drive');
+    return file;
+  }
+  async children(parentId: string, resourceKey?: string): Promise<DriveFile[]> {
+    const files: DriveFile[] = [];
+    let pageToken = '';
+    do {
+      const response = await this.request('', {
+        q: `'${parentId}' in parents and trashed = false`,
+        fields: 'nextPageToken,files(id,name,mimeType,size,md5Checksum,modifiedTime,description,resourceKey,capabilities(canDownload))',
+        pageSize: '1000',
+        ...(pageToken ? { pageToken } : {}),
+      }, resourceKey ? `${parentId}/${resourceKey}` : undefined);
+      const page = await response.json() as { nextPageToken?: string; files?: DriveFile[] };
+      files.push(...(page.files || []));
+      pageToken = page.nextPageToken || '';
+      if (files.length > 2000) throw new Error('Thư mục có quá nhiều mục (giới hạn 2000)');
+    } while (pageToken);
+    return files;
+  }
+  async image(file: DriveFile, maxBytes: number): Promise<Buffer> {
+    if (file.capabilities?.canDownload === false) throw new Error(`Drive không cho tải ảnh ${file.name}`);
+    if (Number(file.size || 0) > maxBytes) throw new Error(`Ảnh ${file.name} vượt quá giới hạn tải`);
+    const response = await this.request(file.id, { alt: 'media', ...(file.resourceKey ? { resourceKey: file.resourceKey } : {}) }, file.resourceKey ? `${file.id}/${file.resourceKey}` : undefined);
+    if (Number(response.headers.get('content-length') || 0) > maxBytes) throw new Error(`Ảnh ${file.name} vượt quá giới hạn tải`);
+    const reader = response.body?.getReader();
+    if (!reader) throw new Error(`Ảnh ${file.name} rỗng`);
+    const chunks: Uint8Array[] = []; let size = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        size += value.length;
+        if (size > maxBytes) throw new Error(`Ảnh ${file.name} vượt quá giới hạn tải`);
+        chunks.push(value);
+      }
+    } finally { await reader.cancel().catch(() => undefined); }
+    return Buffer.concat(chunks, size);
+  }
+}

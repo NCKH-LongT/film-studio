@@ -37,6 +37,10 @@ Không chạy đồng thời `pnpm dev` và app containers vì cùng cổng. D�
 6. Ở shot, chọn asset ảnh đã duyệt cho **First frame** và tùy chọn **Last frame**. Shot tiếp theo có thể dùng **Use previous shot's last frame as first**. Khi script đã duyệt và first frame sẵn sàng, nhập prompt rồi **Generate mock take**. Chờ take xuất hiện, xem video và bấm **Select take** để duyệt. Worker trích actual last frame từ take được chọn. Các thay đổi đầu vào liên quan có thể đánh dấu shot/frame phụ thuộc là `STALE`.
 7. Vào **Timeline** → chọn approved take, chỉnh thứ tự/trim, tỷ lệ `16:9` hoặc `9:16`, FPS 24/30. Tùy chọn thêm subtitle với thời điểm bắt đầu/kết thúc; bấm **Save timeline version** rồi **Render MP4**. Khi trạng thái `READY`, xem và tải MP4; nếu có subtitle, tải SRT. Timeline hiện chưa có UI hòa âm/SFX hay proxy preview.
 
+## Nhập bộ ảnh từ Google Drive
+
+Trong **Review Inbox → Nhập bộ ảnh từ Google Drive**, dán link thư mục chia sẻ công khai rồi bấm **Tải bộ ảnh**. Đặt ba thư mục cấp đầu là **Nhân vật**, **Props**, **Bối cảnh**; mỗi thư mục con là một bộ ảnh. Job tải các ảnh PNG/JPEG/WebP và tạo item chờ duyệt. Sau khi duyệt, **Asset Library** hiển thị ba nhóm; bấm từng ảnh để phóng to và xem tên, thuộc tính, gợi ý tập/cảnh, tập phim đang dùng thật. Gắn từng ảnh vào scene/shot để tập đang dùng hiện đúng. Cần `GOOGLE_DRIVE_API_KEY` trên API server; xem [hướng dẫn cấu trúc Drive và cấu hình](DRIVE_ASSET_IMPORT.md).
+
 ## Tạo cốt truyện, cảnh và hình qua MCP Apps
 
 Xem [hướng dẫn MCP Apps UI](MCP_APPS_UI.md) để mở Film Studio card trong ChatGPT/Work, gửi dàn ý về web để duyệt và xử lý ảnh `PENDING_BINARY`. AI Studio trong web hiển thị bản nháp từ MCP và có chế độ Mock để kiểm tra quy trình local.
