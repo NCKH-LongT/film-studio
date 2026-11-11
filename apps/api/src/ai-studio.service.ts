@@ -1,0 +1,119 @@
+import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { filmPlanSchema, sha256 } from '@film/schemas';
+import { Queue } from 'bullmq';
+import { Readable } from 'node:stream';
+import { z } from 'zod';
+import { Db } from './db';
+import { StudioService } from './studio.service';
+
+const planRequest = z.object({
+  provider: z.enum(['mock', 'openai']), model: z.string().trim().min(1).max(100),
+  instruction: z.string().trim().min(1).max(2000), idempotencyKey: z.string().min(8), confirmPaid: z.boolean().optional()
+});
+const imageRequest = z.object({
+  provider: z.enum(['mock', 'openai']), model: z.string().trim().min(1).max(100),
+  prompt: z.string().trim().min(1).max(2000), logicalId: z.string().regex(/^[A-Za-z0-9_-]{2,80}$/),
+  name: z.string().trim().min(1).max(120), type: z.enum(['CHARACTER','PROP','LOCATION','COSTUME','IMAGE']),
+  idempotencyKey: z.string().min(8), confirmPaid: z.boolean().optional()
+});
+
+@Injectable()
+export class AiStudioService {
+  private queue: Queue;
+  private s3 = new S3Client({ region: 'us-east-1', endpoint: process.env.S3_ENDPOINT || 'http://localhost:43190', forcePathStyle: true, credentials: { accessKeyId: process.env.S3_ACCESS_KEY || 'filmdev', secretAccessKey: process.env.S3_SECRET_KEY || 'filmdevpassword' } });
+  private bucket = process.env.S3_BUCKET || 'film-studio';
+  constructor(@Inject(Db) private db: Db, @Inject(StudioService) private studio: StudioService) {
+    const url = new URL(process.env.REDIS_URL || 'redis://localhost:43183');
+    this.queue = new Queue('film-generations', { connection: { host: url.hostname, port: Number(url.port || 6379) } });
+  }
+  private checkProvider(provider: string, confirmPaid?: boolean) {
+    if (provider !== 'mock' && (process.env.ENABLE_PAID_PROVIDERS !== 'true' || confirmPaid !== true || !process.env.OPENAI_API_KEY))
+      throw new BadRequestException('OpenAI requires ENABLE_PAID_PROVIDERS=true, OPENAI_API_KEY and explicit paid confirmation');
+  }
+  private async enqueue(jobId: string, provider: string) {
+    await this.queue.add('generate', { jobId }, { jobId, attempts: provider === 'mock' ? 3 : 1, backoff: { type: 'exponential', delay: 2000 }, removeOnComplete: 100, removeOnFail: 100 });
+  }
+  async createPlan(userId: string, projectId: string, raw: unknown) {
+    const project = await this.studio.project(userId, projectId, 'EDITOR');
+    const b = planRequest.parse(raw); this.checkProvider(b.provider, b.confirmPaid);
+    if (b.provider === 'mock' && b.model !== 'mock-plan') throw new BadRequestException('Mock plan model must be mock-plan');
+    const job = await this.db.generationJob.upsert({ where: { projectId_idempotencyKey: { projectId, idempotencyKey: b.idempotencyKey } }, update: {}, create: {
+      projectId, targetType: 'project', targetId: projectId, provider: b.provider, model: b.model, workflow: 'film_plan',
+      input: { project: { name: project.name, synopsis: project.synopsis, genre: project.genre, targetDurationMin: project.targetDurationMin, audience: project.audience, visualStyle: project.visualStyle, language: project.language, aspectRatio: project.aspectRatio }, instruction: b.instruction, baseUpdatedAt: project.updatedAt.toISOString() } as Prisma.InputJsonValue,
+      idempotencyKey: b.idempotencyKey, ...(b.provider === 'mock' ? { estimatedCost: 0 } : {})
+    } });
+    if (job.workflow !== 'film_plan') throw new ConflictException('Idempotency key belongs to another workflow');
+    await this.enqueue(job.id, b.provider); return job;
+  }
+  async createImage(userId: string, projectId: string, raw: unknown) {
+    const project = await this.studio.project(userId, projectId, 'EDITOR');
+    const b = imageRequest.parse(raw); this.checkProvider(b.provider, b.confirmPaid);
+    if (b.provider === 'mock' && b.model !== 'mock-image') throw new BadRequestException('Mock image model must be mock-image');
+    if (b.provider === 'openai' && !/^(gpt-image-|chatgpt-image-latest$)/.test(b.model)) throw new BadRequestException('Choose a supported GPT Image model');
+    const job = await this.db.generationJob.upsert({ where: { projectId_idempotencyKey: { projectId, idempotencyKey: b.idempotencyKey } }, update: {}, create: {
+      projectId, targetType: 'image', targetId: projectId, provider: b.provider, model: b.model, workflow: 'asset_image',
+      input: { prompt: b.prompt, logicalId: b.logicalId, name: b.name, type: b.type, project: { name: project.name, genre: project.genre, visualStyle: project.visualStyle, aspectRatio: project.aspectRatio } } as Prisma.InputJsonValue,
+      idempotencyKey: b.idempotencyKey, ...(b.provider === 'mock' ? { estimatedCost: 0 } : {})
+    } });
+    if (job.workflow !== 'asset_image') throw new ConflictException('Idempotency key belongs to another workflow');
+    await this.enqueue(job.id, b.provider); return job;
+  }
+  async imageObject(userId: string, id: string) {
+    const job = await this.db.generationJob.findUnique({ where: { id } });
+    if (!job || job.workflow !== 'asset_image') throw new NotFoundException();
+    await this.studio.project(userId, job.projectId);
+    const key = (job.result as { storageKey?: string } | null)?.storageKey;
+    if (!key) throw new NotFoundException('Image not ready');
+    return this.s3.send(new GetObjectCommand({ Bucket: this.bucket, Key: key }));
+  }
+  async review(userId: string, id: string, action: 'approve'|'reject') {
+    if (action !== 'approve' && action !== 'reject') throw new BadRequestException('Invalid review action');
+    const job = await this.db.generationJob.findUnique({ where: { id } });
+    if (!job || !['film_plan','asset_image'].includes(job.workflow)) throw new NotFoundException();
+    await this.studio.project(userId, job.projectId, 'REVIEWER');
+    if (job.status !== 'READY') throw new ConflictException('Job not ready for review');
+    if (action === 'reject') return this.db.generationJob.update({ where: { id }, data: { status: 'REJECTED' } });
+    if (job.workflow === 'film_plan') return this.approvePlan(job);
+    return this.sendImageToInbox(userId, job);
+  }
+  private async approvePlan(job: { id: string; projectId: string; input: Prisma.JsonValue; result: Prisma.JsonValue | null }) {
+    const plan = filmPlanSchema.safeParse(job.result);
+    if (!plan.success) throw new BadRequestException('Generated plan is invalid');
+    const input = job.input as { baseUpdatedAt: string };
+    return this.db.$transaction(async tx => {
+      const project = await tx.project.findUnique({ where: { id: job.projectId } });
+      if (!project || project.updatedAt.toISOString() !== input.baseUpdatedAt) throw new ConflictException('PROJECT_CHANGED_REGENERATE_PLAN');
+      const claimed = await tx.generationJob.updateMany({ where: { id: job.id, status: 'READY' }, data: { status: 'APPROVED' } });
+      if (!claimed.count) throw new ConflictException('Job already reviewed');
+      const latest = await tx.episode.findFirst({ where: { projectId: job.projectId }, orderBy: { number: 'desc' } });
+      let number = latest?.number || 0;
+      for (const outline of plan.data.episodes) {
+        number += 1;
+        const ep = await tx.episode.create({ data: { projectId: job.projectId, number, title: outline.title } });
+        for (const [index, scene] of outline.scenes.entries()) {
+          await tx.scene.create({ data: { episodeId: ep.id, stableId: `EP${String(number).padStart(2, '0')}-SC${String(index + 1).padStart(2, '0')}`, order: index + 1, title: scene.title, content: { action: scene.action, dialogue: scene.dialogue } } });
+        }
+      }
+      const bible = project.bible && typeof project.bible === 'object' && !Array.isArray(project.bible) ? project.bible as Record<string, unknown> : {};
+      await tx.project.update({ where: { id: job.projectId }, data: { bible: { ...bible, logline: plan.data.logline, generatedPlan: plan.data } as Prisma.InputJsonValue } });
+      return { status: 'APPROVED', episodesCreated: plan.data.episodes.length };
+    });
+  }
+  private async sendImageToInbox(userId: string, job: { id: string; projectId: string; provider: string; input: Prisma.JsonValue; result: Prisma.JsonValue | null }) {
+    const result = job.result as { storageKey?: string; sha256?: string } | null;
+    const input = job.input as { logicalId: string; name: string; type: string; prompt: string };
+    if (!result?.storageKey || !result.sha256) throw new BadRequestException('Image missing');
+    const object = await this.s3.send(new GetObjectCommand({ Bucket: this.bucket, Key: result.storageKey }));
+    const chunks: Buffer[] = []; let size = 0;
+    for await (const chunk of object.Body as Readable) { const part = Buffer.from(chunk); size += part.length; if (size > 50 * 1048576) throw new BadRequestException('Image too large'); chunks.push(part); }
+    const bytes = Buffer.concat(chunks);
+    if (sha256(bytes) !== result.sha256) throw new ConflictException('Image checksum mismatch');
+    const batch = await this.studio.createBatch(userId, job.projectId, 'ai', `ai-${job.id}`);
+    const item = await this.studio.addItem(userId, batch.id, { logicalId: input.logicalId, type: input.type, name: input.name, markdown: input.prompt, metadata: { provider: job.provider, generationJobId: job.id }, requiresBinary: true });
+    await this.studio.uploadItem(userId, item.id, { buffer: bytes, size: bytes.length, originalname: `${input.logicalId}.png` } as Express.Multer.File);
+    await this.db.generationJob.updateMany({ where: { id: job.id, status: 'READY' }, data: { status: 'REVIEW' } });
+    return { status: 'REVIEW', importItemId: item.id };
+  }
+}

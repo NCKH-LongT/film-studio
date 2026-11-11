@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, Get, Headers, Inject, Param, Post, Put, Res, UploadedFile, UseInterceptors } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, Headers, Inject, Param, Patch, Post, Put, Res, UploadedFile, UseInterceptors } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import type { Request, Response } from 'express';
 import { Readable } from 'node:stream';
@@ -20,6 +20,7 @@ export class StudioController {
 
   @Get('projects') projects(@Headers('authorization') a?: string) { return this.studio.listProjects(this.user(a)); }
   @Post('projects') createProject(@Headers('authorization') a: string, @Body() b: { workspaceId: string; name: string; language?: string; aspectRatio?: string }) { return this.studio.createProject(this.user(a), b.workspaceId, b); }
+  @Patch('projects/:id') updateProject(@Headers('authorization') a: string, @Param('id') id: string, @Body() b: unknown) { return this.studio.updateProject(this.user(a), id, b); }
   @Get('projects/:id') project(@Headers('authorization') a: string, @Param('id') id: string) { return this.studio.getProject(this.user(a), id); }
   @Put('projects/:id/bible') bible(@Headers('authorization') a: string, @Param('id') id: string, @Body() b: unknown) { return this.studio.updateBible(this.user(a), id, b); }
   @Get('projects/:id/assets') assets(@Headers('authorization') a: string, @Param('id') id: string) { return this.studio.listAssets(this.user(a), id); }

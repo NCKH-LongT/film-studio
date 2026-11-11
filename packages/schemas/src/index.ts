@@ -3,7 +3,30 @@ import matter from 'gray-matter';
 import { z } from 'zod';
 
 export const assetTypes = ['CHARACTER', 'PROP', 'LOCATION', 'COSTUME', 'IMAGE', 'AUDIO', 'VIDEO'] as const;
-export const projectInput = z.object({ name: z.string().trim().min(1).max(120), language: z.string().default('vi'), aspectRatio: z.enum(['16:9', '9:16']).default('16:9') });
+export const projectInput = z.object({
+  name: z.string().trim().min(1).max(120),
+  synopsis: z.string().trim().max(5000).default(''),
+  genre: z.string().trim().max(120).default(''),
+  targetDurationMin: z.number().int().min(1).max(600).default(60),
+  audience: z.string().trim().max(120).default(''),
+  visualStyle: z.string().trim().max(500).default(''),
+  language: z.string().trim().min(2).max(10).default('vi'),
+  aspectRatio: z.enum(['16:9', '9:16']).default('16:9')
+});
+export const projectUpdateInput = projectInput.partial().refine(x => Object.keys(x).length > 0, 'At least one project field is required');
+export const filmPlanSchema = z.object({
+  title: z.string().trim().min(1).max(120),
+  logline: z.string().trim().min(1).max(500),
+  synopsis: z.string().trim().min(1).max(5000),
+  episodes: z.array(z.object({
+    title: z.string().trim().min(1).max(120),
+    scenes: z.array(z.object({
+      title: z.string().trim().min(1).max(120),
+      action: z.string().trim().min(1).max(3000),
+      dialogue: z.string().max(2000)
+    })).min(1).max(12)
+  })).min(1).max(3)
+});
 export const assetInput = z.object({ logicalId: z.string().regex(/^[A-Za-z0-9_-]{2,80}$/), type: z.enum(assetTypes), name: z.string().trim().min(1), description: z.string().default(''), metadata: z.record(z.string(), z.unknown()).default({}) });
 export const manifestItem = z.object({ logicalId: z.string().regex(/^[A-Za-z0-9_-]{2,80}$/), type: z.string().min(1), path: z.string().min(1), mime: z.string().optional(), sha256: z.string().optional() });
 export const exportManifest = z.object({ schemaVersion: z.literal('1.0'), projectKey: z.string(), exportId: z.string(), source: z.string(), items: z.array(manifestItem).max(500) });

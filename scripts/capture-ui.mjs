@@ -103,6 +103,11 @@ try {
   }
   if (!pinned) throw new Error('Asset mention was not saved with a pinned version');
   await screenshot('03-script-studio.png');
+  await command('Runtime.evaluate', { expression: "Array.from(document.querySelectorAll('.tabs button')).find(b => b.textContent.includes('AI Studio'))?.click()" });
+  await waitFor('Phác thảo phim trong web');
+  await command('Runtime.evaluate', { expression: "Array.from(document.querySelectorAll('.ai-form button')).find(b => b.textContent.includes('Tạo bản nháp cốt truyện'))?.click()" });
+  await waitFor('Mở đầu');
+  await screenshot('04-ai-studio.png');
   socket.close();
   console.log(`Screenshots saved to ${outputDir}`);
 } finally {

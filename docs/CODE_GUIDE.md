@@ -41,6 +41,7 @@ Luồng chính: Web/Bridge/MCP → API service → PostgreSQL (trạng thái, re
 1. **Import:** `ImportBatch` và `ImportItem` nhận bản nháp từ Web Upload, ZIP, Bridge hoặc MCP. API kiểm tra định dạng, đường dẫn, checksum, idempotency và quyền project. Chỉ khi người dùng `approve`, service mới tạo `AssetVersion` bất biến. Nếu manifest cần ảnh mà chưa có bytes, item ở `PENDING_BINARY` và chưa thể duyệt. Xem `studio.service.ts`, `zip.ts`, `packages/schemas`.
 2. **Tài sản và kịch bản:** `Asset` có stable `logicalId`, nhiều `AssetVersion`; `Scene`/`Shot` tham chiếu version ID qua `StoryAssetLink`/`ShotFrame`. `Scene.revision` được so với `expectedRevision` khi lưu. Duyệt episode tạo `ScriptVersion` snapshot; work session và script proposal đợi người dùng review. Xem `production.service.ts`.
 3. **Generation:** `GenerationJob` có `idempotencyKey`, trạng thái và dữ liệu đầu vào/đầu ra. BullMQ dùng Redis, worker xử lý retry. Đề xuất văn bản là bản nháp để review; video pilot chỉ có provider `mock`, cần script đã duyệt và first frame. Xem `generation.service.ts`, `video.service.ts`, `apps/*-worker`.
+   - `AiStudioService` nhận prompt lập kế hoạch phim hoặc tạo ảnh; `ai-studio-jobs.ts` tạo bản nháp bằng mock hoặc OpenAI API. Duyệt plan tạo Episode/Scene và lưu outline vào Film Bible trong transaction; nếu brief project đã đổi thì trả `PROJECT_CHANGED_REGENERATE_PLAN`. Ảnh ứng viên nằm trong S3, có endpoint xem riêng theo quyền project. Nút gửi ảnh dùng chính `ImportBatch → ImportItem → Review Inbox → AssetVersion`; MCP không có quyền duyệt. Worker AI trong Compose phải dùng `S3_ENDPOINT=http://minio:9000`.
 4. **Timeline:** chỉ lấy take đã duyệt. Lưu timeline tạo `TimelineVersion`, render là `RenderJob`, kết quả MP4/SRT được phục vụ qua API có kiểm tra quyền. Xem `timeline.service.ts`, `render-worker`.
 5. **Quyền và media:** mỗi đường Web/Bridge/MCP phải đi qua cùng service kiểm tra workspace/project. Media lấy qua endpoint có Bearer token hoặc proxy cookie; không đưa S3 key hoặc secret vào URL công khai. MCP local không có tool duyệt, xóa hay xuất bản.
 
@@ -61,12 +62,15 @@ pnpm check
 
 `db:dev` dùng khi phát triển; `pnpm db:migrate` áp dụng migration đã commit trên môi trường chạy. Không sửa migration đã được áp dụng; tạo migration mới. Mẫu request đang dùng có `idempotencyKey` với import/generation/render và `expectedRevision` hoặc `baseRevision` cho sửa kịch bản. Giữ các cơ chế này khi thêm đường nhập hay worker mới.
 
+Brief phim nằm trực tiếp trên `Project`: tên, synopsis, genre, targetDurationMin, audience, visualStyle, language, aspectRatio. Tạo bằng `POST /v1/projects`; chỉnh bằng `PATCH /v1/projects/:id` với quyền EDITOR. Các endpoint AI Studio là `POST /v1/projects/:id/ai/plans`, `POST /v1/projects/:id/ai/images`, `POST /v1/ai/jobs/:id/review`, `GET /v1/ai/jobs/:id/image`; danh sách job dùng `GET /v1/projects/:id/jobs`. Kết quả AI luôn cần người dùng review. Ảnh sau khi gửi sang Review Inbox vẫn chưa là asset cho đến khi duyệt item.
+
 ## Kiểm thử và dữ liệu mẫu
 
 `pnpm check` chạy typecheck, unit tests và build. Khi API, PostgreSQL, Redis, object store và ba worker đang chạy, chạy các bài tích hợp liên quan:
 
 ```bash
 pnpm test:smoke
+pnpm test:ai-studio
 pnpm test:zip
 pnpm test:production
 pnpm test:episode
@@ -82,6 +86,6 @@ pnpm test:recovery
 
 ## Cấu hình và giới hạn hiện tại
 
-`.env.example` liệt kê cổng, `DATABASE_URL`, `REDIS_URL`, `S3_*`, `JWT_SECRET`, kích thước upload, concurrency và cờ provider. Mặc định `ENABLE_PAID_PROVIDERS=false`; lời gọi Gemini/Claude/Grok chỉ được chấp nhận khi bật cờ, có API key và xác nhận riêng trong request. Trước khi dùng provider thật, cần kiểm tra lại endpoint, model, giá và quyền truy cập từ tài liệu chính thức. Kling/Viggle live adapter, image generation, sổ chi phí, budget và ChatGPT Work OAuth/HTTPS chưa có. `MCP_LOCAL_DEV=true` chỉ cho gateway trên loopback; không dùng làm cổng production.
+`.env.example` liệt kê cổng, `DATABASE_URL`, `REDIS_URL`, `S3_*`, `JWT_SECRET`, kích thước upload, concurrency và cờ provider. Mặc định `ENABLE_PAID_PROVIDERS=false`; lời gọi Gemini/Claude/Grok/OpenAI chỉ được chấp nhận khi bật cờ, có API key và xác nhận riêng trong request. OpenAI text dùng [Responses API với structured output](https://developers.openai.com/api/docs/guides/structured-outputs?api-mode=responses); ảnh dùng [Images API](https://developers.openai.com/api/reference/resources/images/methods/generate). Tài khoản hiện tại chưa có `OPENAI_API_KEY`, nên chỉ luồng mock được kiểm thử local. Trước khi dùng provider thật, cần kiểm tra lại model, giá và quyền truy cập từ tài liệu chính thức. Kling/Viggle live adapter, sổ chi phí, budget và ChatGPT Work OAuth/HTTPS chưa có. `MCP_LOCAL_DEV=true` chỉ cho gateway trên loopback; không dùng làm cổng production. Giao diện ChatGPT/Work nguyên bản không được nhúng iframe; [ChatKit](https://developers.openai.com/api/docs/guides/chatkit) là sản phẩm chat nhúng riêng nếu sau này cần thay UI tự xây.
 
 Jenkinsfile kiểm tra luồng tích hợp trên agent local có Docker; GitHub Actions chạy static checks. Backup/restore là snapshot lạnh của Compose volumes; xem [hướng dẫn sử dụng](USER_GUIDE.md#sao-lưu-và-phục-hồi) trước khi thử phục hồi.

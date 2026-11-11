@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { AssetType, Prisma, Role } from '@prisma/client';
 import { CreateBucketCommand, GetObjectCommand, HeadBucketCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
-import { assetInput, exportManifest, parseAssetDocument, projectInput, safeRelativePath, sha256 } from '@film/schemas';
+import { assetInput, exportManifest, parseAssetDocument, projectInput, projectUpdateInput, safeRelativePath, sha256 } from '@film/schemas';
 import { compare, hash } from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { randomBytes } from 'node:crypto';
@@ -59,6 +59,7 @@ export class StudioService {
   async me(userId: string) { return this.db.user.findUnique({ where: { id: userId }, select: { id: true, email: true, memberships: { include: { workspace: true } } } }); }
   async listProjects(userId: string) { return this.db.project.findMany({ where: { workspace: { members: { some: { userId } } } }, orderBy: { updatedAt: 'desc' } }); }
   async createProject(userId: string, workspaceId: string, raw: unknown) { await this.member(userId, workspaceId, 'EDITOR'); const input = projectInput.parse(raw); return this.db.project.create({ data: { workspaceId, ...input } }); }
+  async updateProject(userId: string, id: string, raw: unknown) { await this.project(userId, id, 'EDITOR'); const input = projectUpdateInput.parse(raw); return this.db.project.update({ where: { id }, data: input }); }
   async getProject(userId: string, id: string) { await this.project(userId, id); return this.db.project.findUnique({ where: { id }, include: { episodes: { orderBy: { number: 'asc' } }, _count: { select: { assets: true, imports: true, jobs: true } } } }); }
   async updateBible(userId: string, id: string, bible: unknown) { await this.project(userId, id, 'EDITOR'); return this.db.project.update({ where: { id }, data: { bible: bible as Prisma.InputJsonValue } }); }
 
@@ -70,7 +71,7 @@ export class StudioService {
 
   async createBatch(userId: string, projectId: string, sourceType: string, idempotencyKey: string) {
     await this.project(userId, projectId, 'EDITOR');
-    if (!['web','bridge','mcp'].includes(sourceType) || !idempotencyKey || idempotencyKey.length < 8) throw new BadRequestException('Invalid batch');
+    if (!['web','bridge','mcp','ai'].includes(sourceType) || !idempotencyKey || idempotencyKey.length < 8) throw new BadRequestException('Invalid batch');
     return this.db.importBatch.upsert({ where: { projectId_sourceType_idempotencyKey: { projectId, sourceType, idempotencyKey } }, update: {}, create: { projectId, sourceType, idempotencyKey } });
   }
   async listBatches(userId: string, projectId: string) { await this.project(userId, projectId); return this.db.importBatch.findMany({ where: { projectId }, include: { items: true }, orderBy: { createdAt: 'desc' } }); }

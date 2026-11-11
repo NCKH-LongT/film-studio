@@ -29,13 +29,23 @@ Không chạy đồng thời `pnpm dev` và app containers vì cùng cổng. D�
 
 ## Từ tài khoản đến phim xuất
 
-1. Chọn **Create studio**, nhập email, mật khẩu ít nhất 10 ký tự và tên studio. Đăng nhập rồi tạo project ở **Dashboard → New project**. Khi mở lại trang, project vẫn nằm trong workspace.
+1. Chọn **Create studio**, nhập email, mật khẩu ít nhất 10 ký tự và tên studio. Đăng nhập rồi tạo phim ở **Dashboard → Tạo phim mới**: nhập tên, nội dung/ý tưởng chính, thể loại, độ dài mục tiêu tính bằng phút, khán giả, phong cách hình ảnh, ngôn ngữ và tỷ lệ khung hình. Mở project → **Overview → Chỉnh cấu hình phim** để sửa brief. Khi mở lại trang, project vẫn nằm trong workspace.
 2. Mở project → **Review Inbox**. Nhập stable asset ID, tên, loại (`CHARACTER`, `PROP`, `LOCATION`, `COSTUME`), tài liệu MD/JSON/YAML và tùy chọn ảnh PNG/JPEG/WebP; bấm **Add to review**. Mở item mới, xem mô tả/metadata/ảnh rồi **Approve** hoặc **Reject**. Nếu hiện `PENDING_BINARY`, cần bổ sung ảnh qua đường nhập phù hợp trước khi duyệt.
 3. Vào **Asset Library** để xem asset đã duyệt, ảnh và số version. Import cùng nội dung qua nguồn có idempotency key không tạo thêm bản trùng; phiên bản đã duyệt là bất biến.
 4. Vào **Script Studio** → thêm Episode, Scene, Shot. Viết **Action** và **Dialogue**; editor tự lưu sau khoảng 1,5 giây hoặc bấm **Save scene**. Chờ nhãn `Saved` trước khi **Approve script version**. Tìm asset theo ID/tên rồi chọn `@ID`, hoặc dùng **Attach**; scene lưu liên kết đến version cụ thể. Nếu hai lần sửa dựa trên cùng revision, lần cũ nhận lỗi xung đột và cần tải lại.
 5. Ở scene, **AI scene suggestions** dùng `Mock (no cost)` để nhận đề xuất. Xem phần current/proposed rồi chọn **Apply and approve** hoặc **Reject**. Provider Gemini/Claude/Grok cần khóa, cờ `ENABLE_PAID_PROVIDERS=true` và xác nhận cuộc gọi tính phí; giá chưa được tính trong pilot.
 6. Ở shot, chọn asset ảnh đã duyệt cho **First frame** và tùy chọn **Last frame**. Shot tiếp theo có thể dùng **Use previous shot's last frame as first**. Khi script đã duyệt và first frame sẵn sàng, nhập prompt rồi **Generate mock take**. Chờ take xuất hiện, xem video và bấm **Select take** để duyệt. Worker trích actual last frame từ take được chọn. Các thay đổi đầu vào liên quan có thể đánh dấu shot/frame phụ thuộc là `STALE`.
 7. Vào **Timeline** → chọn approved take, chỉnh thứ tự/trim, tỷ lệ `16:9` hoặc `9:16`, FPS 24/30. Tùy chọn thêm subtitle với thời điểm bắt đầu/kết thúc; bấm **Save timeline version** rồi **Render MP4**. Khi trạng thái `READY`, xem và tải MP4; nếu có subtitle, tải SRT. Timeline hiện chưa có UI hòa âm/SFX hay proxy preview.
+
+## Tạo cốt truyện, cảnh và hình bằng AI Studio
+
+Mở project → **AI Studio**. Ở mục **Cốt truyện và cảnh**, nhập yêu cầu sáng tác dựa trên brief đã lưu và bấm **Tạo bản nháp cốt truyện**. Khi job `READY`, xem logline, synopsis và danh sách cảnh. Bấm **Duyệt và tạo cảnh** để thêm Episode/Scene vào Script Studio; hoặc **Từ chối**. Nếu brief đã thay đổi trong lúc job chạy, tạo lại bản nháp để tránh áp dụng ngữ cảnh cũ. Script chưa tự được duyệt thành version sản xuất; vào Script Studio để chỉnh và duyệt.
+
+Ở mục **Hình làm asset**, nhập prompt, stable asset ID, tên, loại và bấm **Tạo ảnh ứng viên**. Khi `READY`, xem ảnh. Bấm **Đưa vào Review Inbox** rồi duyệt item tại đó. Chỉ lúc này ảnh mới thành AssetVersion trong Asset Library và có thể ghim vào scene/shot. Ảnh mock là mẫu tạo bằng thuật toán để thử quy trình, không phải tranh AI.
+
+Mặc định cả hai mục ở **Mock, miễn phí**. Để gọi OpenAI thật, cấu hình `OPENAI_API_KEY` và `ENABLE_PAID_PROVIDERS=true` trong `.env`, rồi chạy `docker compose --profile app up -d --force-recreate api ai-worker` nếu đang dùng Compose. Chọn OpenAI trong form, nhập model text được tài khoản hỗ trợ hoặc dùng image model hợp lệ, rồi đánh dấu xác nhận riêng cho từng request. Brief/prompt sẽ được gửi tới OpenAI; pilot chưa ước tính giá hay giới hạn ngân sách. Không thêm API key vào frontend hoặc Git. Không có khóa API thì tiếp tục dùng mock hoặc nhập ảnh qua Web Upload/Bridge.
+
+**ChatGPT/ChatGPT Work:** nút **Mở ChatGPT** mở trang riêng, và **Sao chép brief** giúp chuyển ngữ cảnh thủ công. Web hiện không nhúng nguyên giao diện ChatGPT/Work bằng iframe và không tự lấy nội dung từ hội thoại đó. Tích hợp hai chiều cần MCP qua HTTPS và OAuth/kiểm tra quyền tài khoản; MCP hiện chỉ chạy local development.
 
 ## Nhập một gói ZIP mẫu
 

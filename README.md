@@ -1,6 +1,6 @@
 # AI Film Studio
 
-Local pilot for asset intake, screenplay planning, mock generation and MP4 export. The original specifications remain in [`docs`](docs); [implementation status](docs/IMPLEMENTATION_STATUS.md) records what works and what still needs development.
+Local pilot for film briefs, in-app AI story/image drafts, asset intake, screenplay planning, mock generation and MP4 export. The original specifications remain in [`docs`](docs); [implementation status](docs/IMPLEMENTATION_STATUS.md) records what works and what still needs development.
 
 ## Requirements
 
@@ -43,6 +43,7 @@ pnpm test:production
 pnpm test:episode
 pnpm test:bridge
 pnpm test:generation
+pnpm test:ai-studio
 pnpm test:frames
 pnpm test:video
 pnpm test:render
@@ -50,6 +51,8 @@ pnpm test:recovery
 ```
 
 The integration scripts require the API, database, Redis, object store and three workers. They generate disposable users and projects; `test:render` checks a 60-second MP4 with `ffprobe`. Provider tests use mocks and never make paid calls. GitHub Actions runs static checks; Jenkinsfile runs the full local integration suite on an agent with Docker, Node 22 and pnpm/Corepack.
+
+Create a project with a synopsis, genre, target duration, audience, visual style, language and aspect ratio. In **AI Studio**, prompt for a story outline or image candidate. Review a story draft to create episodes/scenes; send an image candidate to Review Inbox, then approve it as an immutable asset. Mock mode needs no API key. OpenAI mode uses the server-side `OPENAI_API_KEY`, `ENABLE_PAID_PROVIDERS=true` and explicit confirmation for each request; no paid requests are made by tests. The local pilot does not embed ChatGPT/ChatGPT Work in an iframe. See the [usage guide](docs/USER_GUIDE.md) for the workflow.
 
 `node scripts/capture-ui.mjs` creates sample records, checks browser autosave and pinned asset mentions, then writes screenshots to `docs/screenshots`. `node examples/make-sample-import.mjs /tmp/film-sample` creates a non-sensitive import package you can zip and upload.
 

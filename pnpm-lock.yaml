@@ -203,6 +203,12 @@ importers:
       '@ai-sdk/xai':
         specifier: 5.0.43
         version: 5.0.43(zod@4.6.7)
+      '@aws-sdk/client-s3':
+        specifier: ^3.900.0
+        version: 3.1165.0
+      '@film/schemas':
+        specifier: workspace:*
+        version: link:../../packages/schemas
       '@prisma/client':
         specifier: 6.19.0
         version: 6.19.0(prisma@6.19.0(typescript@5.9.3))(typescript@5.9.3)

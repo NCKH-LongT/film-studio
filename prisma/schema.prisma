@@ -85,6 +85,11 @@ model Project {
   id String @id @default(cuid())
   workspaceId String
   name String
+  synopsis String @default("")
+  genre String @default("")
+  targetDurationMin Int @default(60)
+  audience String @default("")
+  visualStyle String @default("")
   language String @default("vi")
   aspectRatio String @default("16:9")
   bible Json?
