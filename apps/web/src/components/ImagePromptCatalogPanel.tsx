@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState } from 'react';
 
 type Entry = { code: string; name: string; kind: string; scenes: string; body: string; aspectRatio: string };
 type Scene = { scene: string; heading: string; castAndProps: string; note: string; references: string[] };
-type Catalog = { revision: number; sourceText: string; title: string; style: string; entries: Entry[]; scenes: Scene[] };
+type Catalog = { revision: number; sourceText: string; title: string; style: string; entries: Entry[]; scenes: Scene[]; mapping?: { linked: number; unresolved: number }; mappingError?: string };
 type Composed = { mode: 'asset' | 'scene'; prompt: string; fileName?: string; references: string[]; missingReferences: string[]; referenceAssets: { fileName: string; assetVersionId: string; driveFileId: string | null }[] };
 async function request<T>(projectId: string, path = '', method = 'GET', body?: unknown): Promise<T> {
   const response = await fetch(`/api/studio/projects/${projectId}/image-prompts${path}`, { method, headers: { 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -45,7 +45,7 @@ export function ImagePromptCatalogPanel({ projectId, onDraftReady }: { projectId
     <details className="catalog-source" open={!catalog}><summary>{catalog ? 'Xem/chỉnh bộ prompt' : 'Nạp bộ prompt ảnh'}</summary>
       <label>Tệp prompt (.txt hoặc .md)<input type="file" accept=".txt,.md,text/plain,text/markdown" onChange={event => { const file = event.target.files?.[0]; if (file) void file.text().then(setSourceText).catch(() => setError('Không đọc được tệp')); }} /></label>
       <label>Nội dung prompt<textarea rows={8} maxLength={150000} value={sourceText} onChange={event => setSourceText(event.target.value)} placeholder="Bộ prompt tạo ảnh...\nPhong cách chung\n...\nNhân vật và phục trang\nC01 | ...\nTra cứu theo từng cảnh" /></label>
-      <button className="primary" disabled={busy || !sourceText.trim()} onClick={() => void run(async () => { const saved = await request<Catalog>(projectId, '', 'PUT', { text: sourceText, expectedRevision: catalog?.revision || 0 }); setCatalog(saved); setCode(saved.entries[0]?.code || ''); setScene(saved.scenes[0]?.scene || ''); setComposed(null); setStatus(`Đã lưu ${saved.entries.length} mục và ${saved.scenes.length} cảnh.`); })}>Lưu bộ prompt</button>
+      <button className="primary" disabled={busy || !sourceText.trim()} onClick={() => void run(async () => { const saved = await request<Catalog>(projectId, '', 'PUT', { text: sourceText, expectedRevision: catalog?.revision || 0 }); setCatalog(saved); setCode(saved.entries[0]?.code || ''); setScene(saved.scenes[0]?.scene || ''); setComposed(null); setStatus(`Đã lưu ${saved.entries.length} mục và ${saved.scenes.length} cảnh.${saved.mapping ? ` Đã gắn ${saved.mapping.linked} ảnh; còn ${saved.mapping.unresolved} tham chiếu thiếu.` : ''}`); if (saved.mappingError) setError(`Bộ prompt đã lưu nhưng chưa map được: ${saved.mappingError}`); })}>Lưu bộ prompt</button>
       {catalog && <button className="outline" disabled={busy} onClick={() => void run(load)}>Tải lại</button>}
     </details>
     {catalog && <>

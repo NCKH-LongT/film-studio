@@ -208,6 +208,15 @@ export class StudioService {
       return { assetId: asset.id, versionNo: duplicate?.versionNo || (last?.versionNo || 0) + 1 };
     });
   }
+  async reviewReadyBatch(userId: string, batchId: string) {
+    const batch = await this.db.importBatch.findUnique({ where: { id: batchId } });
+    if (!batch) throw new NotFoundException();
+    await this.project(userId, batch.projectId, 'REVIEWER');
+    if (batch.sourceType !== 'drive' || !['READY', 'PARTIAL'].includes(batch.status)) throw new BadRequestException('Chỉ duyệt hàng loạt bộ ảnh Drive đã tải xong');
+    const items = await this.db.importItem.findMany({ where: { batchId, reviewStatus: 'PENDING', mediaState: 'READY' }, orderBy: { id: 'asc' }, take: 25, select: { id: true } });
+    for (const item of items) await this.reviewItem(userId, item.id, 'approve');
+    return { approved: items.length, remaining: await this.db.importItem.count({ where: { batchId, reviewStatus: 'PENDING', mediaState: 'READY' } }) };
+  }
   async object(userId: string, versionId: string) {
     const version = await this.db.assetVersion.findUnique({ where: { id: versionId }, include: { asset: true } }); if (!version?.storageKey) throw new NotFoundException();
     await this.project(userId, version.asset.projectId);

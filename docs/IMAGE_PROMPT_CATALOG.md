@@ -7,7 +7,13 @@ Tính năng này nhận tệp văn bản theo cấu trúc của bộ prompt **Ma
 1. Mở phim → **AI Studio → Bộ prompt ảnh theo mã và cảnh**. Chọn tệp `.txt`/`.md` hoặc dán nội dung rồi bấm **Lưu bộ prompt**. Mỗi lần lưu có revision; nếu người khác vừa sửa, tải lại trước khi lưu để tránh ghi đè.
 2. Chọn **Ảnh tham chiếu**, mã ảnh và hậu tố biến thể rồi bấm **Ghép prompt**. Prompt gồm phong cách chung, mô tả riêng, tỉ lệ khung hình, quy tắc continuity và tên file. C/P/B/F lần lượt dùng tỉ lệ mặc định 2:3 / 16:9 / 9:16 / 16:9. Sao chép prompt sang ChatGPT/Work để tạo ảnh thật.
 3. Chọn **Ảnh cảnh** để lấy prompt 9:16 cùng danh sách `REF` chính xác. Mục ảnh có mã phụ thuộc trong nội dung, chẳng hạn F02 dùng C09/C08, cũng yêu cầu đúng ảnh tham chiếu đó. Giao diện cho biết ảnh nào đã có bản được duyệt, ảnh nào còn thiếu. Cần cung cấp đúng file tham chiếu cho ChatGPT/Work; nếu thiếu, tạo hoặc tải ảnh đó trước. Không tự thay bằng biến thể khác.
-4. Khi nhận được ảnh, bấm **Tạo item chờ ảnh**, mở **Review Inbox**, tải file ảnh thật **đúng tên và đúng định dạng** mà prompt chỉ ra vào item `PENDING_BINARY`, xem trước rồi duyệt. Hoặc nhập cả folder Drive theo cấu trúc dưới đây và duyệt từng ảnh. Ảnh sau duyệt thành `AssetVersion` bất biến trong Asset Library.
+4. Khi nhận được ảnh, bấm **Tạo item chờ ảnh**, mở **Review Inbox**, tải file ảnh thật **đúng tên và đúng định dạng** mà prompt chỉ ra vào item `PENDING_BINARY`, xem trước rồi duyệt. Hoặc nhập cả folder Drive theo cấu trúc dưới đây; xem trước rồi bấm **Duyệt tất cả ảnh đã tải** trong batch Drive. Ảnh sau duyệt thành `AssetVersion` bất biến trong Asset Library.
+
+### Kịch bản đã gửi bằng MCP
+
+Khi duyệt bản nháp `film_submit_byteplus_script`, các tập/cảnh và shot nháp được tạo. Nếu bộ prompt ảnh đã lưu, hệ thống tạo `ProductionSource`, thiết kế C/P/B/F và `SceneReference` ngay. Nếu bộ prompt được lưu **sau** khi duyệt kịch bản, thao tác lưu sẽ tạo bản đồ cho kịch bản đã duyệt. Trong **Script Studio**, mở một cảnh để xem thumbnail và tình trạng từng ảnh. Nút **Tạo / kiểm tra bản đồ ảnh** hoặc **Gắn lại ảnh đã duyệt** có thể chạy lại bước đối chiếu an toàn.
+
+Để nhập bộ ảnh Martin đang ở Drive: vào đúng dự án → **AI Studio**, lưu tệp prompt ảnh → **Review Inbox → Nhập bộ ảnh từ Google Drive**, dán link folder gốc → đợi batch `READY` → xem trước và **Duyệt tất cả ảnh đã tải** → vào **Script Studio** kiểm tra bản đồ. MCP chỉ gửi văn bản/metadata, không mang 133 file PNG vào server. Các ảnh có tên biến thể khác tên suy ra hiện thành ảnh thiếu; ở từng ảnh đó chọn phiên bản đã duyệt đúng mã rồi bấm **Gắn ảnh này**. Chọn một lần sẽ cập nhật các cảnh dùng cùng mã và tên dự kiến. Hệ thống không tự đoán biến thể khác.
 
 Web hiện ghép prompt và quản lý review; form Mock ở AI Studio chỉ tạo ảnh thử quy trình. Web và MCP chưa gọi dịch vụ tạo ảnh thật, cũng chưa tự lấy bytes ảnh từ ChatGPT. Nếu ChatGPT/Work không có quyền ghi Drive, yêu cầu trả tệp ảnh thật và tải qua Review Inbox. Chỉ coi ảnh đã lưu khi thấy file/ID Drive hoặc item đã có bytes và được duyệt.
 
@@ -27,7 +33,7 @@ Film/
     └── Sân ga.png
 ```
 
-Hoặc giữ ba thư mục nhóm `Nhân vật/Props/Bối cảnh`, mỗi thư mục con mang đúng tên mục trong bộ prompt. Khi tên thư mục khớp danh mục, importer kiểm tra tên file theo mẫu `<tên mục>[__biến thể][__v02].png` (cũng nhận JPEG/WebP để nhập); mã mục được lưu trong metadata và dùng làm stable asset ID. Hậu tố `__B` là biến thể B, `__v02` là phiên bản mới. Tên file trùng trong cùng bộ bị từ chối. Folder không có tên trong bộ prompt vẫn theo quy tắc Drive ba nhóm cũ.
+Hoặc giữ ba thư mục nhóm `Nhân vật/Props/Bối cảnh`, mỗi thư mục con mang tên mục trong bộ prompt. Thư mục trực tiếp dưới gốc cũng nhận tên rút gọn trước dấu phẩy, ví dụ `Evelyn Hart` cho mục `Evelyn Hart, bà ngoại Martin`. Khi tên thư mục khớp danh mục, mã mục được lưu trong metadata và dùng làm stable asset ID. Tên `<tên thư mục>[__biến thể][__v02].png` được phân tích thành biến thể/phiên bản; tên khác vẫn được nhập để người dùng đối chiếu thủ công. Hậu tố `__B` là biến thể B, `__v02` là phiên bản mới. Tên file trùng trong cùng bộ bị từ chối. Folder không có tên trong bộ prompt vẫn theo quy tắc Drive ba nhóm cũ.
 
 Prompt xuất ra dùng tên `.png` chuẩn cho `REF`. Nếu nhập JPEG/WebP, hiện phải tạo bản PNG đúng tên tham chiếu để thẻ cảnh tìm thấy; hệ thống không tự chuyển định dạng. Mỗi ảnh được duyệt có thể gắn vào scene/shot; chỉ liên kết đã gắn mới hiện là **tập đang dùng thật**.
 
@@ -37,6 +43,9 @@ Prompt xuất ra dùng tên `.png` chuẩn cho `REF`. Nếu nhập JPEG/WebP, hi
 - `PUT /v1/projects/:id/image-prompts`: lưu `{text, expectedRevision}` với quyền EDITOR. Dữ liệu nằm trong `Project.bible.imagePromptCatalog`; không cần migration.
 - `POST /v1/projects/:id/image-prompts/compose`: nhận `{code, variant}` hoặc `{scene}`, trả prompt, filename, `referenceAssets` và `missingReferences`.
 - `POST /v1/projects/:id/image-prompts/drafts`: nhận `{code, variant}`, tạo item Web `PENDING_BINARY`; duyệt qua API import hiện có.
+- `POST /v1/imports/batches/:id/review-ready`: duyệt tối đa 25 ảnh Drive có binary mỗi lần; UI gọi tiếp cho đến hết.
+- `GET /v1/projects/:id/production-map`, `POST /v1/projects/:id/production-map/resolve`: xem và gắn lại ảnh đã duyệt, đồng thời tạo bản đồ cho kịch bản MCP cũ nếu cần.
+- `POST /v1/projects/:id/production-map/references/:referenceId/bind`: nhận `{assetVersionId}` của ảnh đã duyệt cùng mã thiết kế và cập nhật mọi cảnh dùng cùng tên tham chiếu.
 - MCP `film_get_image_prompt_catalog` đọc danh mục ngắn; `film_compose_image_prompt` ghép prompt và trả trạng thái tham chiếu. MCP không duyệt và không ghi media.
 
 Parser và composer ở [`packages/schemas/src/image-prompts.ts`](../packages/schemas/src/image-prompts.ts); API ở [`image-prompt-catalog.service.ts`](../apps/api/src/image-prompt-catalog.service.ts); UI ở [`ImagePromptCatalogPanel.tsx`](../apps/web/src/components/ImagePromptCatalogPanel.tsx). Công cụ ghép prompt không ước tính chi phí và không bảo đảm một host ChatGPT/Work có quyền tạo hoặc xuất file; quyền này phải kiểm tra ở tài khoản thực tế.
@@ -46,6 +55,7 @@ Parser và composer ở [`packages/schemas/src/image-prompts.ts`](../packages/sc
 ```bash
 pnpm check
 pnpm test:image-prompts
+pnpm test:mcp-drive-map
 ```
 
 Test đơn vị kiểm tra cú pháp, biến thể, `REF`, và folder Drive; test tích hợp dùng API, PostgreSQL và MinIO thật để kiểm tra revision, item thiếu binary, upload, duyệt, tìm đúng file tham chiếu và chặn item trùng.

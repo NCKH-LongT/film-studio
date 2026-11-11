@@ -55,7 +55,7 @@ export async function collectDriveImages(client: Pick<PublicDriveClient, 'folder
   let matchedGroups = 0;
   const visited = new Set<string>([rootId]);
   const names = new Set<string>();
-  const byName = new Map(catalogEntries.map(entry => [entry.name, entry]));
+  const byName = new Map(catalogEntries.flatMap(entry => [entry.name, entry.name.split(',')[0]?.trim()].filter((name): name is string => !!name).map(name => [name, entry] as const)));
   async function visitGroup(group: DriveFile, type: DriveImage['type'], path: string[], catalogCode?: string) {
     matchedGroups++;
     const pending: { folder: DriveFile; path: string[] }[] = [{ folder: group, path }];
@@ -71,8 +71,7 @@ export async function collectDriveImages(client: Pick<PublicDriveClient, 'folder
         if (names.has(duplicateKey)) throw new BadRequestException(`Trùng tên ảnh ${child.name} trong bộ ${group.name}; cần chọn đúng ID hoặc đổi tên`);
         names.add(duplicateKey);
         const parsed = catalogCode ? parseReferenceFileName(child.name, group.name) : null;
-        if (catalogCode && !parsed) throw new BadRequestException(`Ảnh ${child.name} cần tên ${group.name}.png hoặc ${group.name}__bien-the.png`);
-        images.push({ file: child, type, groupId: group.id, groupName: group.name, path: [...current.path, child.name], ...(catalogCode ? { catalogCode, variant: parsed!.variant, versionTag: parsed!.versionTag } : {}) });
+        images.push({ file: child, type, groupId: group.id, groupName: group.name, path: [...current.path, child.name], ...(catalogCode ? { catalogCode, ...(parsed ? { variant: parsed.variant, versionTag: parsed.versionTag } : {}) } : {}) });
         if (images.length > 500) throw new BadRequestException('Vượt quá 500 ảnh');
       }
     }

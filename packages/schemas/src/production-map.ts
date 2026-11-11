@@ -1,5 +1,7 @@
 import { referenceFileName, type ImagePromptCatalog, type ImagePromptEntry } from './image-prompts.js';
 import type { ProductionScript, ProductionScene } from './production-import.js';
+import type { filmPlanSchema } from './index.js';
+import type { z } from 'zod';
 
 export type PlannedReference = { sceneNumber: string; code: string; name: string; kind: ImagePromptEntry['kind']; variant: string; fileName: string; role: 'character' | 'prop' | 'background' | 'effect' | 'voice'; source: 'scene-card' | 'script-cast' | 'scene-note' };
 
@@ -45,4 +47,16 @@ export function mapProductionReferences(script: ProductionScript, catalog: Image
     result.push(...planned.values());
   }
   return result;
+}
+
+/** Reuse the production mapping rules for scripts approved from MCP/AI Studio. */
+export function mapByteplusReferences(plan: z.infer<typeof filmPlanSchema>, catalog: ImagePromptCatalog): PlannedReference[] {
+  const scenes = plan.episodes.flatMap(episode => episode.scenes.map(scene => ({
+    number: scene.sourceSceneNumber || '',
+    timeOfDay: /\b(?:Night|Đêm)\b/i.test(scene.heading || '') ? 'Night' as const : 'Day' as const,
+    characters: scene.characters || [],
+    action: scene.action,
+  })));
+  if (scenes.some(scene => !scene.number)) throw new Error('Kịch bản BytePlus thiếu mã cảnh để gắn ảnh');
+  return mapProductionReferences({ episodes: [{ scenes }] } as ProductionScript, catalog);
 }

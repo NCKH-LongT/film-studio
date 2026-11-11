@@ -134,7 +134,7 @@ export function ScriptStudio({ projectId, assets }: { projectId: string; assets:
             <div className="inline-form"><select value={assetVersionId} onChange={event => setAssetVersionId(event.target.value)}><option value="">Choose approved asset</option>{assets.flatMap(asset => asset.versions.map(version => <option key={version.id} value={version.id}>{asset.name} · {typeof version.metadata?.imageName === 'string' ? version.metadata.imageName : `v${version.versionNo}`}</option>))}</select><button className="outline" disabled={busy || !assetVersionId} onClick={() => void linkAsset()}>Attach</button></div>
           </div>
           <div className="script-subsection"><div className="section-head"><h4>Shots</h4><button className="outline" disabled={busy} onClick={() => void addShot()}>＋ Add shot</button></div>{scene.shots.map((shot, index) => <ShotPanel key={shot.id} shot={shot} previousShotId={scene.shots[index - 1]?.id} assets={assets} />)}</div>
-          <ProductionVideoPromptPanel projectId={projectId} sceneId={scene.id} shots={scene.shots} />
+          <ProductionVideoPromptPanel projectId={projectId} sceneId={scene.id} shots={scene.shots} assets={assets} onLinked={load} />
           <GenerationPanel projectId={projectId} sceneId={scene.id} onApproved={load} />
         </>}
         <div className="inline-form new-scene"><input placeholder="New scene title" value={sceneTitle} onChange={event => setSceneTitle(event.target.value)} /><button className="outline" disabled={busy} onClick={() => void createScene()}>＋ Add scene</button></div>

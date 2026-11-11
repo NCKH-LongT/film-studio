@@ -47,4 +47,5 @@ export class StudioController {
     (object.Body as Readable).pipe(res);
   }
   @Post('imports/items/:id/review') review(@Headers('authorization') a: string, @Param('id') id: string, @Body() b: { action: 'approve'|'reject' }) { if (!['approve','reject'].includes(b.action)) throw new BadRequestException(); return this.studio.reviewItem(this.user(a), id, b.action); }
+  @Post('imports/batches/:id/review-ready') reviewReady(@Headers('authorization') a: string, @Param('id') id: string) { return this.studio.reviewReadyBatch(this.user(a), id); }
 }

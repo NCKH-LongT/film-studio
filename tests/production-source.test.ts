@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { mapProductionReferences } from '../packages/schemas/src/production-map';
+import { mapByteplusReferences, mapProductionReferences } from '../packages/schemas/src/production-map';
 import { parseProductionScript } from '../packages/schemas/src/production-import';
 import { parseImagePromptCatalog } from '../packages/schemas/src/image-prompts';
 
@@ -41,5 +41,11 @@ describe('production two-file intake', () => {
   it('does not require an image for a voice-only character', () => {
     const voiceCatalog = parseImagePromptCatalog(readFileSync('examples/image-prompt-sample.txt', 'utf8').replace('C01-B · Đạo cụ', 'C01 giọng · Đạo cụ'));
     expect(mapProductionReferences(parseProductionScript(script), voiceCatalog).find(ref => ref.code === 'C01')?.role).toBe('voice');
+  });
+  it('maps an approved BytePlus plan to the same scene references', () => {
+    const source = parseProductionScript(script);
+    const plan = { title: source.title, logline: source.outline, synopsis: source.outline, sourceFormat: 'byteplus' as const, rawScript: script,
+      episodes: source.episodes.map(episode => ({ title: episode.title, scenes: episode.scenes.map(scene => ({ title: scene.number, sourceSceneNumber: scene.number, heading: scene.heading, characters: scene.characters, action: scene.action, dialogue: scene.dialogue })) })) };
+    expect(mapByteplusReferences(plan, catalog)).toEqual(mapProductionReferences(source, catalog));
   });
 });

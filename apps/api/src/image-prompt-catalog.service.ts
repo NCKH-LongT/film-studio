@@ -4,6 +4,7 @@ import { composeImagePrompt, parseImagePromptCatalog, parseReferenceFileName, ty
 import { z } from 'zod';
 import { Db } from './db';
 import { StudioService } from './studio.service';
+import { ProductionImportService } from './production-import.service';
 
 type StoredCatalog = ImagePromptCatalog & { revision: number; sourceText: string };
 const inputSchema = z.object({ text: z.string().trim().min(1).max(150000), expectedRevision: z.number().int().min(0) }).strict();
@@ -16,7 +17,7 @@ function extract(bible: Prisma.JsonValue | null): StoredCatalog | null {
 
 @Injectable()
 export class ImagePromptCatalogService {
-  constructor(@Inject(Db) private db: Db, @Inject(StudioService) private studio: StudioService) {}
+  constructor(@Inject(Db) private db: Db, @Inject(StudioService) private studio: StudioService, @Inject(ProductionImportService) private productionImport: ProductionImportService) {}
   async get(userId: string, projectId: string) {
     const project = await this.studio.project(userId, projectId);
     return extract(project.bible);
@@ -27,7 +28,7 @@ export class ImagePromptCatalogService {
     let parsed: ImagePromptCatalog;
     try { parsed = parseImagePromptCatalog(body.text); }
     catch (error) { throw new BadRequestException(error instanceof Error ? error.message : 'Bộ prompt không hợp lệ'); }
-    return this.db.$transaction(async tx => {
+    const catalog = await this.db.$transaction(async tx => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${projectId + ':image-prompt-catalog'}))`;
       const project = await tx.project.findUnique({ where: { id: projectId } });
       if (!project) throw new NotFoundException();
@@ -38,6 +39,8 @@ export class ImagePromptCatalogService {
       await tx.project.update({ where: { id: projectId }, data: { bible: { ...bible, imagePromptCatalog: catalog } as Prisma.InputJsonValue } });
       return catalog;
     });
+    try { return { ...catalog, mapping: await this.productionImport.resolve(userId, projectId) }; }
+    catch (error) { return { ...catalog, mappingError: error instanceof Error ? error.message : 'Không thể tạo bản đồ ảnh' }; }
   }
   async compose(userId: string, projectId: string, raw: unknown) {
     const catalog = await this.get(userId, projectId);

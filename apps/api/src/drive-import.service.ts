@@ -71,7 +71,7 @@ export class DriveImportService implements OnModuleDestroy {
           episodeHint: episodeHint(image.path),
           sceneHint: sceneHint(image.path),
           fileSize: Number(image.file.size || 0),
-          ...(image.catalogCode ? { catalogCode: image.catalogCode, variant: image.variant, versionTag: image.versionTag } : {}),
+          ...(image.catalogCode ? { catalogCode: image.catalogCode, ...(image.variant ? { variant: image.variant } : {}), ...(image.versionTag ? { versionTag: image.versionTag } : {}) } : {}),
         };
         const item = await this.studio.addItem(job.userId, job.batchId, { logicalId: ids.itemLogicalId, type: image.type, name: metadata.imageName, metadata, requiresBinary: true });
         if (item.storageKey || item.reviewStatus !== 'PENDING') continue;

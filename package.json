@@ -14,6 +14,7 @@
     "test:drive-group": "node --env-file=.env tests/drive-group.mjs",
     "test:image-prompts": "node tests/image-prompts.mjs",
     "test:production-source": "node tests/production-source.mjs",
+    "test:mcp-drive-map": "node tests/mcp-drive-map.mjs",
     "test:bridge": "node tests/bridge.mjs",
     "test:generation": "node tests/generation.mjs",
     "test:ai-studio": "node tests/ai-studio.mjs",
