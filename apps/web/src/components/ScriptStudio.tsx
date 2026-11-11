@@ -4,7 +4,7 @@ import { GenerationPanel } from './GenerationPanel';
 import { ShotPanel } from './ShotPanel';
 
 type Asset = { id: string; logicalId: string; name: string; type: string; versions: { id: string; versionNo: number; storageKey?: string }[] };
-type Scene = { id: string; stableId: string; title: string; order: number; revision: number; content: { action?: string; dialogue?: string }; shots: { id: string; stableId: string; order: number; content: Record<string, unknown>; status: string }[]; links: { id: string; role: string; asset: Asset; assetVersion: { id: string; versionNo: number } }[] };
+type Scene = { id: string; stableId: string; title: string; order: number; revision: number; content: { action?: string; dialogue?: string; sourceFormat?: string; sourceSceneNumber?: string; heading?: string; characters?: string[] }; shots: { id: string; stableId: string; order: number; content: Record<string, unknown>; status: string }[]; links: { id: string; role: string; asset: Asset; assetVersion: { id: string; versionNo: number } }[] };
 type Episode = { id: string; number: number; title: string; scenes: Scene[]; versions: { id: string; versionNo: number; status: string }[] };
 async function call<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
   const response = await fetch(`/api/studio/${path}`, { method, headers: { 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
@@ -123,7 +123,8 @@ export function ScriptStudio({ projectId, assets }: { projectId: string; assets:
       {!episode ? <div className="empty">Create an episode to begin writing.</div> : <>
         <div className="script-toolbar"><div><p className="eyebrow">EPISODE {String(episode.number).padStart(2, '0')}</p><h2>{episode.title}</h2><small>{episode.versions[0] ? `Approved v${episode.versions[0].versionNo}` : 'No approved version'} · {episode.scenes.length} scenes</small></div><button className="outline" disabled={busy || dirty || !episode.scenes.length} onClick={() => void approve()}>Approve script version</button></div>
         {!scene ? <div className="empty">Add a scene to this episode.</div> : <>
-          <h3>{scene.title}</h3><p className="muted">{scene.stableId} · revision {scene.revision}</p>
+          <h3>{scene.title}</h3><p className="muted">{scene.stableId} · revision {scene.revision}{scene.content?.sourceSceneNumber ? ` · nguồn cảnh ${scene.content.sourceSceneNumber}` : ''}</p>
+          {scene.content?.heading && <div className="script-source"><strong>{scene.content.heading}</strong><span>Nhân vật: {scene.content.characters?.join(', ') || 'Chưa khai báo'}</span></div>}
           <label className="editor-label">Action<textarea rows={9} value={action} disabled={busy} onChange={event => editAction(event.target.value)} placeholder="What happens in this scene?" /></label>
           <label className="editor-label">Dialogue<textarea rows={5} value={dialogue} disabled={busy} onChange={event => editDialogue(event.target.value)} placeholder="Character: Dialogue" /></label>
           <div className="editor-actions"><span role="status">{saved}</span><button className="outline" onClick={() => void copyWorkPrompt()}>Copy Work prompt</button><button className="primary" disabled={busy || !dirty} onClick={() => void saveScene()}>{busy ? 'Saving…' : 'Save scene'}</button></div>

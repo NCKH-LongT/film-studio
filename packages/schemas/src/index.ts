@@ -18,15 +18,133 @@ export const filmPlanSchema = z.object({
   title: z.string().trim().min(1).max(120),
   logline: z.string().trim().min(1).max(500),
   synopsis: z.string().trim().min(1).max(5000),
+  sourceFormat: z.literal('byteplus').optional(),
+  characterBios: z.string().max(5000).optional(),
+  rawScript: z.string().max(100000).optional(),
   episodes: z.array(z.object({
     title: z.string().trim().min(1).max(120),
     scenes: z.array(z.object({
       title: z.string().trim().min(1).max(120),
-      action: z.string().trim().min(1).max(3000),
-      dialogue: z.string().max(2000)
-    })).min(1).max(12)
-  })).min(1).max(3)
+      action: z.string().trim().min(1).max(10000),
+      dialogue: z.string().max(8000),
+      sourceSceneNumber: z.string().regex(/^\d+-\d+$/).optional(),
+      heading: z.string().max(250).optional(),
+      characters: z.array(z.string().trim().min(1).max(120)).max(40).optional()
+    })).min(1).max(30)
+  })).min(1).max(24)
 });
+
+/** Parse the plain-text script format described by the project's BytePlus prompt reference. */
+export function parseByteplusScript(input: string): z.infer<typeof filmPlanSchema> {
+  const text = input.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').trim();
+  if (!text || text.length > 100000) throw new Error('Script must contain 1–100000 characters');
+  const lines = text.split('\n');
+  const titleMatch = lines[0]?.trim().match(/^《(.+?)》$/);
+  if (!titleMatch) throw new Error('First line must be the film title in 《title》');
+  type SceneDraft = { title: string; action: string[]; dialogue: string[]; sourceSceneNumber: string; heading: string; characters: string[] };
+  type EpisodeDraft = { number: number; title: string; scenes: SceneDraft[] };
+  const episodes: EpisodeDraft[] = [];
+  const seenEpisodes = new Set<number>();
+  const seenScenes = new Set<string>();
+  const outline: string[] = [], bios: string[] = [];
+  let front: 'outline'|'bios'|null = null;
+  let episode: EpisodeDraft | null = null;
+  let scene: SceneDraft | null = null;
+  let headingPending = false;
+  const fail = (line: number, message: string): never => { throw new Error(`Line ${line}: ${message}`); };
+  const setHeading = (heading: string, line: number) => {
+    if (!scene) return fail(line, 'scene heading without a scene');
+    const setting = heading.match(/\b(?:INT|EXT)\./i);
+    const time = heading.match(/\b(?:Day|Night|Ngày|Đêm)\b/i);
+    const location = heading.replace(/\b(?:INT|EXT)\./ig, '').replace(/\b(?:Day|Night|Ngày|Đêm)\b/ig, '').replace(/[,.\-\s/]+/g, ' ').trim();
+    if (!setting || !time || !location) return fail(line, 'heading needs location, Day/Night and INT./EXT.');
+    scene.heading = heading;
+    scene.title = `${scene.sourceSceneNumber} ${location}`.slice(0, 120);
+    headingPending = false;
+  };
+  const finishScene = (line: number) => {
+    if (!scene) return;
+    if (headingPending || !scene.heading) fail(line, `scene ${scene.sourceSceneNumber} needs a heading`);
+    if (!scene.characters.length) fail(line, `scene ${scene.sourceSceneNumber} needs Characters`);
+    if (!scene.action.length) fail(line, `scene ${scene.sourceSceneNumber} needs action/visuals`);
+    if (!scene.dialogue.length) fail(line, `scene ${scene.sourceSceneNumber} needs dialogue`);
+    episode!.scenes.push(scene);
+    scene = null;
+  };
+  const finishEpisode = (line: number) => {
+    finishScene(line);
+    if (episode) {
+      if (!episode.scenes.length) fail(line, `Episode ${episode.number} needs a scene`);
+      episodes.push(episode);
+      episode = null;
+    }
+  };
+  for (let i = 1; i < lines.length; i++) {
+    const line = lines[i]!.trim();
+    if (!line) continue;
+    const ep = line.match(/^(?:Episode|Tập)\s+(\d+)(?:\s*[:：]\s*(.+))?$/i);
+    if (ep) {
+      finishEpisode(i + 1);
+      const number = Number(ep[1]);
+      if (!number || seenEpisodes.has(number)) fail(i + 1, 'episode number must be unique and positive');
+      seenEpisodes.add(number);
+      episode = { number, title: (ep[2] || `Episode ${number}`).trim(), scenes: [] };
+      front = null;
+      continue;
+    }
+    if (!episode) {
+      const header = line.match(/^(Outline|Character Bios)\s*:?[\s]*(.*)$/i);
+      if (header) {
+        front = header[1]!.toLowerCase() === 'outline' ? 'outline' : 'bios';
+        if (header[2]) (front === 'outline' ? outline : bios).push(header[2].trim());
+      } else if (front) (front === 'outline' ? outline : bios).push(line);
+      else fail(i + 1, 'expected Outline, Character Bios or Episode');
+      continue;
+    }
+    const sceneLine = line.match(/^(?:Scene\s+)?(\d+)-(\d+)(?:\s+(.+))?$/i);
+    if (sceneLine) {
+      finishScene(i + 1);
+      const number = `${sceneLine[1]}-${sceneLine[2]}`;
+      if (Number(sceneLine[1]) !== episode.number || seenScenes.has(number)) fail(i + 1, 'scene number must be unique and match the episode');
+      seenScenes.add(number);
+      scene = { title: number, action: [], dialogue: [], sourceSceneNumber: number, heading: '', characters: [] };
+      headingPending = true;
+      if (sceneLine[3]) setHeading(sceneLine[3].trim(), i + 1);
+      continue;
+    }
+    const currentScene = scene;
+    if (!currentScene) throw new Error(`Line ${i + 1}: expected a numbered scene`);
+    if (headingPending) { setHeading(line, i + 1); continue; }
+    const characterLine = line.match(/^(?:Characters|Nhân vật)\s*:\s*(.+)$/i);
+    if (characterLine) {
+      currentScene.characters = characterLine[1]!.split(/[,、]/).map(name => name.trim()).filter(Boolean);
+      continue;
+    }
+    if (/^【(?:Flashback|Flash Forward)】$/i.test(line) || /^△/.test(line) || /^Cut to\s*:/i.test(line)) {
+      currentScene.action.push(line);
+      continue;
+    }
+    if (/^(?:VO|OS)\s*:\s*\S/i.test(line) || /^[^:]{1,120}(?:\s+\([^)]{1,80}\))?\s*:\s*\S/.test(line)) {
+      currentScene.dialogue.push(line);
+      continue;
+    }
+    currentScene.action.push(line);
+  }
+  finishEpisode(lines.length);
+  if (!episodes.length) throw new Error('At least one Episode is required');
+  for (const marker of ['Flashback', 'Flash Forward']) {
+    const count = (text.match(new RegExp(`【${marker}】`, 'gi')) || []).length;
+    if (count % 2) throw new Error(`【${marker}】 markers must be paired`);
+  }
+  const fallback = episodes.flatMap(ep => ep.scenes.flatMap(s => s.action)).join(' ').slice(0, 5000);
+  const synopsis = (outline.join('\n').trim() || fallback).slice(0, 5000);
+  const plan = {
+    title: titleMatch[1]!.trim(), logline: synopsis.split(/(?<=[.!?。])\s/)[0]!.slice(0, 500), synopsis,
+    sourceFormat: 'byteplus' as const, characterBios: bios.join('\n').slice(0, 5000), rawScript: text,
+    episodes: episodes.map(ep => ({ title: ep.title, scenes: ep.scenes.map(s => ({ title: s.title, action: s.action.join('\n'), dialogue: s.dialogue.join('\n'), sourceSceneNumber: s.sourceSceneNumber, heading: s.heading, characters: s.characters })) }))
+  };
+  return filmPlanSchema.parse(plan);
+}
 export const assetInput = z.object({ logicalId: z.string().regex(/^[A-Za-z0-9_-]{2,80}$/), type: z.enum(assetTypes), name: z.string().trim().min(1), description: z.string().default(''), metadata: z.record(z.string(), z.unknown()).default({}) });
 export const manifestItem = z.object({ logicalId: z.string().regex(/^[A-Za-z0-9_-]{2,80}$/), type: z.string().min(1), path: z.string().min(1), mime: z.string().optional(), sha256: z.string().optional() });
 export const exportManifest = z.object({ schemaVersion: z.literal('1.0'), projectKey: z.string(), exportId: z.string(), source: z.string(), items: z.array(manifestItem).max(500) });

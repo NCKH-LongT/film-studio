@@ -39,6 +39,7 @@ try {
   const tools = (await rpc(token, 'tools/list')).tools;
   assert.ok(tools.some(tool => tool.name === 'film_open_studio' && tool._meta?.ui?.resourceUri));
   assert.ok(tools.some(tool => tool.name === 'film_submit_film_plan'));
+  assert.ok(tools.some(tool => tool.name === 'film_submit_byteplus_script'));
   const uri = tools.find(tool => tool.name === 'film_open_studio')._meta.ui.resourceUri;
   const resource = await rpc(token, 'resources/read', { uri });
   assert.equal(resource.contents[0].mimeType, 'text/html;profile=mcp-app');
@@ -57,6 +58,9 @@ try {
   assert.equal(approved.status, 201, JSON.stringify(approved.data));
   const episodes = await http(`projects/${project.data.id}/episodes`, token);
   assert.equal(episodes.data[0].scenes[0].title, 'Bến xe');
+  const byteplus = await rpc(token, 'tools/call', { name: 'film_submit_byteplus_script', arguments: { projectId: project.data.id, idempotencyKey: `byteplus-${nonce}`, text: '《MCP Film》\nOutline: Một người tìm lại ký ức.\nEpisode 1\nScene 1-1 Night EXT. Bus Station\nCharacters: Lan\n△ Lan xuống xe trong mưa.\nLan: Tôi đã trở về.' } });
+  const byteplusJob = JSON.parse(byteplus.content[0].text);
+  assert.equal(byteplusJob.status, 'READY'); assert.equal(byteplusJob.result.sourceFormat, 'byteplus');
   const asset = await rpc(token, 'tools/call', { name: 'film_push_asset_metadata', arguments: { projectId: project.data.id, logicalId: 'CHAR_MCP_001', type: 'CHARACTER', name: 'Nhân vật', markdown: '# Nhân vật', requiresBinary: true, idempotencyKey: `asset-${nonce}` } });
   const item = JSON.parse(asset.content[0].text);
   assert.equal(item.mediaState, 'PENDING_BINARY');
@@ -70,7 +74,7 @@ try {
   assert.equal(assetReview.status, 201, JSON.stringify(assetReview.data));
   const assets = await http(`projects/${project.data.id}/assets`, token);
   assert.ok(assets.data.some(candidate => candidate.logicalId === 'CHAR_MCP_001' && candidate.masterVersionId));
-  console.log(JSON.stringify({ ok: true, checks: ['MCP Apps resource', 'project board', 'MCP film plan draft and review', 'idempotency', 'PENDING_BINARY and real image upload'] }));
+  console.log(JSON.stringify({ ok: true, checks: ['MCP Apps resource', 'project board', 'MCP film plan draft and review', 'BytePlus script draft', 'idempotency', 'PENDING_BINARY and real image upload'] }));
 } finally {
   gateway.kill('SIGTERM');
 }

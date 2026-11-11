@@ -52,7 +52,7 @@ pnpm test:recovery
 
 The integration scripts require the API, database, Redis, object store and three workers. They generate disposable users and projects; `test:render` checks a 60-second MP4 with `ffprobe`. Provider tests use mocks and never make paid calls. GitHub Actions runs static checks; Jenkinsfile runs the full local integration suite on an agent with Docker, Node 22 and pnpm/Corepack, then deploys `main` on the same server using one `.env` Secret File. See [Jenkins deployment](docs/JENKINS_DEPLOY.md) for setup.
 
-Create a project with a synopsis, genre, target duration, audience, visual style, language and aspect ratio. In **AI Studio**, prompt for a story outline or image candidate. Review a story draft to create episodes/scenes; send an image candidate to Review Inbox, then approve it as an immutable asset. Mock mode needs no API key. OpenAI mode uses the server-side `OPENAI_API_KEY`, `ENABLE_PAID_PROVIDERS=true` and explicit confirmation for each request; no paid requests are made by tests. The local pilot does not embed ChatGPT/ChatGPT Work in an iframe. See the [usage guide](docs/USER_GUIDE.md) for the workflow.
+Create a project with a synopsis, genre, target duration, audience, visual style, language and aspect ratio. In **AI Studio**, copy the BytePlus-style screenplay prompt to ChatGPT/Work and submit the resulting text as a reviewable draft through the web or MCP. You can also prompt for a mock story outline or image candidate. Review a story draft to create episodes/scenes; send an image candidate to Review Inbox, then approve it as an immutable asset. Mock mode needs no API key. OpenAI mode uses the server-side `OPENAI_API_KEY`, `ENABLE_PAID_PROVIDERS=true` and explicit confirmation for each request; no paid requests are made by tests. The local pilot does not embed ChatGPT/ChatGPT Work in an iframe. See the [usage guide](docs/USER_GUIDE.md) and [BytePlus script workflow](docs/BYTEPLUS_SCRIPT_WORKFLOW.md).
 
 `node scripts/capture-ui.mjs` creates sample records, checks browser autosave and pinned asset mentions, then writes screenshots to `docs/screenshots`. `node examples/make-sample-import.mjs /tmp/film-sample` creates a non-sensitive import package you can zip and upload.
 
@@ -81,6 +81,7 @@ These are cold snapshots of the PostgreSQL, Redis and object-store Compose volum
 
 - [Source architecture and development guide (Vietnamese)](docs/CODE_GUIDE.md)
 - [Local usage guide (Vietnamese)](docs/USER_GUIDE.md)
+- [BytePlus-style script workflow (Vietnamese)](docs/BYTEPLUS_SCRIPT_WORKFLOW.md)
 - [Implementation roadmap](docs/IMPLEMENTATION_ROADMAP.md)
 - [Current status and gaps](docs/IMPLEMENTATION_STATUS.md)
 - [Master plan](docs/AI_FILM_STUDIO_MASTER_PLAN.md)

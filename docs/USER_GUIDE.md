@@ -41,13 +41,15 @@ Không chạy đồng thời `pnpm dev` và app containers vì cùng cổng. D�
 
 Xem [hướng dẫn MCP Apps UI](MCP_APPS_UI.md) để mở Film Studio card trong ChatGPT/Work, gửi dàn ý về web để duyệt và xử lý ảnh `PENDING_BINARY`. AI Studio trong web hiển thị bản nháp từ MCP và có chế độ Mock để kiểm tra quy trình local.
 
-Mở project → **AI Studio**. Dùng card MCP trong ChatGPT/Work để tạo dàn ý, hoặc form **Kiểm tra luồng bằng Mock** để tạo mẫu. Khi job `READY`, xem logline, synopsis và danh sách cảnh. Bấm **Duyệt và tạo cảnh** để thêm Episode/Scene vào Script Studio; hoặc **Từ chối**. Nếu brief đã thay đổi trong lúc job chạy, tạo lại bản nháp để tránh áp dụng ngữ cảnh cũ. Script chưa tự được duyệt thành version sản xuất; vào Script Studio để chỉnh và duyệt.
+Mở project → **AI Studio**. Ở phần **Mẫu BytePlus**, chọn số tập, phút mỗi tập và ngôn ngữ thoại, rồi bấm **Sao chép prompt kịch bản**. Dán prompt vào ChatGPT/Work. Khi đã kết nối MCP, ChatGPT có thể gửi kịch bản bằng `film_submit_byteplus_script`; nếu chưa, dán văn bản trả về vào AI Studio và bấm **Kiểm tra và gửi bản nháp**. Xem [định dạng và ví dụ](BYTEPLUS_SCRIPT_WORKFLOW.md). Bạn vẫn có thể dùng form **Kiểm tra luồng bằng Mock** để tạo mẫu.
+
+Khi job `READY`, xem logline, synopsis và danh sách cảnh. Bấm **Duyệt và tạo cảnh** để thêm Episode/Scene vào Script Studio; hoặc **Từ chối**. Nếu brief đã thay đổi sau khi tạo bản nháp, tạo lại để tránh áp dụng ngữ cảnh cũ. Kịch bản chưa tự được duyệt thành version sản xuất; vào Script Studio để chỉnh và duyệt. Heading, số cảnh nguồn và nhân vật của kịch bản theo mẫu vẫn được giữ trong scene.
 
 Ở mục **Hình làm asset**, form Mock nhận prompt, stable asset ID, tên, loại và tạo ảnh mẫu. Khi `READY`, xem ảnh, bấm **Đưa vào Review Inbox** rồi duyệt item. Với ảnh từ ChatGPT, gửi metadata qua MCP; mở item `PENDING_BINARY` trong Review Inbox, bấm **Tải ảnh còn thiếu** để gắn tệp thật rồi duyệt. Chỉ sau khi duyệt, ảnh mới thành AssetVersion trong Asset Library và có thể ghim vào scene/shot.
 
 Hai form tạo mẫu dùng Mock để thử quy trình trên máy local; chúng không gọi OpenAI API. Để ChatGPT/Work tạo nội dung, kết nối MCP theo hướng dẫn trên và gửi bản nháp về dự án.
 
-**ChatGPT/ChatGPT Work:** nút **Mở ChatGPT** mở trang riêng, và **Sao chép yêu cầu MCP** tạo prompt có project ID. Sau khi cài plugin, gọi `film_open_studio` để card Film Studio hiện ngay trong ChatGPT/Work. Kết nối từ xa cần HTTPS, OAuth và quyền tài khoản; gateway hiện chỉ chạy local development.
+**ChatGPT/ChatGPT Work:** nút **Mở ChatGPT** mở trang riêng, và **Sao chép prompt kịch bản** tạo yêu cầu có brief cùng project ID. Sau khi cài plugin, gọi `film_open_studio` để card Film Studio hiện ngay trong ChatGPT/Work. Kết nối từ xa cần HTTPS, OAuth và quyền tài khoản; gateway hiện chỉ chạy local development.
 
 ## Nhập một gói ZIP mẫu
 

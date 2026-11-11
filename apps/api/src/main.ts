@@ -1,5 +1,6 @@
 import 'reflect-metadata';
 import { NestFactory } from '@nestjs/core';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 import { SwaggerModule, DocumentBuilder } from '@nestjs/swagger';
 import { AppModule } from './module';
 import { ZodError } from 'zod';
@@ -13,7 +14,8 @@ class ZodFilter implements ExceptionFilter {
 }
 
 async function bootstrap() {
-  const app = await NestFactory.create(AppModule, { bodyParser: true });
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, { bodyParser: true });
+  app.useBodyParser('json', { limit: '512kb' });
   app.enableCors({ origin: process.env.FRONTEND_URL || 'http://localhost:43180', credentials: true });
   app.useGlobalFilters(new ZodFilter());
   app.setGlobalPrefix('v1');

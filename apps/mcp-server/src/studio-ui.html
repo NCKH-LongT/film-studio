@@ -67,7 +67,7 @@
       const project = snapshot?.selected; if (!project) return;
       const instruction = elements.instruction.value.trim() || (kind === 'story' ? 'Tạo cốt truyện và ba cảnh mở đầu.' : 'Đề xuất hình cho nhân vật hoặc bối cảnh chính.');
       const task = kind === 'story'
-        ? `Đọc trạng thái dự án Film Studio id=${project.id} bằng MCP. Dựa trên brief hiện tại, ${instruction} Gửi cốt truyện và các cảnh có cấu trúc bằng film_submit_film_plan với idempotencyKey mới để tôi duyệt trong Film Studio Web. Không tự duyệt hoặc ghi đè kịch bản đã duyệt.`
+        ? `Đọc trạng thái dự án Film Studio id=${project.id} bằng MCP. Dựa trên brief hiện tại, ${instruction} Viết kịch bản văn bản theo mẫu đã cung cấp: dòng đầu 《Tên phim》; Outline và Character Bios; Episode n; cảnh n-m có địa điểm, Day/Night và INT./EXT.; Characters; mỗi đoạn hành động một dòng (có thể bắt đầu △); thoại dạng Tên (Cảm xúc): Nội dung. VO/OS được phép; cặp 【Flashback】 hoặc 【Flash Forward】 phải đóng đủ. Gửi toàn bộ văn bản bằng film_submit_byteplus_script với idempotencyKey mới để tôi duyệt trong Film Studio Web. Không tự duyệt hoặc ghi đè kịch bản đã duyệt.`
         : `Đọc trạng thái dự án Film Studio id=${project.id} bằng MCP. ${instruction} Nếu tạo ảnh trong ChatGPT, gửi metadata asset bằng film_push_asset_metadata với requiresBinary=true; chỉ nói ảnh đã lưu khi tệp thật đã được tải lên Film Studio. Cho tôi biết asset nào đang PENDING_BINARY.`;
       elements.error.textContent = ''; elements.status.textContent = 'Đang gửi yêu cầu vào hội thoại…';
       try { await ready; await request('ui/message',{role:'user',content:[{type:'text',text:task}]}); elements.status.textContent = 'Đã gửi yêu cầu vào hội thoại.'; }

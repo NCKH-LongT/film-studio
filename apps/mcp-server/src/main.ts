@@ -52,6 +52,11 @@ function serverFor(token: string) {
     },
     annotations: { readOnlyHint: false, destructiveHint: false }
   }, async ({ projectId, ...body }) => result(await call(`projects/${encodeURIComponent(projectId)}/mcp/plans`, 'POST', body)));
+  server.registerTool('film_submit_byteplus_script', {
+    description: 'Submit BytePlus-style plain-text screenplay as a draft. The API validates its title, episode/scene numbers, sluglines, characters, action and dialogue. A reviewer must approve it in Film Studio Web.',
+    inputSchema: { projectId: z.string(), idempotencyKey: z.string().min(8), text: z.string().min(1).max(100000) },
+    annotations: { readOnlyHint: false, destructiveHint: false }
+  }, async ({ projectId, ...body }) => result(await call(`projects/${encodeURIComponent(projectId)}/ai/scripts/byteplus`, 'POST', body)));
   server.registerTool('film_start_work_session', { description: 'Start a scoped scene revision session.', inputSchema: { projectId: z.string(), sceneId: z.string() }, annotations: { readOnlyHint: false, destructiveHint: false } }, async ({ projectId, sceneId }) => result(await call(`projects/${encodeURIComponent(projectId)}/work-sessions`, 'POST', { sceneId })));
   server.registerTool('film_submit_script_patch', { description: 'Submit a scene patch for review. Does not change approved script.', inputSchema: { workSessionId: z.string(), baseRevision: z.string(), summary: z.string(), idempotencyKey: z.string(), patch: z.array(z.object({ op: z.enum(['add','replace','remove']), path: z.string(), value: z.unknown().optional() })) }, annotations: { readOnlyHint: false, destructiveHint: false } }, async ({ workSessionId, ...body }) => result(await call(`work-sessions/${encodeURIComponent(workSessionId)}/patches`, 'POST', body)));
   return server;

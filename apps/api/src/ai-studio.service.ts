@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3';
-import { filmPlanSchema, sha256 } from '@film/schemas';
+import { filmPlanSchema, parseByteplusScript, sha256 } from '@film/schemas';
 import { Queue } from 'bullmq';
 import { Readable } from 'node:stream';
 import { isDeepStrictEqual } from 'node:util';
@@ -47,6 +47,26 @@ export class AiStudioService {
     });
     if (job.workflow !== 'film_plan' || job.provider !== 'mcp' || !isDeepStrictEqual(job.result, body.plan))
       throw new ConflictException('Idempotency key belongs to another plan');
+    return job;
+  }
+  async submitByteplusScript(userId: string, projectId: string, raw: unknown) {
+    const project = await this.studio.project(userId, projectId, 'EDITOR');
+    const body = z.object({ text: z.string().min(1).max(100000), idempotencyKey: z.string().min(8).max(160) }).safeParse(raw);
+    if (!body.success) throw new BadRequestException('A BytePlus script and idempotencyKey are required');
+    let plan: ReturnType<typeof parseByteplusScript>;
+    try { plan = parseByteplusScript(body.data.text); }
+    catch (error) { throw new BadRequestException(error instanceof Error ? error.message : 'Invalid BytePlus script'); }
+    const job = await this.db.generationJob.upsert({
+      where: { projectId_idempotencyKey: { projectId, idempotencyKey: body.data.idempotencyKey } }, update: {},
+      create: {
+        projectId, targetType: 'project', targetId: projectId, provider: 'manual', model: 'byteplus-script', workflow: 'film_plan',
+        input: { baseUpdatedAt: project.updatedAt.toISOString(), source: 'byteplus-text' } as Prisma.InputJsonValue,
+        result: plan as Prisma.InputJsonValue, status: 'READY', estimatedCost: 0,
+        idempotencyKey: body.data.idempotencyKey
+      }
+    });
+    if (job.workflow !== 'film_plan' || job.provider !== 'manual' || !isDeepStrictEqual(job.result, plan))
+      throw new ConflictException('Idempotency key belongs to another script');
     return job;
   }
   async createPlan(userId: string, projectId: string, raw: unknown) {
@@ -104,11 +124,11 @@ export class AiStudioService {
         number += 1;
         const ep = await tx.episode.create({ data: { projectId: job.projectId, number, title: outline.title } });
         for (const [index, scene] of outline.scenes.entries()) {
-          await tx.scene.create({ data: { episodeId: ep.id, stableId: `EP${String(number).padStart(2, '0')}-SC${String(index + 1).padStart(2, '0')}`, order: index + 1, title: scene.title, content: { action: scene.action, dialogue: scene.dialogue } } });
+          await tx.scene.create({ data: { episodeId: ep.id, stableId: `EP${String(number).padStart(2, '0')}-SC${String(index + 1).padStart(2, '0')}`, order: index + 1, title: scene.title, content: { action: scene.action, dialogue: scene.dialogue, ...(plan.data.sourceFormat ? { sourceFormat: plan.data.sourceFormat } : {}), ...(scene.sourceSceneNumber ? { sourceSceneNumber: scene.sourceSceneNumber } : {}), ...(scene.heading ? { heading: scene.heading } : {}), ...(scene.characters ? { characters: scene.characters } : {}) } } });
         }
       }
       const bible = project.bible && typeof project.bible === 'object' && !Array.isArray(project.bible) ? project.bible as Record<string, unknown> : {};
-      await tx.project.update({ where: { id: job.projectId }, data: { bible: { ...bible, logline: plan.data.logline, generatedPlan: plan.data } as Prisma.InputJsonValue } });
+      await tx.project.update({ where: { id: job.projectId }, data: { bible: { ...bible, logline: plan.data.logline, ...(plan.data.characterBios ? { characterBios: plan.data.characterBios } : {}), generatedPlan: plan.data } as Prisma.InputJsonValue } });
       return { status: 'APPROVED', episodesCreated: plan.data.episodes.length };
     });
   }
