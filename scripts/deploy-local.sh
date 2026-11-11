@@ -20,12 +20,15 @@ read_value() { sed -n "s/^$1=//p" "$2" | tail -n 1; }
 compose() {
   local image_tag="$1" directory="$2"
   shift 2
-  FILM_DEPLOY_IMAGE_TAG="$image_tag" docker compose \
-    -p filmstudio-prod \
-    --env-file "$directory/.env" \
-    -f "$directory/docker-compose.yml" \
-    -f "$directory/compose.production.yml" \
-    --profile app "$@"
+  (
+    unset FRONTEND_URL FILM_FRONTEND_URL
+    FILM_DEPLOY_IMAGE_TAG="$image_tag" docker compose \
+      -p filmstudio-prod \
+      --env-file "$directory/.env" \
+      -f "$directory/docker-compose.yml" \
+      -f "$directory/compose.production.yml" \
+      --profile app "$@"
+  )
 }
 pending_tag() {
   [[ -s "$root/.pending-tag" ]] || { echo 'No pending release; run Prepare production config first' >&2; return 1; }
@@ -49,6 +52,18 @@ validate_env() {
   [[ "$postgres" != film_dev_only && "$postgres" != film ]] || { echo 'Replace the development PostgreSQL password in filmstudio-prod-env' >&2; return 1; }
   [[ "${#s3}" -ge 8 ]] || { echo 'Add S3_SECRET_KEY (at least 8 characters) to filmstudio-prod-env' >&2; return 1; }
   [[ -n "$frontend" ]] || { echo 'Add FRONTEND_URL to filmstudio-prod-env' >&2; return 1; }
+  if ! node - "$frontend" <<'NODE'
+const value = process.argv[2];
+try {
+  const url = new URL(value);
+  const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) || url.hostname.endsWith('.localhost');
+  if (url.protocol !== 'https:' || url.origin !== value || local) process.exitCode = 1;
+} catch { process.exitCode = 1; }
+NODE
+  then
+    echo 'Set FRONTEND_URL (or FILM_FRONTEND_URL) to the public HTTPS origin in filmstudio-prod-env, without a trailing slash' >&2
+    return 1
+  fi
 }
 normalize_postgres_password() {
   local postgres
