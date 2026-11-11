@@ -1,6 +1,8 @@
 # ChatGPT Work, Desktop, MCP & File Ingestion Architecture
 **Status:** implementation contract | **Date:** 2026-11-11
 
+MCP Apps UI prototype, tools and local verification: [MCP_APPS_UI.md](MCP_APPS_UI.md).
+
 ## Executive decision
 Support **three independent intake paths** with identical review/version workflows:
 1. **ChatGPT Work custom MCP connector** (when custom MCP write tools are available to the user's workspace). Work calls authorized Film Studio MCP tools explicitly. No implicit access to full ChatGPT conversation or generated images.

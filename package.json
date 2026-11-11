@@ -14,6 +14,7 @@
     "test:bridge": "node tests/bridge.mjs",
     "test:generation": "node tests/generation.mjs",
     "test:ai-studio": "node tests/ai-studio.mjs",
+    "test:mcp-ui": "node tests/mcp-ui.mjs",
     "test:frames": "node tests/frames.mjs",
     "test:video": "node tests/video.mjs",
     "test:render": "node tests/render.mjs",

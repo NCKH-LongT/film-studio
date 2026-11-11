@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Film Studio</title>
+  <style>
+    :root{color-scheme:light dark;font-family:system-ui,sans-serif}body{margin:0;padding:18px;background:Canvas;color:CanvasText}main{max-width:640px;margin:auto}h1{font-size:20px;margin:0 0 4px}h2{font-size:16px;margin:18px 0 8px}p{line-height:1.5}small,.muted{color:GrayText}label{display:block;margin:12px 0 6px;font-weight:600}select,textarea,button{font:inherit}select,textarea{box-sizing:border-box;width:100%;padding:9px;border:1px solid GrayText;border-radius:8px;background:Canvas;color:CanvasText}textarea{min-height:88px;resize:vertical}button{border:1px solid GrayText;border-radius:8px;padding:9px 13px;cursor:pointer;background:Canvas;color:CanvasText}button.primary{background:#426b55;border-color:#426b55;color:white}button:disabled{opacity:.55;cursor:not-allowed}.actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}.card{border:1px solid GrayText;border-radius:10px;padding:13px;margin-top:12px}.tags{display:flex;flex-wrap:wrap;gap:6px}.tags span{border:1px solid GrayText;border-radius:99px;padding:4px 8px;font-size:12px}#error{color:#bd3b3b}#status{min-height:1.5em}
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Film Studio</h1>
+    <p class="muted">Chọn phim, xem brief rồi yêu cầu ChatGPT tạo bản nháp qua MCP. Bản nháp cần được duyệt trong Film Studio Web.</p>
+    <label for="project">Dự án</label><select id="project"><option value="">Đang tải…</option></select>
+    <section id="details" class="card" hidden>
+      <h2 id="title"></h2><p id="synopsis"></p><div id="tags" class="tags"></div>
+      <p id="progress" class="muted"></p>
+      <label for="instruction">Yêu cầu sáng tác</label>
+      <textarea id="instruction" placeholder="Ví dụ: Viết ba cảnh mở đầu và đề xuất nhân vật chính..."></textarea>
+      <div class="actions"><button id="story" class="primary">Tạo cốt truyện và cảnh</button><button id="image">Đề xuất hình asset</button><button id="refresh">Làm mới</button></div>
+      <p class="muted">Ảnh tạo trong ChatGPT chỉ thành asset khi có tệp ảnh thật được tải lên và duyệt. Metadata thiếu tệp sẽ có trạng thái PENDING_BINARY.</p>
+    </section>
+    <p id="status" role="status"></p><p id="error" role="alert"></p>
+  </main>
+  <script type="module">
+    const elements = Object.fromEntries(['project','details','title','synopsis','tags','progress','instruction','story','image','refresh','status','error'].map(id => [id,document.getElementById(id)]));
+    let rpcId = 0, snapshot = null;
+    const pending = new Map();
+    const request = (method,params) => new Promise((resolve,reject) => { const id = ++rpcId; pending.set(id,{resolve,reject}); window.parent.postMessage({jsonrpc:'2.0',id,method,params},'*'); });
+    const notify = (method,params) => window.parent.postMessage({jsonrpc:'2.0',method,params},'*');
+    const showError = error => { elements.error.textContent = error?.message || String(error); elements.status.textContent = ''; };
+    const setBusy = value => { for (const id of ['project','story','image','refresh']) elements[id].disabled = value; };
+    function render(data) {
+      if (!data || !Array.isArray(data.projects)) return;
+      snapshot = data;
+      const previous = data.selected?.id || elements.project.value;
+      elements.project.replaceChildren(new Option('Chọn phim',''));
+      for (const project of data.projects) elements.project.add(new Option(project.name,project.id));
+      elements.project.value = data.projects.some(project => project.id === previous) ? previous : '';
+      const project = data.selected;
+      elements.details.hidden = !project;
+      if (!project) return;
+      elements.title.textContent = project.name;
+      elements.synopsis.textContent = project.synopsis || 'Chưa có tóm tắt phim.';
+      elements.tags.replaceChildren();
+      for (const value of [project.genre,project.targetDurationMin ? `${project.targetDurationMin} phút` : '',project.language,project.aspectRatio]) if (value) { const tag = document.createElement('span'); tag.textContent = value; elements.tags.append(tag); }
+      elements.progress.textContent = `Tập hiện tại: ${data.state?.currentEpisode ?? 'chưa có'} · Chờ duyệt: ${data.state?.pendingReviews ?? 0}`;
+    }
+    function receive(result) {
+      if (result?.isError) { showError(result.content?.find(block => block.type === 'text')?.text || 'MCP tool failed'); return; }
+      if (result?.structuredContent) render(result.structuredContent);
+    }
+    window.addEventListener('message',event => {
+      if (event.source !== window.parent || event.data?.jsonrpc !== '2.0') return;
+      const message = event.data;
+      if (typeof message.id === 'number') { const entry = pending.get(message.id); if (!entry) return; pending.delete(message.id); message.error ? entry.reject(message.error) : entry.resolve(message.result); }
+      else if (message.method === 'ui/notifications/tool-result') receive(message.params);
+    },{passive:true});
+    const ready = request('ui/initialize',{appInfo:{name:'film-studio-board',version:'0.1.0'},appCapabilities:{},protocolVersion:'2026-01-26'}).then(() => notify('ui/notifications/initialized',{}));
+    async function openProject(projectId) {
+      elements.error.textContent = ''; setBusy(true); elements.status.textContent = 'Đang tải dự án…';
+      try { await ready; receive(await request('tools/call',{name:'film_open_studio',arguments:projectId ? {projectId} : {}})); elements.status.textContent = ''; }
+      catch(error) { showError(error); } finally { setBusy(false); }
+    }
+    async function sendPrompt(kind) {
+      const project = snapshot?.selected; if (!project) return;
+      const instruction = elements.instruction.value.trim() || (kind === 'story' ? 'Tạo cốt truyện và ba cảnh mở đầu.' : 'Đề xuất hình cho nhân vật hoặc bối cảnh chính.');
+      const task = kind === 'story'
+        ? `Đọc trạng thái dự án Film Studio id=${project.id} bằng MCP. Dựa trên brief hiện tại, ${instruction} Gửi cốt truyện và các cảnh có cấu trúc bằng film_submit_film_plan với idempotencyKey mới để tôi duyệt trong Film Studio Web. Không tự duyệt hoặc ghi đè kịch bản đã duyệt.`
+        : `Đọc trạng thái dự án Film Studio id=${project.id} bằng MCP. ${instruction} Nếu tạo ảnh trong ChatGPT, gửi metadata asset bằng film_push_asset_metadata với requiresBinary=true; chỉ nói ảnh đã lưu khi tệp thật đã được tải lên Film Studio. Cho tôi biết asset nào đang PENDING_BINARY.`;
+      elements.error.textContent = ''; elements.status.textContent = 'Đang gửi yêu cầu vào hội thoại…';
+      try { await ready; await request('ui/message',{role:'user',content:[{type:'text',text:task}]}); elements.status.textContent = 'Đã gửi yêu cầu vào hội thoại.'; }
+      catch(error) { showError(error); }
+    }
+    elements.project.addEventListener('change',event => void openProject(event.target.value));
+    elements.refresh.addEventListener('click',() => void openProject(elements.project.value));
+    elements.story.addEventListener('click',() => void sendPrompt('story'));
+    elements.image.addEventListener('click',() => void sendPrompt('image'));
+    void ready.catch(showError);
+  </script>
+</body>
+</html>

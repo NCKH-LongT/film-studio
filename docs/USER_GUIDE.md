@@ -37,15 +37,17 @@ Không chạy đồng thời `pnpm dev` và app containers vì cùng cổng. D�
 6. Ở shot, chọn asset ảnh đã duyệt cho **First frame** và tùy chọn **Last frame**. Shot tiếp theo có thể dùng **Use previous shot's last frame as first**. Khi script đã duyệt và first frame sẵn sàng, nhập prompt rồi **Generate mock take**. Chờ take xuất hiện, xem video và bấm **Select take** để duyệt. Worker trích actual last frame từ take được chọn. Các thay đổi đầu vào liên quan có thể đánh dấu shot/frame phụ thuộc là `STALE`.
 7. Vào **Timeline** → chọn approved take, chỉnh thứ tự/trim, tỷ lệ `16:9` hoặc `9:16`, FPS 24/30. Tùy chọn thêm subtitle với thời điểm bắt đầu/kết thúc; bấm **Save timeline version** rồi **Render MP4**. Khi trạng thái `READY`, xem và tải MP4; nếu có subtitle, tải SRT. Timeline hiện chưa có UI hòa âm/SFX hay proxy preview.
 
-## Tạo cốt truyện, cảnh và hình bằng AI Studio
+## Tạo cốt truyện, cảnh và hình qua MCP Apps
 
-Mở project → **AI Studio**. Ở mục **Cốt truyện và cảnh**, nhập yêu cầu sáng tác dựa trên brief đã lưu và bấm **Tạo bản nháp cốt truyện**. Khi job `READY`, xem logline, synopsis và danh sách cảnh. Bấm **Duyệt và tạo cảnh** để thêm Episode/Scene vào Script Studio; hoặc **Từ chối**. Nếu brief đã thay đổi trong lúc job chạy, tạo lại bản nháp để tránh áp dụng ngữ cảnh cũ. Script chưa tự được duyệt thành version sản xuất; vào Script Studio để chỉnh và duyệt.
+Xem [hướng dẫn MCP Apps UI](MCP_APPS_UI.md) để mở Film Studio card trong ChatGPT/Work, gửi dàn ý về web để duyệt và xử lý ảnh `PENDING_BINARY`. AI Studio trong web hiển thị bản nháp từ MCP và có chế độ Mock để kiểm tra quy trình local.
 
-Ở mục **Hình làm asset**, nhập prompt, stable asset ID, tên, loại và bấm **Tạo ảnh ứng viên**. Khi `READY`, xem ảnh. Bấm **Đưa vào Review Inbox** rồi duyệt item tại đó. Chỉ lúc này ảnh mới thành AssetVersion trong Asset Library và có thể ghim vào scene/shot. Ảnh mock là mẫu tạo bằng thuật toán để thử quy trình, không phải tranh AI.
+Mở project → **AI Studio**. Dùng card MCP trong ChatGPT/Work để tạo dàn ý, hoặc form **Kiểm tra luồng bằng Mock** để tạo mẫu. Khi job `READY`, xem logline, synopsis và danh sách cảnh. Bấm **Duyệt và tạo cảnh** để thêm Episode/Scene vào Script Studio; hoặc **Từ chối**. Nếu brief đã thay đổi trong lúc job chạy, tạo lại bản nháp để tránh áp dụng ngữ cảnh cũ. Script chưa tự được duyệt thành version sản xuất; vào Script Studio để chỉnh và duyệt.
 
-Mặc định cả hai mục ở **Mock, miễn phí**. Để gọi OpenAI thật, cấu hình `OPENAI_API_KEY` và `ENABLE_PAID_PROVIDERS=true` trong `.env`, rồi chạy `docker compose --profile app up -d --force-recreate api ai-worker` nếu đang dùng Compose. Chọn OpenAI trong form, nhập model text được tài khoản hỗ trợ hoặc dùng image model hợp lệ, rồi đánh dấu xác nhận riêng cho từng request. Brief/prompt sẽ được gửi tới OpenAI; pilot chưa ước tính giá hay giới hạn ngân sách. Không thêm API key vào frontend hoặc Git. Không có khóa API thì tiếp tục dùng mock hoặc nhập ảnh qua Web Upload/Bridge.
+Ở mục **Hình làm asset**, form Mock nhận prompt, stable asset ID, tên, loại và tạo ảnh mẫu. Khi `READY`, xem ảnh, bấm **Đưa vào Review Inbox** rồi duyệt item. Với ảnh từ ChatGPT, gửi metadata qua MCP; mở item `PENDING_BINARY` trong Review Inbox, bấm **Tải ảnh còn thiếu** để gắn tệp thật rồi duyệt. Chỉ sau khi duyệt, ảnh mới thành AssetVersion trong Asset Library và có thể ghim vào scene/shot.
 
-**ChatGPT/ChatGPT Work:** nút **Mở ChatGPT** mở trang riêng, và **Sao chép brief** giúp chuyển ngữ cảnh thủ công. Web hiện không nhúng nguyên giao diện ChatGPT/Work bằng iframe và không tự lấy nội dung từ hội thoại đó. Tích hợp hai chiều cần MCP qua HTTPS và OAuth/kiểm tra quyền tài khoản; MCP hiện chỉ chạy local development.
+Hai form tạo mẫu dùng Mock để thử quy trình trên máy local; chúng không gọi OpenAI API. Để ChatGPT/Work tạo nội dung, kết nối MCP theo hướng dẫn trên và gửi bản nháp về dự án.
+
+**ChatGPT/ChatGPT Work:** nút **Mở ChatGPT** mở trang riêng, và **Sao chép yêu cầu MCP** tạo prompt có project ID. Sau khi cài plugin, gọi `film_open_studio` để card Film Studio hiện ngay trong ChatGPT/Work. Kết nối từ xa cần HTTPS, OAuth và quyền tài khoản; gateway hiện chỉ chạy local development.
 
 ## Nhập một gói ZIP mẫu
 

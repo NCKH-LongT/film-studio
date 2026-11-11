@@ -109,7 +109,7 @@ server.listen(0, '127.0.0.1');
 await once(server, 'listening');
 const testEnv = { ...process.env, API_URL: 'http://127.0.0.1:' + server.address().port };
 try {
-  for (const test of ['smoke', 'zip', 'production', 'episode', 'bridge', 'generation', 'ai-studio', 'frames', 'video', 'render', 'recovery']) {
+  for (const test of ['smoke', 'zip', 'production', 'episode', 'bridge', 'generation', 'ai-studio', 'mcp-ui', 'frames', 'video', 'render', 'recovery']) {
     const run = spawn('pnpm', ['test:' + test], { env: testEnv, stdio: 'inherit' });
     const [code, signal] = await once(run, 'exit');
     if (code !== 0) throw new Error('test:' + test + ' failed (' + (signal || code) + ')');

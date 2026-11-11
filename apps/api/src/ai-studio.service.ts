@@ -4,19 +4,20 @@ import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { filmPlanSchema, sha256 } from '@film/schemas';
 import { Queue } from 'bullmq';
 import { Readable } from 'node:stream';
+import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import { Db } from './db';
 import { StudioService } from './studio.service';
 
 const planRequest = z.object({
-  provider: z.enum(['mock', 'openai']), model: z.string().trim().min(1).max(100),
-  instruction: z.string().trim().min(1).max(2000), idempotencyKey: z.string().min(8), confirmPaid: z.boolean().optional()
+  provider: z.literal('mock'), model: z.literal('mock-plan'),
+  instruction: z.string().trim().min(1).max(2000), idempotencyKey: z.string().min(8)
 });
 const imageRequest = z.object({
-  provider: z.enum(['mock', 'openai']), model: z.string().trim().min(1).max(100),
+  provider: z.literal('mock'), model: z.literal('mock-image'),
   prompt: z.string().trim().min(1).max(2000), logicalId: z.string().regex(/^[A-Za-z0-9_-]{2,80}$/),
   name: z.string().trim().min(1).max(120), type: z.enum(['CHARACTER','PROP','LOCATION','COSTUME','IMAGE']),
-  idempotencyKey: z.string().min(8), confirmPaid: z.boolean().optional()
+  idempotencyKey: z.string().min(8)
 });
 
 @Injectable()
@@ -28,17 +29,29 @@ export class AiStudioService {
     const url = new URL(process.env.REDIS_URL || 'redis://localhost:43183');
     this.queue = new Queue('film-generations', { connection: { host: url.hostname, port: Number(url.port || 6379) } });
   }
-  private checkProvider(provider: string, confirmPaid?: boolean) {
-    if (provider !== 'mock' && (process.env.ENABLE_PAID_PROVIDERS !== 'true' || confirmPaid !== true || !process.env.OPENAI_API_KEY))
-      throw new BadRequestException('OpenAI requires ENABLE_PAID_PROVIDERS=true, OPENAI_API_KEY and explicit paid confirmation');
-  }
   private async enqueue(jobId: string, provider: string) {
     await this.queue.add('generate', { jobId }, { jobId, attempts: provider === 'mock' ? 3 : 1, backoff: { type: 'exponential', delay: 2000 }, removeOnComplete: 100, removeOnFail: 100 });
   }
+  async submitMcpPlan(userId: string, projectId: string, raw: unknown) {
+    const project = await this.studio.project(userId, projectId, 'EDITOR');
+    const body = z.object({ plan: filmPlanSchema, idempotencyKey: z.string().min(8).max(160) }).parse(raw);
+    const job = await this.db.generationJob.upsert({
+      where: { projectId_idempotencyKey: { projectId, idempotencyKey: body.idempotencyKey } },
+      update: {},
+      create: {
+        projectId, targetType: 'project', targetId: projectId, provider: 'mcp', model: 'chatgpt-work', workflow: 'film_plan',
+        input: { baseUpdatedAt: project.updatedAt.toISOString(), source: 'mcp' } as Prisma.InputJsonValue,
+        result: body.plan as Prisma.InputJsonValue, status: 'READY', estimatedCost: 0,
+        idempotencyKey: body.idempotencyKey
+      }
+    });
+    if (job.workflow !== 'film_plan' || job.provider !== 'mcp' || !isDeepStrictEqual(job.result, body.plan))
+      throw new ConflictException('Idempotency key belongs to another plan');
+    return job;
+  }
   async createPlan(userId: string, projectId: string, raw: unknown) {
     const project = await this.studio.project(userId, projectId, 'EDITOR');
-    const b = planRequest.parse(raw); this.checkProvider(b.provider, b.confirmPaid);
-    if (b.provider === 'mock' && b.model !== 'mock-plan') throw new BadRequestException('Mock plan model must be mock-plan');
+    const b = planRequest.parse(raw);
     const job = await this.db.generationJob.upsert({ where: { projectId_idempotencyKey: { projectId, idempotencyKey: b.idempotencyKey } }, update: {}, create: {
       projectId, targetType: 'project', targetId: projectId, provider: b.provider, model: b.model, workflow: 'film_plan',
       input: { project: { name: project.name, synopsis: project.synopsis, genre: project.genre, targetDurationMin: project.targetDurationMin, audience: project.audience, visualStyle: project.visualStyle, language: project.language, aspectRatio: project.aspectRatio }, instruction: b.instruction, baseUpdatedAt: project.updatedAt.toISOString() } as Prisma.InputJsonValue,
@@ -49,9 +62,7 @@ export class AiStudioService {
   }
   async createImage(userId: string, projectId: string, raw: unknown) {
     const project = await this.studio.project(userId, projectId, 'EDITOR');
-    const b = imageRequest.parse(raw); this.checkProvider(b.provider, b.confirmPaid);
-    if (b.provider === 'mock' && b.model !== 'mock-image') throw new BadRequestException('Mock image model must be mock-image');
-    if (b.provider === 'openai' && !/^(gpt-image-|chatgpt-image-latest$)/.test(b.model)) throw new BadRequestException('Choose a supported GPT Image model');
+    const b = imageRequest.parse(raw);
     const job = await this.db.generationJob.upsert({ where: { projectId_idempotencyKey: { projectId, idempotencyKey: b.idempotencyKey } }, update: {}, create: {
       projectId, targetType: 'image', targetId: projectId, provider: b.provider, model: b.model, workflow: 'asset_image',
       input: { prompt: b.prompt, logicalId: b.logicalId, name: b.name, type: b.type, project: { name: project.name, genre: project.genre, visualStyle: project.visualStyle, aspectRatio: project.aspectRatio } } as Prisma.InputJsonValue,
