@@ -45,6 +45,12 @@ try {
   assert.equal(page.status, 200);
   const ticket = (await page.text()).match(/name="ticket" value="([^"]+)"/)?.[1];
   assert.ok(ticket);
+  const invalidTicket = await fetch(gatewayUrl + '/oauth/authorize', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ ticket: 'expired-ticket', email, password, decision: 'approve' }), redirect: 'manual' });
+  assert.equal(invalidTicket.status, 410);
+  assert.match(await invalidTicket.text(), /Phiên kết nối đã hết hạn/);
+  const badPassword = await fetch(gatewayUrl + '/oauth/authorize', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ ticket, email, password: 'incorrect-password', decision: 'approve' }), redirect: 'manual' });
+  assert.equal(badPassword.status, 401);
+  assert.match(await badPassword.text(), /Thông tin đăng nhập không đúng/);
   const approved = await fetch(gatewayUrl + '/oauth/authorize', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ ticket, email, password, decision: 'approve' }), redirect: 'manual' });
   assert.equal(approved.status, 303);
   const callback = new URL(approved.headers.get('location'));
@@ -74,7 +80,7 @@ try {
   assert.equal(refreshed.status, 200, await refreshed.clone().text());
   const next = await refreshed.json();
   assert.ok(next.access_token !== credentials.access_token);
-  console.log(JSON.stringify({ ok: true, checks: ['OAuth discovery', 'DCR redirect restriction', 'authorization with Film Studio login', 'PKCE token exchange', 'single-use code', 'MCP tool authentication', 'refresh token rotation'] }));
+  console.log(JSON.stringify({ ok: true, checks: ['OAuth discovery', 'DCR redirect restriction', 'expired session message', 'login retry', 'authorization with Film Studio login', 'PKCE token exchange', 'single-use code', 'MCP tool authentication', 'refresh token rotation'] }));
 } finally {
   server?.kill('SIGTERM');
 }

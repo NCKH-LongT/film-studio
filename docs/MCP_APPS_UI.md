@@ -48,6 +48,8 @@ Sau khi Jenkins deploy bản có gateway OAuth, vào ChatGPT/Work → thêm MCP 
 2. **Xác thực:** OAuth; để tự phát hiện cài đặt, không cần nhập client ID/secret thủ công. Gateway dùng Dynamic Client Registration và tài khoản Film Studio hiện có.
 3. Chấp nhận cảnh báo kết nối, mở phiên đăng nhập Film Studio khi Work yêu cầu, nhập email/mật khẩu và bấm **Đăng nhập và cho phép**. Tool chỉ đọc dữ liệu hoặc tạo bản nháp; việc duyệt vẫn thực hiện trong web Film Studio.
 
+Trang đăng nhập OAuth có hiệu lực 30 phút; khi nhập sai mật khẩu, phiên được gia hạn nhưng tối đa một giờ từ lúc mở trang. Nếu thấy **Phiên kết nối đã hết hạn**, quay về cuộc trò chuyện Work và bắt đầu kết nối lại để lấy trang đăng nhập mới; không gửi lại form từ tab cũ.
+
 Jenkins Secret File `.env` cần `FRONTEND_URL=https://ai-film.tiemnet.fun`. Web proxy cùng domain nên không cần thêm location mới trong Nginx Proxy Manager nếu Proxy Host hiện tại đã forward toàn bộ đường dẫn đến container `web:43180`. Kiểm tra sau deploy:
 
 ```bash
