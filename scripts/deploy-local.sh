@@ -2,20 +2,27 @@
 set -euo pipefail
 set +x
 
-tag="${1:-}"
-if [[ ! "$tag" =~ ^[a-zA-Z0-9._-]+$ ]]; then
-  echo 'Invalid release image tag' >&2
-  exit 1
-fi
+[[ "${BUILD_NUMBER:-}" =~ ^[0-9]+$ ]] || { echo 'BUILD_NUMBER must be numeric' >&2; exit 1; }
+[[ -s "${FILM_PROD_ENV_FILE:-}" ]] || { echo 'filmstudio-prod-env must be a nonempty Secret File' >&2; exit 1; }
+source_image="film-studio:filmstudio-ci-${BUILD_NUMBER}"
+tag="git-$(git rev-parse --short=12 HEAD)-${BUILD_NUMBER}"
+docker image inspect "$source_image" >/dev/null
+docker tag "$source_image" "film-studio:$tag"
 
 root="$HOME/film-studio"
 stage="$root/.incoming"
 previous="$root/.previous"
+mkdir -p "$root"
+chmod 700 "$root"
+rm -rf "$stage"
+mkdir -m 700 "$stage"
+trap 'rm -rf "$stage"' EXIT
+cp docker-compose.yml compose.production.yml "$stage/"
+install -m 600 "$FILM_PROD_ENV_FILE" "$stage/.env"
 cd "$root"
 for file in docker-compose.yml compose.production.yml .env; do
   [[ -s "$stage/$file" ]] || { echo "Missing staged file: $file" >&2; exit 1; }
 done
-[[ -s "$stage/remote-release.sh" ]] || { echo 'Missing release script' >&2; exit 1; }
 chmod 600 "$stage/.env"
 
 compose() {

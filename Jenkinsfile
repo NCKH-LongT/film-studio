@@ -136,12 +136,9 @@ NODE        '''
       }
       steps {
         withCredentials([
-          sshUserPrivateKey(credentialsId: 'filmstudio-deploy-ssh-key', keyFileVariable: 'FILM_DEPLOY_KEY', usernameVariable: 'FILM_DEPLOY_USER'),
-          string(credentialsId: 'filmstudio-deploy-host', variable: 'FILM_DEPLOY_HOST'),
-          file(credentialsId: 'filmstudio-deploy-known-hosts', variable: 'FILM_DEPLOY_KNOWN_HOSTS'),
           file(credentialsId: 'filmstudio-prod-env', variable: 'FILM_PROD_ENV_FILE')
         ]) {
-          sh 'bash scripts/deploy-remote.sh'
+          sh 'bash scripts/deploy-local.sh'
         }
       }
     }

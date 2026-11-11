@@ -50,7 +50,7 @@ pnpm test:render
 pnpm test:recovery
 ```
 
-The integration scripts require the API, database, Redis, object store and three workers. They generate disposable users and projects; `test:render` checks a 60-second MP4 with `ffprobe`. Provider tests use mocks and never make paid calls. GitHub Actions runs static checks; Jenkinsfile runs the full local integration suite on an agent with Docker, Node 22 and pnpm/Corepack, then deploys `main` to a server over SSH. See [Jenkins remote deployment](docs/JENKINS_REMOTE_DEPLOY.md) for the required credentials and server setup.
+The integration scripts require the API, database, Redis, object store and three workers. They generate disposable users and projects; `test:render` checks a 60-second MP4 with `ffprobe`. Provider tests use mocks and never make paid calls. GitHub Actions runs static checks; Jenkinsfile runs the full local integration suite on an agent with Docker, Node 22 and pnpm/Corepack, then deploys `main` on the same server using one `.env` Secret File. See [Jenkins deployment](docs/JENKINS_DEPLOY.md) for setup.
 
 Create a project with a synopsis, genre, target duration, audience, visual style, language and aspect ratio. In **AI Studio**, prompt for a story outline or image candidate. Review a story draft to create episodes/scenes; send an image candidate to Review Inbox, then approve it as an immutable asset. Mock mode needs no API key. OpenAI mode uses the server-side `OPENAI_API_KEY`, `ENABLE_PAID_PROVIDERS=true` and explicit confirmation for each request; no paid requests are made by tests. The local pilot does not embed ChatGPT/ChatGPT Work in an iframe. See the [usage guide](docs/USER_GUIDE.md) for the workflow.
 

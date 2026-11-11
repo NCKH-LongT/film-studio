@@ -12,7 +12,7 @@ Source baseline: `e84cb751b043f3a5ed52b317a817f3d39421be9e` on `main`. This stat
 | M5 | First/last frame links, continuity DAG cycle guard và `STALE`; Mock tạo ảnh mẫu, MCP nhận metadata ảnh `PENDING_BINARY`, Web Upload/Bridge nạp tệp thật rồi review | Storyboard candidate UI hoàn chỉnh, truyền bytes ảnh từ ChatGPT nếu host hỗ trợ |
 | M6 | Async mock video jobs, private takes, approval, actual-last-frame extraction | Verified Kling/Viggle live adapters, webhooks/polling and paid-provider cost audit |
 | M7 | Editable timeline, approved takes, SRT subtitles, FFmpeg 9:16/16:9 export; 60-second MP4 verified with ffprobe | Audio mixing/SFX, proxy preview, richer timeline editing |
-| M8 | Compose app profile, Jenkins local integration pipeline and SSH deployment using Jenkins credentials, cold volume backup/restore, worker restart and restore drills | Verify deployment on the target server; deployment approval and load/security audit |
+| M8 | Compose app profile, Jenkins local integration pipeline and same-server deployment using one Jenkins Secret File, cold volume backup/restore, worker restart and restore drills | Verify deployment on the target server; deployment approval and load/security audit |
 
 ## Test evidence
 
@@ -22,4 +22,4 @@ Source baseline: `e84cb751b043f3a5ed52b317a817f3d39421be9e` on `main`. This stat
 
 Screenshots: [dashboard](screenshots/01-dashboard.png), [asset library](screenshots/02-asset-library.png), [script studio](screenshots/03-script-studio.png), [AI Studio](screenshots/04-ai-studio.png). They can be regenerated with `node scripts/capture-ui.mjs` while the Compose stack is running.
 
-This is a functional local pilot, with the missing roadmap items above still open. Jenkins remote deployment is configured in source but requires server credentials and an actual Jenkins run for verification. No paid generation has been attempted.
+This is a functional local pilot, with the missing roadmap items above still open. Jenkins same-server deployment is configured in source but requires the production `.env` credential and an actual Jenkins run for verification. No paid generation has been attempted.
