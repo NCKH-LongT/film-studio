@@ -43,13 +43,17 @@ try {
   for (const [name, value] of Object.entries({ client_id: registered.data.client_id, redirect_uri: redirect, response_type: 'code', code_challenge: challenge, code_challenge_method: 'S256', state: 'test-state', resource: `${origin}/mcp`, scope: 'film:read film:draft' })) authorize.searchParams.set(name, value);
   const page = await fetch(authorize);
   assert.equal(page.status, 200);
-  const ticket = (await page.text()).match(/name="ticket" value="([^"]+)"/)?.[1];
+  assert.ok((page.headers.get('content-security-policy') || '').includes(`form-action ${origin}`));
+  const pageHtml = await page.text();
+  assert.ok(pageHtml.includes(`action="${origin}/oauth/authorize"`));
+  const ticket = pageHtml.match(/name="ticket" value="([^"]+)"/)?.[1];
   assert.ok(ticket);
   const invalidTicket = await fetch(gatewayUrl + '/oauth/authorize', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ ticket: 'expired-ticket', email, password, decision: 'approve' }), redirect: 'manual' });
   assert.equal(invalidTicket.status, 410);
   assert.match(await invalidTicket.text(), /Phiên kết nối đã hết hạn/);
   const badPassword = await fetch(gatewayUrl + '/oauth/authorize', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ ticket, email, password: 'incorrect-password', decision: 'approve' }), redirect: 'manual' });
   assert.equal(badPassword.status, 401);
+  assert.match(badPassword.headers.get('content-security-policy') || '', /form-action https:\/\//);
   assert.match(await badPassword.text(), /Thông tin đăng nhập không đúng/);
   const approved = await fetch(gatewayUrl + '/oauth/authorize', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ ticket, email, password, decision: 'approve' }), redirect: 'manual' });
   assert.equal(approved.status, 303);
@@ -58,11 +62,17 @@ try {
   assert.equal(callback.searchParams.get('state'), 'test-state');
   const code = callback.searchParams.get('code');
   assert.ok(code);
+  const repeatedApproval = await fetch(gatewayUrl + '/oauth/authorize', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ ticket, email, password, decision: 'approve' }), redirect: 'manual' });
+  assert.equal(repeatedApproval.status, 303);
+  assert.equal(repeatedApproval.headers.get('location'), callback.toString());
   const tokenRequest = { client_id: registered.data.client_id, grant_type: 'authorization_code', redirect_uri: redirect, code, code_verifier: verifier, resource: `${origin}/mcp` };
   const token = await fetch(gatewayUrl + '/oauth/token', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(tokenRequest) });
   assert.equal(token.status, 200, await token.clone().text());
   const credentials = await token.json();
   assert.equal(credentials.token_type, 'Bearer');
+  const afterExchange = await fetch(gatewayUrl + '/oauth/authorize', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ ticket, email, password, decision: 'approve' }), redirect: 'manual' });
+  assert.equal(afterExchange.status, 200);
+  assert.match(await afterExchange.text(), /Đã gửi yêu cầu kết nối/);
   const replay = await fetch(gatewayUrl + '/oauth/token', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(tokenRequest) });
   assert.equal(replay.status, 400);
   const rpc = async (accessToken, method, params = {}) => {
@@ -80,7 +90,7 @@ try {
   assert.equal(refreshed.status, 200, await refreshed.clone().text());
   const next = await refreshed.json();
   assert.ok(next.access_token !== credentials.access_token);
-  console.log(JSON.stringify({ ok: true, checks: ['OAuth discovery', 'DCR redirect restriction', 'expired session message', 'login retry', 'authorization with Film Studio login', 'PKCE token exchange', 'single-use code', 'MCP tool authentication', 'refresh token rotation'] }));
+  console.log(JSON.stringify({ ok: true, checks: ['OAuth discovery', 'DCR redirect restriction', 'expired session message', 'login retry', 'authorization with Film Studio login', 'repeated approval redirects to same callback', 'PKCE token exchange', 'completed approval status', 'single-use code', 'MCP tool authentication', 'refresh token rotation'] }));
 } finally {
   server?.kill('SIGTERM');
 }

@@ -5,6 +5,7 @@ import { Redis } from 'ioredis';
 type Client = { redirectUris: string[]; name: string };
 type Authorization = { clientId: string; redirectUri: string; challenge: string; state: string; scope: string; issuedAt: number };
 type Grant = Authorization & { filmAccess: string; filmRefresh: string };
+type CompletedAuthorization = { code: string; redirect: string };
 type Session = { filmAccess: string; filmRefresh: string; clientId: string; scope: string; resource: string };
 const key = (kind: string, id: string) => `film:mcp:oauth:${kind}:${id}`;
 const authorizationTtlSeconds = 30 * 60;
@@ -65,13 +66,21 @@ export class OAuthGateway {
       if (query.response_type !== 'code' || query.code_challenge_method !== 'S256' || !/^[A-Za-z0-9_-]{43,128}$/.test(challenge) || !state || state.length > 1024 || (query.resource && query.resource !== this.resource) || !this.validScope(scope)) return res.status(400).send('Invalid OAuth request');
       const ticket = nonce();
       await this.redis.set(key('request', ticket), JSON.stringify({ clientId, redirectUri, challenge, state, scope, issuedAt: Date.now() } satisfies Authorization), 'EX', authorizationTtlSeconds);
-      res.set({ 'Cache-Control': 'no-store', 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'", 'X-Content-Type-Options': 'nosniff' });
+      res.set({ 'Cache-Control': 'no-store', 'Content-Security-Policy': this.loginCsp(), 'X-Content-Type-Options': 'nosniff' });
       return res.type('html').send(this.loginPage(ticket, client.name));
     });
     app.post('/oauth/authorize', async (req, res) => {
       const ticket = String(req.body?.ticket || '');
       const request = await this.redis.get(key('request', ticket));
-      if (!request) return this.expiredPage(res);
+      if (!request) {
+        const completedJson = await this.redis.get(key('completed', ticket));
+        if (completedJson) {
+          const completed = JSON.parse(completedJson) as CompletedAuthorization;
+          if (await this.redis.exists(key('code', completed.code))) return res.redirect(303, completed.redirect);
+          return this.completedPage(res);
+        }
+        return this.expiredPage(res);
+      }
       const auth = JSON.parse(request) as Authorization;
       if (!Number.isFinite(auth.issuedAt)) auth.issuedAt = Date.now();
       if (Date.now() - auth.issuedAt > authorizationMaxAgeMs) {
@@ -90,14 +99,19 @@ export class OAuthGateway {
         const remaining = Math.ceil((auth.issuedAt + authorizationMaxAgeMs - Date.now()) / 1000);
         if (remaining <= 0) return this.expiredPage(res);
         if (!await this.redis.expire(key('request', ticket), Math.min(authorizationTtlSeconds, remaining))) return this.expiredPage(res);
-        res.set({ 'Cache-Control': 'no-store', 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'" });
+        res.set({ 'Cache-Control': 'no-store', 'Content-Security-Policy': this.loginCsp() });
         return res.status(401).type('html').send(this.loginPage(ticket, 'Film Studio', 'Thông tin đăng nhập không đúng.'));
       }
       const tokens = await login.json() as { accessToken: string; refreshToken: string };
       if (!tokens.accessToken || !tokens.refreshToken) return res.status(502).send('Film Studio login response invalid');
       const code = nonce();
-      await this.redis.multi().del(key('request', ticket)).set(key('code', code), JSON.stringify({ ...auth, filmAccess: tokens.accessToken, filmRefresh: tokens.refreshToken } satisfies Grant), 'EX', 90).exec();
-      return res.redirect(303, this.callback(auth, { code, state: auth.state }));
+      const redirect = this.callback(auth, { code, state: auth.state });
+      await this.redis.multi()
+        .set(key('code', code), JSON.stringify({ ...auth, filmAccess: tokens.accessToken, filmRefresh: tokens.refreshToken } satisfies Grant), 'EX', 300)
+        .set(key('completed', ticket), JSON.stringify({ code, redirect } satisfies CompletedAuthorization), 'EX', 300)
+        .del(key('request', ticket))
+        .exec();
+      return res.redirect(303, redirect);
     });
     app.post('/oauth/token', async (req, res) => {
       res.set('Cache-Control', 'no-store');
@@ -152,10 +166,15 @@ export class OAuthGateway {
     return { access_token: access, refresh_token: refresh, token_type: 'Bearer', expires_in: 840, scope: session.scope };
   }
   private loginPage(ticket: string, client: string, error = '') {
-    return `<!doctype html><html lang="vi"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Kết nối Film Studio</title><style>body{font:16px system-ui;background:#f7f7f7;color:#222;max-width:430px;margin:8vh auto;padding:24px}form{background:white;padding:28px;border-radius:14px;box-shadow:0 4px 28px #0001}label{display:block;margin:18px 0 6px}input,button{box-sizing:border-box;width:100%;padding:12px;font:inherit}button{margin-top:20px;background:#222;color:white;border:0;border-radius:6px;cursor:pointer}.error{color:#b00}</style><form method="post" action="/oauth/authorize"><h1>Kết nối Film Studio</h1><p>Đăng nhập và cho phép ${escapeHtml(client)} đọc dự án, gửi bản nháp để bạn duyệt trong Film Studio.</p>${error ? `<p class="error">${escapeHtml(error)}</p>` : ''}<input type="hidden" name="ticket" value="${escapeHtml(ticket)}"><label>Email</label><input name="email" type="email" required autocomplete="username"><label>Mật khẩu</label><input name="password" type="password" required autocomplete="current-password"><button name="decision" value="approve">Đăng nhập và cho phép</button><button name="decision" value="deny" formnovalidate style="background:#ddd;color:#222">Hủy</button></form></html>`;
+    return `<!doctype html><html lang="vi"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Kết nối Film Studio</title><style>body{font:16px system-ui;background:#f7f7f7;color:#222;max-width:430px;margin:8vh auto;padding:24px}form{background:white;padding:28px;border-radius:14px;box-shadow:0 4px 28px #0001}label{display:block;margin:18px 0 6px}input,button{box-sizing:border-box;width:100%;padding:12px;font:inherit}button{margin-top:20px;background:#222;color:white;border:0;border-radius:6px;cursor:pointer}.error{color:#b00}</style><form method="post" action="${escapeHtml(this.origin)}/oauth/authorize"><h1>Kết nối Film Studio</h1><p>Đăng nhập và cho phép ${escapeHtml(client)} đọc dự án, gửi bản nháp để bạn duyệt trong Film Studio.</p>${error ? `<p class="error">${escapeHtml(error)}</p>` : ''}<input type="hidden" name="ticket" value="${escapeHtml(ticket)}"><label>Email</label><input name="email" type="email" required autocomplete="username"><label>Mật khẩu</label><input name="password" type="password" required autocomplete="current-password"><button name="decision" value="approve">Đăng nhập và cho phép</button><button name="decision" value="deny" formnovalidate style="background:#ddd;color:#222">Hủy</button></form></html>`;
   }
+  private loginCsp() { return `default-src 'none'; style-src 'unsafe-inline'; form-action ${this.origin}; frame-ancestors 'none'`; }
   private expiredPage(res: Response) {
     res.set({ 'Cache-Control': 'no-store', 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'", 'X-Content-Type-Options': 'nosniff' });
     return res.status(410).type('html').send('<!doctype html><html lang="vi"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Phiên kết nối đã hết hạn</title><body style="font:16px system-ui;max-width:430px;margin:10vh auto;padding:24px"><h1>Phiên kết nối đã hết hạn</h1><p>Quay lại cuộc trò chuyện ChatGPT Work và bắt đầu kết nối Film Studio lần nữa. Hãy dùng trang đăng nhập mới vừa mở.</p></body></html>');
+  }
+  private completedPage(res: Response) {
+    res.set({ 'Cache-Control': 'no-store', 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'", 'X-Content-Type-Options': 'nosniff' });
+    return res.status(200).type('html').send('<!doctype html><html lang="vi"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Đã gửi yêu cầu kết nối</title><body style="font:16px system-ui;max-width:430px;margin:10vh auto;padding:24px"><h1>Đã gửi yêu cầu kết nối</h1><p>Film Studio đã gửi mã cấp quyền cho ChatGPT Work. Hãy quay lại ChatGPT để kiểm tra kết nối. Nếu chưa kết nối, hãy bắt đầu một lần kết nối mới trong ChatGPT.</p></body></html>');
   }
 }
