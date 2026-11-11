@@ -175,3 +175,5 @@ export function parseAssetDocument(path: string, text: string) {
   return { ...parsed, markdown: '', data: data as Record<string, unknown> };
 }
 export * from './image-prompts.js';
+export * from './production-import.js';
+export * from './production-map.js';

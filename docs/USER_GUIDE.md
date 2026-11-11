@@ -53,6 +53,8 @@ Khi job `READY`, xem logline, synopsis và danh sách cảnh. Bấm **Duyệt v�
 
 Với bộ prompt ảnh theo mã C/P/B/F và cảnh như tài liệu Martin, vào **AI Studio → Bộ prompt ảnh theo mã và cảnh** để nạp tệp `.txt`/`.md`. Chọn mã ảnh/biến thể hoặc cảnh, bấm **Ghép prompt**, rồi sao chép sang ChatGPT/Work. Giao diện báo ảnh `REF` nào đã có bản duyệt và ảnh nào thiếu. Ảnh thật tải về bằng Drive hoặc **Tạo item chờ ảnh** → Review Inbox; xem [tên file và hướng dẫn đầy đủ](IMAGE_PROMPT_CATALOG.md).
 
+Nếu có **cả kịch bản và bộ prompt ảnh**, tạo project mới rồi vào **AI Studio → Nhập kịch bản và bộ prompt ảnh**. Chọn hai tệp `.txt`/`.md`, kiểm tra thống kê, sau đó tạo bản đồ sản xuất. Script Studio hiện tập/cảnh/shot nháp và các mã ảnh cần cho từng cảnh. Khi ảnh thật đã được duyệt trong Review Inbox, hệ thống ghim đúng phiên bản; tại cảnh, bấm **Gắn lại ảnh đã duyệt** nếu cần. Chọn shot và Viggle/Kling/Seedance để nhận gói prompt cùng ảnh tham chiếu; gói này dành cho chuẩn bị thủ công, chưa gửi job trả phí. Xem [hướng dẫn chi tiết](PRODUCTION_TWO_FILE_IMPORT.md).
+
 Hai form tạo mẫu dùng Mock để thử quy trình trên máy local; chúng không gọi OpenAI API. Để ChatGPT/Work tạo nội dung, kết nối MCP theo hướng dẫn trên và gửi bản nháp về dự án.
 
 **ChatGPT/ChatGPT Work:** nút **Mở ChatGPT** mở trang riêng, và **Sao chép prompt kịch bản** tạo yêu cầu có brief cùng project ID. Sau khi cài plugin, gọi `film_open_studio` để card Film Studio hiện ngay trong ChatGPT/Work. Kết nối từ xa cần HTTPS, OAuth và quyền tài khoản; gateway hiện chỉ chạy local development.

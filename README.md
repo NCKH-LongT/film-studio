@@ -41,6 +41,7 @@ pnpm test:smoke
 pnpm test:zip
 pnpm test:drive-group
 pnpm test:production
+pnpm test:production-source
 pnpm test:episode
 pnpm test:bridge
 pnpm test:generation
@@ -84,6 +85,7 @@ These are cold snapshots of the PostgreSQL, Redis and object-store Compose volum
 - [Local usage guide (Vietnamese)](docs/USER_GUIDE.md)
 - [Google Drive asset import](docs/DRIVE_ASSET_IMPORT.md)
 - [Bộ prompt ảnh theo mã và cảnh](docs/IMAGE_PROMPT_CATALOG.md)
+- [Nhập kịch bản và bộ prompt ảnh thành bản đồ sản xuất](docs/PRODUCTION_TWO_FILE_IMPORT.md)
 - [BytePlus-style script workflow (Vietnamese)](docs/BYTEPLUS_SCRIPT_WORKFLOW.md)
 - [Implementation roadmap](docs/IMPLEMENTATION_ROADMAP.md)
 - [Current status and gaps](docs/IMPLEMENTATION_STATUS.md)

@@ -182,10 +182,19 @@ export class StudioService {
       if (!asset) asset = await tx.asset.create({ data: { projectId: item.batch.projectId, logicalId: groupId, type: type as AssetType, name: groupName }, include: { versions: { orderBy: { versionNo: 'desc' }, take: 1 } } });
       if (asset.type !== type) throw new ConflictException('Asset type conflict');
       const last = asset.versions[0];
-      const duplicate = await tx.assetVersion.findFirst({ where: { assetId: asset.id, sha256: item.contentSha }, select: { versionNo: true } });
+      const duplicate = await tx.assetVersion.findFirst({ where: { assetId: asset.id, sha256: item.contentSha }, select: { id: true, versionNo: true } });
+      let approvedVersionId = duplicate?.id;
       if (!duplicate) {
         const v = await tx.assetVersion.create({ data: { assetId: asset.id, versionNo: (last?.versionNo || 0) + 1, metadata: item.normalizedData as Prisma.InputJsonValue, markdown: item.markdown, storageKey: item.storageKey, sha256: item.contentSha, sourceKind: item.batch.sourceType, sourceItemId: item.id } });
+        approvedVersionId = v.id;
         await tx.asset.update({ where: { id: asset.id }, data: { masterVersionId: v.id, name: groupName } });
+      }
+      if (approvedVersionId && item.storageKey && typeof metadata.catalogCode === 'string' && typeof metadata.fileName === 'string') {
+        const references = await tx.sceneReference.findMany({ where: { design: { projectId: item.batch.projectId, code: metadata.catalogCode }, fileName: metadata.fileName, role: { not: 'voice' } } });
+        for (const reference of references) {
+          const pinned = await tx.storyAssetLink.findMany({ where: { sceneId: reference.sceneId, role: reference.role }, include: { assetVersion: { select: { metadata: true } } } });
+          if (!pinned.some(link => (link.assetVersion.metadata as Record<string, unknown>)?.fileName === reference.fileName)) await tx.storyAssetLink.create({ data: { sceneId: reference.sceneId, assetId: asset.id, assetVersionId: approvedVersionId, role: reference.role } });
+        }
       }
       await tx.importItem.update({ where: { id: itemId }, data: { reviewStatus: 'APPROVED' } });
       return { assetId: asset.id, versionNo: duplicate?.versionNo || (last?.versionNo || 0) + 1 };

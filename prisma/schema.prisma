@@ -103,6 +103,48 @@ model Project {
   timelines TimelineVersion[]
   renders RenderJob[]
   workSessions WorkSession[]
+  productionSources ProductionSource[]
+  referenceDesigns ReferenceDesign[]
+}
+
+model ProductionSource {
+  id String @id @default(cuid())
+  projectId String
+  scriptSha String
+  catalogSha String
+  scriptText String @db.Text
+  catalogText String @db.Text
+  createdAt DateTime @default(now())
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  designs ReferenceDesign[]
+  @@unique([projectId, scriptSha, catalogSha])
+}
+
+model ReferenceDesign {
+  id String @id @default(cuid())
+  projectId String
+  sourceId String
+  code String
+  name String
+  type AssetType
+  prompt String @db.Text
+  aspectRatio String
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  source ProductionSource @relation(fields: [sourceId], references: [id], onDelete: Cascade)
+  sceneReferences SceneReference[]
+  @@unique([projectId, code])
+}
+
+model SceneReference {
+  id String @id @default(cuid())
+  sceneId String
+  designId String
+  variant String @default("default")
+  fileName String
+  role String
+  scene Scene @relation(fields: [sceneId], references: [id], onDelete: Cascade)
+  design ReferenceDesign @relation(fields: [designId], references: [id], onDelete: Cascade)
+  @@unique([sceneId, designId, variant, role])
 }
 
 model Asset {
@@ -228,6 +270,7 @@ model Scene {
   episode Episode @relation(fields: [episodeId], references: [id])
   shots Shot[]
   links StoryAssetLink[]
+  references SceneReference[]
   @@unique([episodeId, stableId])
 }
 
