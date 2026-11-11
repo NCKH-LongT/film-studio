@@ -4,8 +4,8 @@ set +x
 
 mode="${1:---check}"
 case "$mode" in
-  --check|prepare|validate|start-data|migrate|start-app|health-api|health-web|health-services|finalize|rollback) ;;
-  *) echo 'Usage: deploy-local.sh {--check|prepare|validate|start-data|migrate|start-app|health-api|health-web|health-services|finalize|rollback}' >&2; exit 2 ;;
+  --check|prepare|validate|start-data|verify-db|migrate|start-app|health-api|health-web|health-services|finalize|rollback) ;;
+  *) echo 'Usage: deploy-local.sh {--check|prepare|validate|start-data|verify-db|migrate|start-app|health-api|health-web|health-services|finalize|rollback}' >&2; exit 2 ;;
 esac
 
 root="${FILM_DEPLOY_ROOT:-$HOME/film-studio}"
@@ -101,6 +101,37 @@ check_endpoint() {
   echo "Health check failed: $service" >&2
   return 1
 }
+database_login() {
+  local tag="$1"
+  compose "$tag" "$root" exec -T postgres sh -c \
+    'PGPASSWORD="$POSTGRES_PASSWORD" psql -h 127.0.0.1 -U film -d filmstudio -X -Atqc "SELECT 1" >/dev/null 2>&1'
+}
+verify_database() {
+  local tag="$1" running
+  if database_login "$tag"; then
+    echo 'PostgreSQL credentials verified'
+    return 0
+  fi
+  if [[ -s "$root/.release-tag" ]]; then
+    echo 'PostgreSQL password does not match the existing volume; restore the password from the last successful release in filmstudio-prod-env' >&2
+    return 1
+  fi
+  running="$(compose "$tag" "$root" ps --status running --services)"
+  if grep -Eq '^(api|web|ai-worker|media-worker|render-worker)$' <<< "$running"; then
+    echo 'PostgreSQL password mismatch while production application containers are running; refusing automatic rotation' >&2
+    return 1
+  fi
+  if [[ "$(compose "$tag" "$root" exec -T postgres psql -U film -d filmstudio -X -Atqc "SELECT rolsuper FROM pg_roles WHERE rolname='film'" 2>/dev/null)" != t ]]; then
+    echo 'PostgreSQL password mismatch; local database superuser access is unavailable, so data was left unchanged' >&2
+    return 1
+  fi
+  compose "$tag" "$root" exec -T postgres sh -ec '
+    printf "ALTER ROLE film WITH PASSWORD '\''%s'\'';\n" "$POSTGRES_PASSWORD" |
+      psql -U film -d filmstudio -X -v ON_ERROR_STOP=1 -q >/dev/null
+  '
+  database_login "$tag" || { echo 'PostgreSQL password reconciliation did not pass TCP authentication' >&2; return 1; }
+  echo 'PostgreSQL password reconciled for first release; existing data preserved'
+}
 rollback() {
   [[ -f "$root/.pending-tag" ]] || { echo 'No pending release to roll back'; return 0; }
   local failed_tag old_tag=''
@@ -171,6 +202,9 @@ case "$mode" in
     tag="$(pending_tag)"
     touch "$root/.pending-started"
     compose "$tag" "$root" up -d --wait --wait-timeout 120 --no-build --pull missing postgres redis minio
+    ;;
+  verify-db)
+    verify_database "$(pending_tag)"
     ;;
   migrate)
     tag="$(pending_tag)"

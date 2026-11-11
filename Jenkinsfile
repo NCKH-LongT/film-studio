@@ -50,6 +50,9 @@ pipeline {
     stage('Start data services') {
       steps { sh 'bash scripts/deploy-local.sh start-data' }
     }
+    stage('Verify database credentials') {
+      steps { sh 'bash scripts/deploy-local.sh verify-db' }
+    }
     stage('Migrate database') {
       steps { sh 'bash scripts/deploy-local.sh migrate' }
     }
