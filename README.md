@@ -76,6 +76,8 @@ These are cold snapshots of the PostgreSQL, Redis and object-store Compose volum
 
 ## Documents
 
+- [Source architecture and development guide (Vietnamese)](docs/CODE_GUIDE.md)
+- [Local usage guide (Vietnamese)](docs/USER_GUIDE.md)
 - [Implementation roadmap](docs/IMPLEMENTATION_ROADMAP.md)
 - [Current status and gaps](docs/IMPLEMENTATION_STATUS.md)
 - [Master plan](docs/AI_FILM_STUDIO_MASTER_PLAN.md)

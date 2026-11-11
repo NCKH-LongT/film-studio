@@ -1,0 +1,87 @@
+# Hướng dẫn source và phát triển — AI Film Studio
+
+Tài liệu này mô tả **pilot chạy local** trong repo. Xem [trạng thái triển khai](IMPLEMENTATION_STATUS.md) trước khi nhận một mốc M0–M8 là hoàn tất. Đặc tả sản phẩm nằm trong [roadmap](IMPLEMENTATION_ROADMAP.md) và các tài liệu thiết kế khác ở thư mục này.
+
+## Bắt đầu phát triển
+
+Yêu cầu: Node.js 22, Corepack/pnpm 12.18.0, Docker Compose, `jq`, `sha256sum` và khoảng 5 GB dung lượng trống. Sao chép cấu hình rồi thay `JWT_SECRET` bằng giá trị bí mật đủ dài. Không commit `.env`.
+
+```bash
+cp .env.example .env
+docker compose up -d postgres redis minio
+corepack enable
+pnpm install --frozen-lockfile
+pnpm db:generate
+pnpm db:migrate
+pnpm dev
+```
+
+Ứng dụng: <http://localhost:43180>; API: <http://localhost:43181/v1>; health: <http://localhost:43181/v1/health>; Swagger UI: <http://localhost:43181/v1/openapi>. Khi dùng Compose cho cả ứng dụng, chạy `docker compose build api` rồi `docker compose --profile app up -d --no-build`. Không chạy đồng thời host dev server và app containers vì cùng cổng.
+
+## Cấu trúc repo
+
+| Đường dẫn | Vai trò |
+| --- | --- |
+| [`apps/web`](../apps/web) | Next.js UI, route đăng nhập và proxy API; giữ access/refresh token trong cookie HttpOnly. |
+| [`apps/api`](../apps/api) | NestJS `/v1`, xác thực, quyền workspace/project, import và duyệt, kịch bản, generation, video, timeline. Controller nhận request; service thực thi nghiệp vụ. |
+| [`apps/ai-worker`](../apps/ai-worker) | Xử lý đề xuất văn bản mock hoặc provider được bật. |
+| [`apps/media-worker`](../apps/media-worker) | Tạo video mock và trích actual last frame sau khi duyệt take. |
+| [`apps/render-worker`](../apps/render-worker) | FFmpeg render MP4 từ approved takes và tạo SRT. |
+| [`apps/local-bridge`](../apps/local-bridge) | CLI pair/scan/watch thư mục export; SQLite outbox cho lần đồng bộ tiếp theo. |
+| [`apps/mcp-server`](../apps/mcp-server) | MCP HTTP chỉ cho local development, đọc trạng thái và gửi bản nháp. |
+| [`packages/schemas`](../packages/schemas) | Zod schema dùng chung, parser tài liệu, checksum và kiểm tra đường dẫn. |
+| [`prisma/schema.prisma`](../prisma/schema.prisma) | Mô hình dữ liệu; [`prisma/migrations`](../prisma/migrations) chứa migration có thứ tự. |
+| [`tests`](../tests) | Unit/schema và hành trình tích hợp với dịch vụ thật. |
+| [`examples`](../examples) | Gói import mẫu không nhạy cảm. |
+
+Luồng chính: Web/Bridge/MCP → API service → PostgreSQL (trạng thái, revision, liên kết) + kho S3 tương thích (media) + Redis/BullMQ (job) → worker → người dùng duyệt. Web proxy tại `apps/web/src/app/api/studio/[...path]/route.ts` chuyển cookie thành Bearer token; Bridge và MCP gọi `/v1` trực tiếp. Trong Compose, service tên `minio` dùng Silo S3 tương thích.
+
+## Ranh giới nghiệp vụ
+
+1. **Import:** `ImportBatch` và `ImportItem` nhận bản nháp từ Web Upload, ZIP, Bridge hoặc MCP. API kiểm tra định dạng, đường dẫn, checksum, idempotency và quyền project. Chỉ khi người dùng `approve`, service mới tạo `AssetVersion` bất biến. Nếu manifest cần ảnh mà chưa có bytes, item ở `PENDING_BINARY` và chưa thể duyệt. Xem `studio.service.ts`, `zip.ts`, `packages/schemas`.
+2. **Tài sản và kịch bản:** `Asset` có stable `logicalId`, nhiều `AssetVersion`; `Scene`/`Shot` tham chiếu version ID qua `StoryAssetLink`/`ShotFrame`. `Scene.revision` được so với `expectedRevision` khi lưu. Duyệt episode tạo `ScriptVersion` snapshot; work session và script proposal đợi người dùng review. Xem `production.service.ts`.
+3. **Generation:** `GenerationJob` có `idempotencyKey`, trạng thái và dữ liệu đầu vào/đầu ra. BullMQ dùng Redis, worker xử lý retry. Đề xuất văn bản là bản nháp để review; video pilot chỉ có provider `mock`, cần script đã duyệt và first frame. Xem `generation.service.ts`, `video.service.ts`, `apps/*-worker`.
+4. **Timeline:** chỉ lấy take đã duyệt. Lưu timeline tạo `TimelineVersion`, render là `RenderJob`, kết quả MP4/SRT được phục vụ qua API có kiểm tra quyền. Xem `timeline.service.ts`, `render-worker`.
+5. **Quyền và media:** mỗi đường Web/Bridge/MCP phải đi qua cùng service kiểm tra workspace/project. Media lấy qua endpoint có Bearer token hoặc proxy cookie; không đưa S3 key hoặc secret vào URL công khai. MCP local không có tool duyệt, xóa hay xuất bản.
+
+Các model quan trọng: `User`, `Workspace`, `WorkspaceMember`, `Project`, `ImportBatch`, `ImportItem`, `Asset`, `AssetVersion`, `Episode`, `Scene`, `Shot`, `ScriptVersion`, `StoryAssetLink`, `WorkSession`, `ScriptChangeProposal`, `ShotFrame`, `FrameDependency`, `GenerationJob`, `VideoTake`, `TimelineVersion`, `RenderJob` và `AuditLog`.
+
+## API và schema
+
+Tất cả endpoint API có tiền tố `/v1`. Các nhóm hiện có: `/auth`, `/projects`, `/imports`, `/assets`, `/episodes`, `/scenes`, `/shots`, `/jobs`, `/takes`, `/renders`, `/work-sessions`, `/proposals` và `/bridge`. Controller là nguồn xác định route cụ thể; mở Swagger UI để xem danh sách đang chạy. `packages/schemas` sở hữu schema Zod dùng chung, nhưng OpenAPI/client frontend sinh tự động **chưa hoàn thiện**. Khi sửa API, cập nhật schema, controller/service, migration nếu đổi dữ liệu, UI và kiểm thử của luồng tương ứng trong cùng thay đổi.
+
+Quy trình sửa dữ liệu:
+
+```bash
+# Sau khi sửa prisma/schema.prisma, tạo migration có tên rõ nghĩa.
+pnpm db:dev --name ten_thay_doi
+pnpm db:generate
+pnpm check
+```
+
+`db:dev` dùng khi phát triển; `pnpm db:migrate` áp dụng migration đã commit trên môi trường chạy. Không sửa migration đã được áp dụng; tạo migration mới. Mẫu request đang dùng có `idempotencyKey` với import/generation/render và `expectedRevision` hoặc `baseRevision` cho sửa kịch bản. Giữ các cơ chế này khi thêm đường nhập hay worker mới.
+
+## Kiểm thử và dữ liệu mẫu
+
+`pnpm check` chạy typecheck, unit tests và build. Khi API, PostgreSQL, Redis, object store và ba worker đang chạy, chạy các bài tích hợp liên quan:
+
+```bash
+pnpm test:smoke
+pnpm test:zip
+pnpm test:production
+pnpm test:episode
+pnpm test:bridge
+pnpm test:generation
+pnpm test:frames
+pnpm test:video
+pnpm test:render
+pnpm test:recovery
+```
+
+`test:render` kiểm tra MP4 khoảng 60 giây bằng `ffprobe`; các bài tích hợp tạo user/project dùng thử trong DB local. `node scripts/capture-ui.mjs` kiểm tra autosave và asset mention trên browser rồi ghi ảnh vào [`docs/screenshots`](screenshots). `node examples/make-sample-import.mjs /tmp/film-sample` tạo gói nhập mẫu.
+
+## Cấu hình và giới hạn hiện tại
+
+`.env.example` liệt kê cổng, `DATABASE_URL`, `REDIS_URL`, `S3_*`, `JWT_SECRET`, kích thước upload, concurrency và cờ provider. Mặc định `ENABLE_PAID_PROVIDERS=false`; lời gọi Gemini/Claude/Grok chỉ được chấp nhận khi bật cờ, có API key và xác nhận riêng trong request. Trước khi dùng provider thật, cần kiểm tra lại endpoint, model, giá và quyền truy cập từ tài liệu chính thức. Kling/Viggle live adapter, image generation, sổ chi phí, budget và ChatGPT Work OAuth/HTTPS chưa có. `MCP_LOCAL_DEV=true` chỉ cho gateway trên loopback; không dùng làm cổng production.
+
+Jenkinsfile kiểm tra luồng tích hợp trên agent local có Docker; GitHub Actions chạy static checks. Backup/restore là snapshot lạnh của Compose volumes; xem [hướng dẫn sử dụng](USER_GUIDE.md#sao-lưu-và-phục-hồi) trước khi thử phục hồi.
