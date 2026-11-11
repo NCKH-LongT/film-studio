@@ -15,6 +15,8 @@ Khi duyệt bản nháp `film_submit_byteplus_script`, các tập/cảnh và sho
 
 Để nhập bộ ảnh Martin đang ở Drive: vào đúng dự án → **AI Studio**, lưu tệp prompt ảnh → dán link folder gốc trong card MCP Apps bằng **Đưa ảnh vào Review Inbox** hoặc vào **Review Inbox → Nhập bộ ảnh từ Google Drive** → đợi batch `READY` → xem trước và **Duyệt tất cả ảnh đã tải** → vào **Script Studio** kiểm tra bản đồ. `film_queue_drive_import` chỉ tạo job tải từ Drive công khai; MCP không mang bytes ảnh đang hiển thị trong ChatGPT. Các ảnh có tên biến thể khác tên suy ra hiện thành ảnh thiếu; ở từng ảnh đó chọn phiên bản đã duyệt đúng mã rồi bấm **Gắn ảnh này**. Chọn một lần sẽ cập nhật các cảnh dùng cùng mã và tên dự kiến. Hệ thống không tự đoán biến thể khác.
 
+Nếu làm toàn bộ trong ChatGPT Work, đưa tệp prompt ảnh vào hội thoại và yêu cầu `film_submit_image_prompt_catalog`. Mở AI Studio Web để duyệt bộ prompt, rồi gọi lại `film_queue_drive_import` với link Drive. Với dự án đã có kịch bản BytePlus được duyệt, bước duyệt catalog cũng tạo bản đồ ảnh/cảnh. Lệnh nhập Drive thất bại vì thiếu catalog có thể chạy lại cùng link sau khi duyệt, không cần tạo dự án mới.
+
 Web hiện ghép prompt và quản lý review; form Mock ở AI Studio chỉ tạo ảnh thử quy trình. Web và MCP chưa gọi dịch vụ tạo ảnh thật, cũng chưa tự lấy bytes ảnh từ ChatGPT. Nếu ChatGPT/Work không có quyền ghi Drive, yêu cầu trả tệp ảnh thật và tải qua Review Inbox. Chỉ coi ảnh đã lưu khi thấy file/ID Drive hoặc item đã có bytes và được duyệt.
 
 ## Tên file và Drive

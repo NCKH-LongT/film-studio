@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 
 const api = process.env.API_URL || 'http://localhost:43181';
 const mcp = `http://127.0.0.1:${process.env.MCP_PORT || 43184}/mcp`;
@@ -41,6 +42,7 @@ try {
   assert.ok(tools.some(tool => tool.name === 'film_submit_film_plan'));
   assert.ok(tools.some(tool => tool.name === 'film_submit_byteplus_script'));
   assert.ok(tools.some(tool => tool.name === 'film_queue_drive_import'));
+  assert.ok(tools.some(tool => tool.name === 'film_submit_image_prompt_catalog'));
   const blockedDrive = await rpc(token, 'tools/call', { name: 'film_queue_drive_import', arguments: { projectId: project.data.id, folderUrl: 'https://example.com/drive/folders/abcdefghijk123' } });
   assert.equal(blockedDrive.isError, true);
   const uri = tools.find(tool => tool.name === 'film_open_studio')._meta.ui.resourceUri;
@@ -65,6 +67,12 @@ try {
   const byteplus = await rpc(token, 'tools/call', { name: 'film_submit_byteplus_script', arguments: { projectId: project.data.id, idempotencyKey: `byteplus-${nonce}`, text: '《MCP Film》\nOutline: Một người tìm lại ký ức.\nEpisode 1\nScene 1-1 Night EXT. Bus Station\nCharacters: Lan\n△ Lan xuống xe trong mưa.\nLan: Tôi đã trở về.' } });
   const byteplusJob = JSON.parse(byteplus.content[0].text);
   assert.equal(byteplusJob.status, 'READY'); assert.equal(byteplusJob.result.sourceFormat, 'byteplus');
+  const catalogDraft = await rpc(token, 'tools/call', { name: 'film_submit_image_prompt_catalog', arguments: { projectId: project.data.id, text: readFileSync('examples/image-prompt-sample.txt', 'utf8'), idempotencyKey: `catalog-${nonce}` } });
+  const catalogJob = JSON.parse(catalogDraft.content[0].text);
+  assert.equal(catalogJob.status, 'READY'); assert.equal(catalogJob.entries, 4);
+  assert.equal((await http(`projects/${project.data.id}/image-prompts`, token)).data, null);
+  assert.equal((await http(`ai/jobs/${catalogJob.jobId}/review`, token, { action: 'approve' }, 'POST')).status, 201);
+  assert.equal((await http(`projects/${project.data.id}/image-prompts`, token)).data.revision, 1);
   const asset = await rpc(token, 'tools/call', { name: 'film_push_asset_metadata', arguments: { projectId: project.data.id, logicalId: 'CHAR_MCP_001', type: 'CHARACTER', name: 'Nhân vật', markdown: '# Nhân vật', requiresBinary: true, idempotencyKey: `asset-${nonce}` } });
   const item = JSON.parse(asset.content[0].text);
   assert.equal(item.mediaState, 'PENDING_BINARY');
@@ -78,7 +86,7 @@ try {
   assert.equal(assetReview.status, 201, JSON.stringify(assetReview.data));
   const assets = await http(`projects/${project.data.id}/assets`, token);
   assert.ok(assets.data.some(candidate => candidate.logicalId === 'CHAR_MCP_001' && candidate.masterVersionId));
-  console.log(JSON.stringify({ ok: true, checks: ['MCP Apps resource', 'project board', 'MCP film plan draft and review', 'BytePlus script draft', 'idempotency', 'PENDING_BINARY and real image upload'] }));
+  console.log(JSON.stringify({ ok: true, checks: ['MCP Apps resource', 'project board', 'MCP film plan draft and review', 'BytePlus script draft', 'MCP image catalog draft and approval', 'idempotency', 'PENDING_BINARY and real image upload'] }));
 } finally {
   gateway.kill('SIGTERM');
 }

@@ -89,7 +89,8 @@ export async function collectDriveImages(client: Pick<PublicDriveClient, 'folder
       if (entry) await visitGroup(root, entry.kind, [root.name], entry.code);
     }
   }
-  if (!matchedGroups) throw new BadRequestException('Cần thư mục Nhân vật/Props/Bối cảnh hoặc các thư mục tên chính trong bộ prompt ảnh');
+  if (!matchedGroups && !catalogEntries.length) throw new BadRequestException('Thư mục Drive có các bộ ảnh ngay dưới gốc nhưng dự án chưa có bộ prompt ảnh C/P/B/F. Hãy nạp và duyệt bộ prompt trong AI Studio, rồi nhập lại cùng link Drive.');
+  if (!matchedGroups) throw new BadRequestException('Không có tên thư mục Drive nào khớp bộ prompt ảnh của dự án; kiểm tra đúng dự án và tên bộ ảnh.');
   return images;
 }
 

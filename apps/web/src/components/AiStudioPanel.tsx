@@ -5,7 +5,7 @@ import { ImagePromptCatalogPanel } from './ImagePromptCatalogPanel';
 import { ProductionIntakePanel } from './ProductionIntakePanel';
 
 type Plan = { title: string; logline: string; synopsis: string; sourceFormat?: string; characterBios?: string; rawScript?: string; episodes: { title: string; scenes: { title: string; action: string; dialogue: string; heading?: string; characters?: string[]; sourceSceneNumber?: string }[] }[] };
-type Job = { id: string; workflow: string; provider: string; model: string; status: string; error?: string; result?: Plan & { storageKey?: string }; input: { prompt?: string; logicalId?: string; name?: string } };
+type Job = { id: string; workflow: string; provider: string; model: string; status: string; error?: string; result?: Plan & { storageKey?: string; text?: string; entryCount?: number; sceneCount?: number }; input: { prompt?: string; logicalId?: string; name?: string } };
 async function call<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
   const response = await fetch(`/api/studio/${path}`, { method, headers: { 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
   const data = await response.json(); if (!response.ok) throw new Error(data.message || `HTTP ${response.status}`); return data;
@@ -17,7 +17,8 @@ export function AiStudioPanel({ projectId, brief, onPlanApplied, onImageReadyFor
   const [episodeCount, setEpisodeCount] = useState(1), [episodeMinutes, setEpisodeMinutes] = useState(brief.targetDurationMin), [dialogueLanguage, setDialogueLanguage] = useState(brief.language);
   const [scriptText, setScriptText] = useState(''), [scriptStatus, setScriptStatus] = useState('');
   const [imagePrompt, setImagePrompt] = useState(''), [imageId, setImageId] = useState(''), [imageName, setImageName] = useState(''), [imageType, setImageType] = useState('CHARACTER');
-  const load = useCallback(async () => { try { const all = await call<Job[]>(`projects/${projectId}/jobs`); setJobs(all.filter(job => ['film_plan','asset_image'].includes(job.workflow))); } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); } }, [projectId]);
+  const [catalogRefreshKey, setCatalogRefreshKey] = useState(0);
+  const load = useCallback(async () => { try { const all = await call<Job[]>(`projects/${projectId}/jobs`); setJobs(all.filter(job => ['film_plan','asset_image','image_prompt_catalog'].includes(job.workflow))); } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); } }, [projectId]);
   useEffect(() => { void load(); const timer = setInterval(() => void load(), 3000); return () => clearInterval(timer); }, [load]);
   useEffect(() => { setEpisodeCount(1); setEpisodeMinutes(brief.targetDurationMin); setDialogueLanguage(brief.language); setScriptText(''); setScriptStatus(''); }, [projectId]);
   async function submit(kind: 'plans'|'images') {
@@ -36,6 +37,7 @@ export function AiStudioPanel({ projectId, brief, onPlanApplied, onImageReadyFor
       await load();
       if (action === 'approve' && job.workflow === 'film_plan') await onPlanApplied();
       if (action === 'approve' && job.workflow === 'asset_image') await onImageReadyForReview();
+      if (action === 'approve' && job.workflow === 'image_prompt_catalog') setCatalogRefreshKey(value => value + 1);
     } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
     finally { setBusy(false); }
   }
@@ -53,9 +55,9 @@ export function AiStudioPanel({ projectId, brief, onPlanApplied, onImageReadyFor
     finally { setBusy(false); }
   }
   return <div className="ai-studio">
-    <div className="panel"><p className="eyebrow">MCP STUDIO</p><h2>Sáng tác trong ChatGPT/Work</h2><p>Kết nối Film Studio MCP trong ChatGPT/Work, gọi <code>film_open_studio</code> để mở giao diện dự án ngay trong hội thoại. Kịch bản văn bản theo mẫu BytePlus được gửi bằng <code>film_submit_byteplus_script</code> và chờ duyệt bên dưới. Metadata ảnh qua <code>film_push_asset_metadata</code> cần tải tệp ảnh thật trước khi duyệt asset.</p><div className="inline-form"><a className="outline" href="https://chatgpt.com/" target="_blank" rel="noopener noreferrer">Mở ChatGPT ↗</a></div><p className="muted">Gateway local chỉ dùng để phát triển. ChatGPT/Work cần kết nối MCP qua HTTPS/OAuth hoặc tunnel được tài khoản hỗ trợ.</p></div>
+    <div className="panel"><p className="eyebrow">MCP STUDIO</p><h2>Sáng tác trong ChatGPT/Work</h2><p>Kết nối Film Studio MCP trong ChatGPT/Work, gọi <code>film_open_studio</code> để mở giao diện dự án ngay trong hội thoại. Kịch bản BytePlus gửi bằng <code>film_submit_byteplus_script</code>; bộ prompt ảnh C/P/B/F gửi bằng <code>film_submit_image_prompt_catalog</code>. Cả hai chờ bạn duyệt trong AI Studio. Sau đó dùng <code>film_queue_drive_import</code> để tải ảnh thật từ Drive vào Review Inbox.</p><div className="inline-form"><a className="outline" href="https://chatgpt.com/" target="_blank" rel="noopener noreferrer">Mở ChatGPT ↗</a></div><p className="muted">Gateway local chỉ dùng để phát triển. ChatGPT/Work cần kết nối MCP qua HTTPS/OAuth hoặc tunnel được tài khoản hỗ trợ.</p></div>
     <ProductionIntakePanel projectId={projectId} onImported={onPlanApplied} />
-    <ImagePromptCatalogPanel projectId={projectId} onDraftReady={onImageReadyForReview} />
+    <ImagePromptCatalogPanel key={`${projectId}-${catalogRefreshKey}`} projectId={projectId} onDraftReady={onImageReadyForReview} />
     <section className="panel ai-form"><p className="eyebrow">KỊCH BẢN</p><h3>Mẫu BytePlus từ tài liệu tham chiếu</h3><p>Điền lựa chọn sản xuất, sao chép prompt sang ChatGPT, rồi gửi văn bản trả về làm bản nháp. MCP đã kết nối có thể gửi trực tiếp. Hệ thống kiểm tra số cảnh, heading, nhân vật, hành động và thoại trước khi cho duyệt.</p>
       <div className="brief-two"><label>Số tập<input type="number" min={1} max={24} value={episodeCount} onChange={event => setEpisodeCount(Number(event.target.value))} /></label><label>Phút mỗi tập<input type="number" min={1} max={600} value={episodeMinutes} onChange={event => setEpisodeMinutes(Number(event.target.value))} /></label></div>
       <label>Ngôn ngữ lời thoại<input value={dialogueLanguage} maxLength={40} onChange={event => setDialogueLanguage(event.target.value)} /></label>
@@ -78,11 +80,12 @@ export function AiStudioPanel({ projectId, brief, onPlanApplied, onImageReadyFor
     {error && <div className="error" role="alert">{error}</div>}
     <div className="section-head"><h2>Bản nháp gần đây</h2></div>
     {jobs.length === 0 && <div className="empty">Chưa có bản nháp AI Studio.</div>}
-    {jobs.map(job => <article className="panel ai-job" key={job.id}><div className="batch-head"><strong>{job.workflow === 'film_plan' ? 'Cốt truyện' : 'Hình asset'} · {job.provider === 'mock' ? 'Mock' : job.model}</strong><span>{job.status}</span></div>
+    {jobs.map(job => <article className="panel ai-job" key={job.id}><div className="batch-head"><strong>{job.workflow === 'film_plan' ? 'Cốt truyện' : job.workflow === 'image_prompt_catalog' ? 'Bộ prompt ảnh' : 'Hình asset'} · {job.provider === 'mock' ? 'Mock' : job.model}</strong><span>{job.status}</span></div>
       {job.error && <p className="error">{job.error}</p>}
       {job.workflow === 'film_plan' && job.result?.episodes && <><h3>{job.result.title}</h3>{job.result.sourceFormat === 'byteplus' && <p className="muted">Kịch bản theo mẫu BytePlus · {job.result.episodes.length} tập</p>}<p><strong>Logline:</strong> {job.result.logline}</p><p>{job.result.synopsis}</p>{job.result.characterBios && <details><summary>Nhân vật</summary><p>{job.result.characterBios}</p></details>}{job.result.episodes.map((ep, index) => <details key={index} open={index === 0}><summary>{ep.title} · {ep.scenes.length} cảnh</summary>{ep.scenes.map((scene, sceneIndex) => <div className="ai-scene" key={sceneIndex}><strong>{sceneIndex + 1}. {scene.title}</strong>{scene.heading && <p className="muted">{scene.heading} · {scene.characters?.join(', ')}</p>}<p>{scene.action}</p>{scene.dialogue && <small>{scene.dialogue}</small>}</div>)}</details>)}{job.result.rawScript && <details><summary>Văn bản gốc</summary><pre>{job.result.rawScript}</pre></details>}</>}
       {job.workflow === 'asset_image' && job.result?.storageKey && <><img className="ai-preview" alt={`Ảnh ứng viên ${job.input.name || ''}`} src={`/api/studio/ai/jobs/${job.id}/image`} /><p>{job.input.logicalId} · {job.input.name}</p><p>{job.input.prompt}</p></>}
-      {job.status === 'READY' && <div className="review-actions"><button disabled={busy} onClick={() => void review(job, 'reject')}>Từ chối</button><button className="primary" disabled={busy} onClick={() => void review(job, 'approve')}>{job.workflow === 'film_plan' ? 'Duyệt và tạo cảnh' : 'Đưa vào Review Inbox'}</button></div>}
+      {job.workflow === 'image_prompt_catalog' && job.result?.text && <><p><strong>{job.result.title}</strong> · {job.result.entryCount} mục · {job.result.sceneCount} cảnh</p><details><summary>Xem toàn bộ prompt ảnh</summary><pre>{job.result.text}</pre></details></>}
+      {job.status === 'READY' && <div className="review-actions"><button disabled={busy} onClick={() => void review(job, 'reject')}>Từ chối</button><button className="primary" disabled={busy} onClick={() => void review(job, 'approve')}>{job.workflow === 'film_plan' ? 'Duyệt và tạo cảnh' : job.workflow === 'image_prompt_catalog' ? 'Duyệt bộ prompt ảnh' : 'Đưa vào Review Inbox'}</button></div>}
       {job.status === 'REVIEW' && <p>Ảnh đang chờ duyệt trong Review Inbox.</p>}
     </article>)}
   </div>;

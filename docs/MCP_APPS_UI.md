@@ -20,6 +20,7 @@ ChatGPT/Work (hội thoại + MCP Apps host)
 - `apps/api/src/ai-studio.service.ts`: nhận plan có cấu trúc, lưu GenerationJob `READY` provider `mcp` với idempotency và timestamp của brief; người dùng duyệt qua endpoint review đang dùng bởi web. Brief đổi trước khi duyệt sẽ bị chặn.
 - `film_submit_byteplus_script` nhận văn bản kịch bản theo [mẫu BytePlus](BYTEPLUS_SCRIPT_WORKFLOW.md), kiểm tra định dạng và tạo bản nháp cùng quy trình duyệt. Card MCP Apps hướng ChatGPT dùng tool này khi người dùng chọn tạo kịch bản theo mẫu.
 - `film_get_image_prompt_catalog` và `film_compose_image_prompt` đọc [bộ prompt ảnh C/P/B/F](IMAGE_PROMPT_CATALOG.md), ghép prompt theo mã/biến thể/cảnh và trả tên file tham chiếu đã có hoặc đang thiếu. Tool chỉ đọc; ChatGPT/Work cần được cung cấp ảnh thật đúng `REF` trước khi tạo cảnh.
+- `film_submit_image_prompt_catalog` nhận toàn bộ tệp prompt C/P/B/F làm **bản nháp**. Người dùng xem nội dung và duyệt trong AI Studio; sau khi duyệt, danh mục được lưu vào dự án và dùng để nhận diện thư mục ảnh phẳng trên Drive. MCP không tự duyệt.
 - `film_queue_drive_import` nhận `projectId` và link thư mục Drive công khai. Server dùng `GOOGLE_DRIVE_API_KEY` để tải ảnh thật vào Review Inbox; card MCP Apps cũng có ô dán link này. Dùng `film_get_import_status` để xem batch, rồi người dùng duyệt ảnh trên web. Tool không cấp quyền duyệt ảnh cho MCP.
 
 ### Khi ChatGPT/Work nói rằng chỉ có thể gửi metadata
@@ -36,6 +37,8 @@ Trong hội thoại mới, chọn plugin Film Studio và yêu cầu rõ: “Dùn
 3. Chọn phim, nhập yêu cầu, bấm **Tạo cốt truyện và cảnh**. Card gửi tin nhắn vào hội thoại. ChatGPT đọc trạng thái qua MCP và gửi kết quả bằng `film_submit_film_plan` với `projectId`, `idempotencyKey`, `plan`.
 4. Mở Film Studio Web → **AI Studio** để xem và duyệt plan. Plan được lưu là bản nháp và không tự thêm scene cho tới khi duyệt. Nếu brief đổi, tạo plan mới.
 5. Với ảnh, yêu cầu ChatGPT tạo ảnh rồi gửi metadata bằng `film_push_asset_metadata` với `requiresBinary=true`. Metadata xuất hiện trong Review Inbox dưới trạng thái `PENDING_BINARY`; mở item đó, bấm **Tải ảnh còn thiếu**, chọn tệp PNG/JPEG/WebP thật rồi duyệt. Nếu ảnh đã nằm trong thư mục Drive công khai, dán link vào card MCP Apps hoặc gọi `film_queue_drive_import`; server tải file thật, sau đó mở web để duyệt. MCP không tự lấy bytes từ ảnh chỉ hiển thị trong ChatGPT.
+
+Nếu Drive đặt các bộ ảnh trực tiếp dưới thư mục gốc (không có `Nhân vật/Props/Bối cảnh`), trước bước 5 hãy gọi `film_get_image_prompt_catalog`. Khi kết quả `configured: false`, gửi toàn bộ văn bản prompt bằng `film_submit_image_prompt_catalog`, rồi duyệt bản nháp trong **AI Studio**. Sau đó gọi lại `film_queue_drive_import` với cùng URL. Batch `FAILED` trước đó được dùng lại và chạy lại; `film_get_import_status` sẽ cho biết tiến độ, ảnh vào **Review Inbox** để duyệt. Tên thư mục phải khớp tên mục C/P/B/F hoặc tên rút gọn trước dấu phẩy.
 
 ## Chạy và thử trên máy local
 

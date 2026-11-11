@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { composeImagePrompt, parseImagePromptCatalog, parseReferenceFileName, type ImagePromptCatalog } from '@film/schemas';
+import { composeImagePrompt, parseImagePromptCatalog, parseReferenceFileName, sha256, type ImagePromptCatalog } from '@film/schemas';
 import { z } from 'zod';
 import { Db } from './db';
 import { StudioService } from './studio.service';
@@ -18,6 +18,50 @@ function extract(bible: Prisma.JsonValue | null): StoredCatalog | null {
 @Injectable()
 export class ImagePromptCatalogService {
   constructor(@Inject(Db) private db: Db, @Inject(StudioService) private studio: StudioService, @Inject(ProductionImportService) private productionImport: ProductionImportService) {}
+  async submitDraft(userId: string, projectId: string, raw: unknown) {
+    const project = await this.studio.project(userId, projectId, 'EDITOR');
+    const body = z.object({ text: z.string().min(1).max(150000), idempotencyKey: z.string().min(8).max(160) }).strict().parse(raw);
+    let parsed: ImagePromptCatalog;
+    try { parsed = parseImagePromptCatalog(body.text); }
+    catch (error) { throw new BadRequestException(error instanceof Error ? error.message : 'Bộ prompt không hợp lệ'); }
+    const job = await this.db.generationJob.upsert({
+      where: { projectId_idempotencyKey: { projectId, idempotencyKey: body.idempotencyKey } }, update: {},
+      create: {
+        projectId, targetType: 'project', targetId: projectId, provider: 'mcp', model: 'chatgpt-work', workflow: 'image_prompt_catalog',
+        input: { baseRevision: extract(project.bible)?.revision || 0, source: 'mcp' },
+        result: { text: body.text, title: parsed.title, entryCount: parsed.entries.length, sceneCount: parsed.scenes.length, sha256: sha256(body.text) },
+        status: 'READY', estimatedCost: 0, idempotencyKey: body.idempotencyKey,
+      },
+    });
+    const result = job.result as { sha256?: string } | null;
+    if (job.workflow !== 'image_prompt_catalog' || job.provider !== 'mcp' || result?.sha256 !== sha256(body.text)) throw new ConflictException('Idempotency key belongs to another draft');
+    return job;
+  }
+  async approveDraft(userId: string, id: string) {
+    const job = await this.db.generationJob.findUnique({ where: { id } });
+    if (!job || job.workflow !== 'image_prompt_catalog') throw new NotFoundException();
+    await this.studio.project(userId, job.projectId, 'REVIEWER');
+    const saved = await this.db.$transaction(async tx => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${job.projectId + ':image-prompt-catalog'}))`;
+      const current = await tx.generationJob.findUnique({ where: { id } });
+      if (!current || current.status !== 'READY') throw new ConflictException('Bản nháp đã được duyệt');
+      const project = await tx.project.findUnique({ where: { id: job.projectId } });
+      if (!project) throw new NotFoundException();
+      const baseRevision = (current.input as { baseRevision?: number }).baseRevision;
+      const revision = extract(project.bible)?.revision || 0;
+      if (baseRevision !== revision) throw new ConflictException('Bộ prompt đã thay đổi; gửi bản nháp mới');
+      const text = (current.result as { text?: string } | null)?.text;
+      if (typeof text !== 'string') throw new BadRequestException('Bản nháp thiếu nội dung prompt');
+      const parsed = parseImagePromptCatalog(text);
+      const bible = project.bible && typeof project.bible === 'object' && !Array.isArray(project.bible) ? project.bible as Record<string, unknown> : {};
+      const catalog: StoredCatalog = { ...parsed, revision: revision + 1, sourceText: text };
+      await tx.project.update({ where: { id: job.projectId }, data: { bible: { ...bible, imagePromptCatalog: catalog } as Prisma.InputJsonValue } });
+      await tx.generationJob.update({ where: { id }, data: { status: 'APPROVED' } });
+      return { status: 'APPROVED', revision: catalog.revision, entries: catalog.entries.length, scenes: catalog.scenes.length };
+    });
+    try { return { ...saved, mapping: await this.productionImport.resolve(userId, job.projectId) }; }
+    catch (error) { return { ...saved, mappingError: error instanceof Error ? error.message : 'Không thể tạo bản đồ ảnh' }; }
+  }
   async get(userId: string, projectId: string) {
     const project = await this.studio.project(userId, projectId);
     return extract(project.bible);

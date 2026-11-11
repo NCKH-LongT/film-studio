@@ -36,6 +36,6 @@ describe('image prompt catalog', () => {
     const client = { folder: async () => folder('root','Film'), children: async (id: string) => tree[id] || [] };
     const images = await collectDriveImages(client, 'root', undefined, catalog.entries);
     expect(images.map(image => [image.type, image.catalogCode, image.variant, image.versionTag])).toEqual([['CHARACTER','C01','default',null],['CHARACTER','C01','B','v02'],['PROP','P01','default',null]]);
-    await expect(collectDriveImages(client, 'root')).rejects.toThrow('Cần thư mục');
+    await expect(collectDriveImages(client, 'root')).rejects.toThrow('dự án chưa có bộ prompt ảnh');
   });
 });

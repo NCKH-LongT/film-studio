@@ -19,8 +19,19 @@ const draft = await call(`projects/${projectId}/ai/scripts/byteplus`, auth.acces
 await call(`ai/jobs/${draft.id}/review`, auth.accessToken, { action: 'approve' }, 'POST', 201);
 const before = await call(`projects/${projectId}/production-map`, auth.accessToken);
 assert.equal(before, null);
-const catalog = await call(`projects/${projectId}/image-prompts`, auth.accessToken, { text: readFileSync('examples/image-prompt-sample.txt', 'utf8'), expectedRevision: 0 }, 'PUT');
-assert.equal(catalog.mappingError, undefined);
+const catalogText = readFileSync('examples/image-prompt-sample.txt', 'utf8');
+const catalogKey = randomUUID();
+const catalogDraft = await call(`projects/${projectId}/image-prompts/mcp-drafts`, auth.accessToken, { text: catalogText, idempotencyKey: catalogKey }, 'POST', 201);
+assert.equal(catalogDraft.status, 'READY');
+assert.equal(catalogDraft.result.entryCount, 4);
+assert.equal((await call(`projects/${projectId}/image-prompts/mcp-drafts`, auth.accessToken, { text: catalogText, idempotencyKey: catalogKey }, 'POST', 201)).id, catalogDraft.id);
+assert.equal(await call(`projects/${projectId}/image-prompts`, auth.accessToken), null);
+const catalogApproval = await call(`ai/jobs/${catalogDraft.id}/review`, auth.accessToken, { action: 'approve' }, 'POST', 201);
+assert.equal(catalogApproval.mappingError, undefined);
+assert.equal(catalogApproval.entries, 4);
+const staleCatalogDraft = await call(`projects/${projectId}/image-prompts/mcp-drafts`, auth.accessToken, { text: catalogText, idempotencyKey: randomUUID() }, 'POST', 201);
+await call(`projects/${projectId}/image-prompts`, auth.accessToken, { text: catalogText, expectedRevision: 1 }, 'PUT');
+await call(`ai/jobs/${staleCatalogDraft.id}/review`, auth.accessToken, { action: 'approve' }, 'POST', 409);
 let map = await call(`projects/${projectId}/production-map`, auth.accessToken);
 assert.equal(map.episodes[0].scenes[0].references.length, 3);
 assert.equal(map.episodes[0].scenes[0].shots.length, 1);
@@ -48,4 +59,4 @@ await call(`projects/${second.id}/image-prompts`, auth.accessToken, { text: read
 const secondApproval = await call(`ai/jobs/${secondDraft.id}/review`, auth.accessToken, { action: 'approve' }, 'POST', 201);
 assert.equal(secondApproval.mappingError, undefined);
 assert.equal((await call(`projects/${second.id}/production-map`, auth.accessToken)).episodes[0].scenes[0].references.length, 3);
-console.log(JSON.stringify({ ok: true, projectId, checks: ['approved MCP script', 'catalog before or after approval', 'draft shot', 'manual variant binding', 'Script Studio pinned link', 'stale binding conflict'] }));
+console.log(JSON.stringify({ ok: true, projectId, checks: ['approved MCP script', 'reviewed MCP catalog after script', 'catalog before script approval', 'draft shot', 'manual variant binding', 'Script Studio pinned link', 'stale binding conflict'] }));

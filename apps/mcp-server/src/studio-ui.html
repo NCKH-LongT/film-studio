@@ -21,6 +21,7 @@
       <div class="actions"><button id="story" class="primary">Tạo cốt truyện và cảnh</button><button id="image">Đề xuất hình asset</button><button id="refresh">Làm mới</button></div>
       <label for="driveUrl">Thư mục ảnh Google Drive công khai</label><input id="driveUrl" type="url" placeholder="https://drive.google.com/drive/folders/...">
       <div class="actions"><button id="driveImport">Đưa ảnh vào Review Inbox</button></div>
+      <p class="muted">Nếu Drive đặt các bộ ảnh ngay dưới gốc, hãy gửi tệp prompt C/P/B/F bằng film_submit_image_prompt_catalog và duyệt trong AI Studio trước khi nhập ảnh.</p>
       <p class="muted">Ảnh tạo trong ChatGPT chỉ thành asset khi có tệp ảnh thật được tải lên và duyệt. Metadata thiếu tệp sẽ có trạng thái PENDING_BINARY.</p>
     </section>
     <p id="status" role="status"></p><p id="error" role="alert"></p>
@@ -84,7 +85,7 @@
         const response = await request('tools/call',{name:'film_queue_drive_import',arguments:{projectId,folderUrl}});
         if (response?.isError) throw new Error(response.content?.find(block => block.type === 'text')?.text || 'Không thể nhập Drive');
         const batch = JSON.parse(response.content?.find(block => block.type === 'text')?.text || '{}');
-        elements.status.textContent = `Đã tạo batch ${batch.batchId || ''}. Mở Review Inbox trên web để duyệt ảnh sau khi tải xong.`;
+        elements.status.textContent = `Đã xếp hàng batch ${batch.batchId || ''}. Theo dõi tiến độ rồi mở Review Inbox trên web để duyệt ảnh.`;
       } catch(error) { showError(error); } finally { setBusy(false); }
     }
     elements.project.addEventListener('change',event => void openProject(event.target.value));

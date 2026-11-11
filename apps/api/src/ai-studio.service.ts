@@ -9,6 +9,7 @@ import { z } from 'zod';
 import { Db } from './db';
 import { StudioService } from './studio.service';
 import { ProductionImportService } from './production-import.service';
+import { ImagePromptCatalogService } from './image-prompt-catalog.service';
 
 const planRequest = z.object({
   provider: z.literal('mock'), model: z.literal('mock-plan'),
@@ -26,7 +27,7 @@ export class AiStudioService {
   private queue: Queue;
   private s3 = new S3Client({ region: 'us-east-1', endpoint: process.env.S3_ENDPOINT || 'http://localhost:43190', forcePathStyle: true, credentials: { accessKeyId: process.env.S3_ACCESS_KEY || 'filmdev', secretAccessKey: process.env.S3_SECRET_KEY || 'filmdevpassword' } });
   private bucket = process.env.S3_BUCKET || 'film-studio';
-  constructor(@Inject(Db) private db: Db, @Inject(StudioService) private studio: StudioService, @Inject(ProductionImportService) private productionImport: ProductionImportService) {
+  constructor(@Inject(Db) private db: Db, @Inject(StudioService) private studio: StudioService, @Inject(ProductionImportService) private productionImport: ProductionImportService, @Inject(ImagePromptCatalogService) private imagePromptCatalog: ImagePromptCatalogService) {
     const url = new URL(process.env.REDIS_URL || 'redis://localhost:43183');
     this.queue = new Queue('film-generations', { connection: { host: url.hostname, port: Number(url.port || 6379) } });
   }
@@ -103,11 +104,12 @@ export class AiStudioService {
   async review(userId: string, id: string, action: 'approve'|'reject') {
     if (action !== 'approve' && action !== 'reject') throw new BadRequestException('Invalid review action');
     const job = await this.db.generationJob.findUnique({ where: { id } });
-    if (!job || !['film_plan','asset_image'].includes(job.workflow)) throw new NotFoundException();
+    if (!job || !['film_plan','asset_image','image_prompt_catalog'].includes(job.workflow)) throw new NotFoundException();
     await this.studio.project(userId, job.projectId, 'REVIEWER');
     if (job.status !== 'READY') throw new ConflictException('Job not ready for review');
     if (action === 'reject') return this.db.generationJob.update({ where: { id }, data: { status: 'REJECTED' } });
     if (job.workflow === 'film_plan') return this.approvePlan(userId, job);
+    if (job.workflow === 'image_prompt_catalog') return this.imagePromptCatalog.approveDraft(userId, job.id);
     return this.sendImageToInbox(userId, job);
   }
   private async approvePlan(userId: string, job: { id: string; projectId: string; input: Prisma.JsonValue; result: Prisma.JsonValue | null }) {
