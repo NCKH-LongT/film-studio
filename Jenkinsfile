@@ -1,12 +1,25 @@
 pipeline {
   agent any
-  options { timestamps(); timeout(time: 45, unit: 'MINUTES') }
+  tools {
+    nodejs 'node22'
+  }
+  options {
+    skipDefaultCheckout()
+    timestamps()
+    timeout(time: 45, unit: 'MINUTES')
+  }
   environment { ENABLE_PAID_PROVIDERS = 'false' }
   stages {
     stage('Install and check') {
       steps {
         checkout scm
-        sh 'corepack enable && corepack prepare pnpm@12.18.0 --activate'
+        sh '''
+          node --version
+          corepack --version
+          corepack enable pnpm
+          corepack prepare pnpm@12.18.0 --activate
+          pnpm --version
+        '''
         sh 'pnpm install --frozen-lockfile && pnpm db:generate && pnpm check'
       }
     }
