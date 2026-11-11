@@ -20,6 +20,8 @@ Film EP01/
 
 Tên ba thư mục cấp đầu được nhận diện bằng tiếng Việt (`Nhân vật`, `Props` hoặc `Đạo cụ`, `Bối cảnh`) hoặc tiếng Anh (`Characters`, `Props`, `Locations`). Mỗi thư mục ngay dưới một nhóm là **một bộ asset**; có thể đặt thêm thư mục con theo tập/cảnh. Tên `EP01`, `Episode 1`, `Tập 1` và `SC01`, `Scene 1`, `Cảnh 1` được đọc thành **gợi ý** tập/cảnh. Gợi ý từ tên thư mục không tạo liên kết kịch bản. Chỉ khi gắn một ảnh vào scene hoặc shot, Asset Library mới hiện tập phim đang dùng thật.
 
+Nếu phim đã nạp [bộ prompt ảnh theo mã](IMAGE_PROMPT_CATALOG.md), thư mục gốc cũng có thể chứa trực tiếp các thư mục mang **đúng tên mục** trong danh mục (C/P/B/F), không cần ba nhóm trên. Ví dụ `Film/Mira Vale/Mira Vale__B.png`. Với các thư mục khớp danh mục, tên file phải theo mẫu `<tên mục>[__biến thể][__v02].png` (JPEG/WebP cũng nhập được); metadata giữ mã ảnh và importer gộp theo mã đó. Cách ba nhóm vẫn được hỗ trợ.
+
 Hỗ trợ ảnh PNG, JPEG, WebP, tối đa `MAX_UPLOAD_MB` cho mỗi ảnh (mặc định 50 MB), 500 ảnh và 150 thư mục mỗi lần quét. Google Docs, shortcut và định dạng ảnh khác được bỏ qua. Đặt tên file có ý nghĩa; tên file, mô tả Drive, đường dẫn, gợi ý tập/cảnh và dung lượng được giữ trong metadata của mỗi ảnh.
 
 ## Cấu hình
@@ -59,6 +61,7 @@ pnpm test
 pnpm typecheck
 pnpm build
 API_URL=http://localhost:43181 pnpm test:drive-group
+API_URL=http://localhost:43181 pnpm test:image-prompts
 ```
 
 `test:drive-group` dùng PostgreSQL và MinIO thật, tạo dữ liệu Drive mẫu qua API và kiểm tra gom bộ ảnh, metadata, tập đang dùng, nhập trùng. Unit test mock Google HTTP và kiểm tra URL, phân loại, phân trang, giới hạn ảnh. Chưa chạy kiểm thử tải từ Drive thật vì cần folder URL công khai và API key do người vận hành cung cấp.

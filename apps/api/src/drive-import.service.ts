@@ -1,6 +1,6 @@
 import { Inject, Injectable, OnModuleDestroy, ServiceUnavailableException } from '@nestjs/common';
 import { Queue, Worker } from 'bullmq';
-import { driveImportInput, sha256 } from '@film/schemas';
+import { driveImportInput, parseImagePromptCatalog, sha256 } from '@film/schemas';
 import { Db } from './db';
 import { StudioService } from './studio.service';
 import { collectDriveImages, driveLogicalIds, episodeHint, parseDriveFolderLink, PublicDriveClient, sceneHint } from './drive-import.helpers';
@@ -49,14 +49,19 @@ export class DriveImportService implements OnModuleDestroy {
     await this.db.importBatch.update({ where: { id: job.batchId }, data: { status: 'PROCESSING', error: null } });
     try {
       const client = new PublicDriveClient(apiKey, job.resourceKey ? { id: job.rootId, key: job.resourceKey } : undefined);
-      const images = await collectDriveImages(client, job.rootId, job.resourceKey);
+      const project = await this.db.importBatch.findUnique({ where: { id: job.batchId }, include: { project: true } });
+      const bible = project?.project.bible;
+      const stored = bible && typeof bible === 'object' && !Array.isArray(bible) ? (bible as Record<string, unknown>).imagePromptCatalog : null;
+      const sourceText = stored && typeof stored === 'object' && !Array.isArray(stored) ? (stored as Record<string, unknown>).sourceText : null;
+      const entries = typeof sourceText === 'string' ? parseImagePromptCatalog(sourceText).entries : [];
+      const images = await collectDriveImages(client, job.rootId, job.resourceKey, entries);
       const failures: string[] = [];
       let downloaded = 0;
       const maxBytes = Number(process.env.MAX_UPLOAD_MB || 50) * 1048576;
       for (const image of images) {
         const ids = driveLogicalIds(image);
         const metadata = {
-          groupLogicalId: ids.groupLogicalId,
+          groupLogicalId: image.catalogCode || ids.groupLogicalId,
           groupName: image.groupName,
           imageName: image.file.name.replace(/\.(png|jpe?g|webp)$/i, ''),
           fileName: image.file.name,
@@ -66,6 +71,7 @@ export class DriveImportService implements OnModuleDestroy {
           episodeHint: episodeHint(image.path),
           sceneHint: sceneHint(image.path),
           fileSize: Number(image.file.size || 0),
+          ...(image.catalogCode ? { catalogCode: image.catalogCode, variant: image.variant, versionTag: image.versionTag } : {}),
         };
         const item = await this.studio.addItem(job.userId, job.batchId, { logicalId: ids.itemLogicalId, type: image.type, name: metadata.imageName, metadata, requiresBinary: true });
         if (item.storageKey || item.reviewStatus !== 'PENDING') continue;

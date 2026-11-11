@@ -174,3 +174,4 @@ export function parseAssetDocument(path: string, text: string) {
   const parsed = assetDocumentSchema.parse(data);
   return { ...parsed, markdown: '', data: data as Record<string, unknown> };
 }
+export * from './image-prompts.js';

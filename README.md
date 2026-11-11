@@ -83,6 +83,7 @@ These are cold snapshots of the PostgreSQL, Redis and object-store Compose volum
 - [Source architecture and development guide (Vietnamese)](docs/CODE_GUIDE.md)
 - [Local usage guide (Vietnamese)](docs/USER_GUIDE.md)
 - [Google Drive asset import](docs/DRIVE_ASSET_IMPORT.md)
+- [Bộ prompt ảnh theo mã và cảnh](docs/IMAGE_PROMPT_CATALOG.md)
 - [BytePlus-style script workflow (Vietnamese)](docs/BYTEPLUS_SCRIPT_WORKFLOW.md)
 - [Implementation roadmap](docs/IMPLEMENTATION_ROADMAP.md)
 - [Current status and gaps](docs/IMPLEMENTATION_STATUS.md)

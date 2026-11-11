@@ -17,6 +17,7 @@ ChatGPT/Work (hội thoại + MCP Apps host)
 - `apps/mcp-server/src/studio-ui.html`: card dự án độc lập, không tải script từ domain khác, giao tiếp với host qua MCP Apps bridge.
 - `apps/api/src/ai-studio.service.ts`: nhận plan có cấu trúc, lưu GenerationJob `READY` provider `mcp` với idempotency và timestamp của brief; người dùng duyệt qua endpoint review đang dùng bởi web. Brief đổi trước khi duyệt sẽ bị chặn.
 - `film_submit_byteplus_script` nhận văn bản kịch bản theo [mẫu BytePlus](BYTEPLUS_SCRIPT_WORKFLOW.md), kiểm tra định dạng và tạo bản nháp cùng quy trình duyệt. Card MCP Apps hướng ChatGPT dùng tool này khi người dùng chọn tạo kịch bản theo mẫu.
+- `film_get_image_prompt_catalog` và `film_compose_image_prompt` đọc [bộ prompt ảnh C/P/B/F](IMAGE_PROMPT_CATALOG.md), ghép prompt theo mã/biến thể/cảnh và trả tên file tham chiếu đã có hoặc đang thiếu. Tool chỉ đọc; ChatGPT/Work cần được cung cấp ảnh thật đúng `REF` trước khi tạo cảnh.
 - `apps/web/src/components/AiStudioPanel.tsx`: hiển thị plan chờ duyệt và cách mở ChatGPT/Work; form Mock chỉ để thử luồng local.
 
 ## Luồng người dùng

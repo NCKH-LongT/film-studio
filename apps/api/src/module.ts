@@ -15,6 +15,8 @@ import { TimelineService } from './timeline.service';
 import { AiStudioController } from './ai-studio.controller';
 import { AiStudioService } from './ai-studio.service';
 import { DriveImportService } from './drive-import.service';
+import { ImagePromptCatalogService } from './image-prompt-catalog.service';
+import { ImagePromptCatalogController } from './image-prompt-catalog.controller';
 
-@Module({ controllers: [StudioController, ProductionController, GenerationController, VideoController, TimelineController, AiStudioController], providers: [Db, StudioService, DriveImportService, ProductionService, GenerationService, VideoService, TimelineService, AiStudioService, { provide: APP_GUARD, useClass: DeviceGuard }] })
+@Module({ controllers: [StudioController, ProductionController, GenerationController, VideoController, TimelineController, AiStudioController, ImagePromptCatalogController], providers: [Db, StudioService, DriveImportService, ImagePromptCatalogService, ProductionService, GenerationService, VideoService, TimelineService, AiStudioService, { provide: APP_GUARD, useClass: DeviceGuard }] })
 export class AppModule {}

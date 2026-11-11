@@ -1,6 +1,7 @@
 'use client';
 import { useCallback, useEffect, useState } from 'react';
 import type { ProjectBrief } from './ProjectBriefForm';
+import { ImagePromptCatalogPanel } from './ImagePromptCatalogPanel';
 
 type Plan = { title: string; logline: string; synopsis: string; sourceFormat?: string; characterBios?: string; rawScript?: string; episodes: { title: string; scenes: { title: string; action: string; dialogue: string; heading?: string; characters?: string[]; sourceSceneNumber?: string }[] }[] };
 type Job = { id: string; workflow: string; provider: string; model: string; status: string; error?: string; result?: Plan & { storageKey?: string }; input: { prompt?: string; logicalId?: string; name?: string } };
@@ -52,6 +53,7 @@ export function AiStudioPanel({ projectId, brief, onPlanApplied, onImageReadyFor
   }
   return <div className="ai-studio">
     <div className="panel"><p className="eyebrow">MCP STUDIO</p><h2>Sáng tác trong ChatGPT/Work</h2><p>Kết nối Film Studio MCP trong ChatGPT/Work, gọi <code>film_open_studio</code> để mở giao diện dự án ngay trong hội thoại. Kịch bản văn bản theo mẫu BytePlus được gửi bằng <code>film_submit_byteplus_script</code> và chờ duyệt bên dưới. Metadata ảnh qua <code>film_push_asset_metadata</code> cần tải tệp ảnh thật trước khi duyệt asset.</p><div className="inline-form"><a className="outline" href="https://chatgpt.com/" target="_blank" rel="noopener noreferrer">Mở ChatGPT ↗</a></div><p className="muted">Gateway local chỉ dùng để phát triển. ChatGPT/Work cần kết nối MCP qua HTTPS/OAuth hoặc tunnel được tài khoản hỗ trợ.</p></div>
+    <ImagePromptCatalogPanel projectId={projectId} onDraftReady={onImageReadyForReview} />
     <section className="panel ai-form"><p className="eyebrow">KỊCH BẢN</p><h3>Mẫu BytePlus từ tài liệu tham chiếu</h3><p>Điền lựa chọn sản xuất, sao chép prompt sang ChatGPT, rồi gửi văn bản trả về làm bản nháp. MCP đã kết nối có thể gửi trực tiếp. Hệ thống kiểm tra số cảnh, heading, nhân vật, hành động và thoại trước khi cho duyệt.</p>
       <div className="brief-two"><label>Số tập<input type="number" min={1} max={24} value={episodeCount} onChange={event => setEpisodeCount(Number(event.target.value))} /></label><label>Phút mỗi tập<input type="number" min={1} max={600} value={episodeMinutes} onChange={event => setEpisodeMinutes(Number(event.target.value))} /></label></div>
       <label>Ngôn ngữ lời thoại<input value={dialogueLanguage} maxLength={40} onChange={event => setDialogueLanguage(event.target.value)} /></label>

@@ -51,6 +51,8 @@ Khi job `READY`, xem logline, synopsis và danh sách cảnh. Bấm **Duyệt v�
 
 Ở mục **Hình làm asset**, form Mock nhận prompt, stable asset ID, tên, loại và tạo ảnh mẫu. Khi `READY`, xem ảnh, bấm **Đưa vào Review Inbox** rồi duyệt item. Với ảnh từ ChatGPT, gửi metadata qua MCP; mở item `PENDING_BINARY` trong Review Inbox, bấm **Tải ảnh còn thiếu** để gắn tệp thật rồi duyệt. Chỉ sau khi duyệt, ảnh mới thành AssetVersion trong Asset Library và có thể ghim vào scene/shot.
 
+Với bộ prompt ảnh theo mã C/P/B/F và cảnh như tài liệu Martin, vào **AI Studio → Bộ prompt ảnh theo mã và cảnh** để nạp tệp `.txt`/`.md`. Chọn mã ảnh/biến thể hoặc cảnh, bấm **Ghép prompt**, rồi sao chép sang ChatGPT/Work. Giao diện báo ảnh `REF` nào đã có bản duyệt và ảnh nào thiếu. Ảnh thật tải về bằng Drive hoặc **Tạo item chờ ảnh** → Review Inbox; xem [tên file và hướng dẫn đầy đủ](IMAGE_PROMPT_CATALOG.md).
+
 Hai form tạo mẫu dùng Mock để thử quy trình trên máy local; chúng không gọi OpenAI API. Để ChatGPT/Work tạo nội dung, kết nối MCP theo hướng dẫn trên và gửi bản nháp về dự án.
 
 **ChatGPT/ChatGPT Work:** nút **Mở ChatGPT** mở trang riêng, và **Sao chép prompt kịch bản** tạo yêu cầu có brief cùng project ID. Sau khi cài plugin, gọi `film_open_studio` để card Film Studio hiện ngay trong ChatGPT/Work. Kết nối từ xa cần HTTPS, OAuth và quyền tài khoản; gateway hiện chỉ chạy local development.

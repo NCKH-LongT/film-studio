@@ -23,6 +23,7 @@ try {
   const tokens = await api('auth/register', null, 'POST', { email, password: 'safe-test-password', workspaceName: 'Lantern Studio' });
   const me = await api('auth/me', tokens.accessToken);
   const project = await api('projects', tokens.accessToken, 'POST', { workspaceId: me.memberships[0].workspaceId, name: 'Lantern Film' });
+  await api(`projects/${project.id}/image-prompts`, tokens.accessToken, 'PUT', { text: readFileSync('examples/image-prompt-sample.txt', 'utf8'), expectedRevision: 0 });
   const episode = await api(`projects/${project.id}/episodes`, tokens.accessToken, 'POST', { number: 1, title: 'The First Light' });
   const scene = await api(`episodes/${episode.id}/scenes`, tokens.accessToken, 'POST', { stableId: 'EP01-SC01', order: 1, title: 'At the Station', content: { action: 'The lantern keeper waits for the last train.' } });
   await api(`scenes/${scene.id}/shots`, tokens.accessToken, 'POST', { stableId: 'EP01-SC01-SH01', order: 1, content: { description: 'Wide shot of the platform', durationSec: 5 } });
@@ -112,6 +113,10 @@ try {
   await command('Runtime.evaluate', { expression: "Array.from(document.querySelectorAll('.ai-form button')).find(b => b.textContent.includes('Tạo bản nháp mẫu'))?.click()" });
   await waitFor('Mở đầu');
   await screenshot('04-ai-studio.png');
+  await command('Runtime.evaluate', { expression: "document.querySelector('.image-prompt-catalog')?.scrollIntoView()" });
+  await command('Runtime.evaluate', { expression: "Array.from(document.querySelectorAll('.image-prompt-catalog button')).find(b => b.textContent.trim() === 'Ghép prompt')?.click()" });
+  await waitFor('Mira Vale.png');
+  await screenshot('06-image-prompt-catalog.png');
   socket.close();
   console.log(`Screenshots saved to ${outputDir}`);
 } finally {

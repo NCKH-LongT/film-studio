@@ -1,9 +1,9 @@
 import { BadRequestException } from '@nestjs/common';
-import { sha256 } from '@film/schemas';
+import { sha256, parseReferenceFileName, type ImagePromptEntry } from '@film/schemas';
 
 export type DriveFolderLink = { id: string; resourceKey?: string };
 export type DriveFile = { id: string; name: string; mimeType: string; size?: string; md5Checksum?: string; modifiedTime?: string; description?: string; resourceKey?: string; capabilities?: { canDownload?: boolean } };
-export type DriveImage = { file: DriveFile; type: 'CHARACTER' | 'PROP' | 'LOCATION'; groupId: string; groupName: string; path: string[] };
+export type DriveImage = { file: DriveFile; type: 'CHARACTER' | 'PROP' | 'LOCATION' | 'IMAGE'; groupId: string; groupName: string; path: string[]; catalogCode?: string; variant?: string; versionTag?: string | null };
 const folderMime = 'application/vnd.google-apps.folder';
 export { folderMime };
 const plain = (value: string) => value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'D');
@@ -47,36 +47,50 @@ export function driveLogicalIds(image: DriveImage) {
   };
 }
 
-export async function collectDriveImages(client: Pick<PublicDriveClient, 'folder' | 'children'>, rootId: string, resourceKey?: string): Promise<DriveImage[]> {
+export async function collectDriveImages(client: Pick<PublicDriveClient, 'folder' | 'children'>, rootId: string, resourceKey?: string, catalogEntries: ImagePromptEntry[] = []): Promise<DriveImage[]> {
   await client.folder(rootId, resourceKey);
   const roots = await client.children(rootId, resourceKey);
   const images: DriveImage[] = [];
   let folders = 1;
-  let categories = 0;
+  let matchedGroups = 0;
   const visited = new Set<string>([rootId]);
-  for (const category of roots) {
-    const type = category.mimeType === folderMime ? driveCategory(category.name) : null;
-    if (!type) continue;
-    categories++;
-    const groups = await client.children(category.id, category.resourceKey);
-    for (const group of groups) {
-      if (group.mimeType !== folderMime) continue;
-      const pending: { folder: DriveFile; path: string[] }[] = [{ folder: group, path: [category.name, group.name] }];
-      while (pending.length) {
-        const current = pending.shift()!;
-        if (visited.has(current.folder.id)) continue;
-        visited.add(current.folder.id);
-        if (++folders > 150) throw new BadRequestException('Vượt quá 150 thư mục');
-        for (const child of await client.children(current.folder.id, current.folder.resourceKey)) {
-          if (child.mimeType === folderMime) { pending.push({ folder: child, path: [...current.path, child.name] }); continue; }
-          if (!['image/png', 'image/jpeg', 'image/webp'].includes(child.mimeType)) continue;
-          images.push({ file: child, type, groupId: group.id, groupName: group.name, path: [...current.path, child.name] });
-          if (images.length > 500) throw new BadRequestException('Vượt quá 500 ảnh');
-        }
+  const names = new Set<string>();
+  const byName = new Map(catalogEntries.map(entry => [entry.name, entry]));
+  async function visitGroup(group: DriveFile, type: DriveImage['type'], path: string[], catalogCode?: string) {
+    matchedGroups++;
+    const pending: { folder: DriveFile; path: string[] }[] = [{ folder: group, path }];
+    while (pending.length) {
+      const current = pending.shift()!;
+      if (visited.has(current.folder.id)) continue;
+      visited.add(current.folder.id);
+      if (++folders > 150) throw new BadRequestException('Vượt quá 150 thư mục');
+      for (const child of await client.children(current.folder.id, current.folder.resourceKey)) {
+        if (child.mimeType === folderMime) { pending.push({ folder: child, path: [...current.path, child.name] }); continue; }
+        if (!['image/png', 'image/jpeg', 'image/webp'].includes(child.mimeType)) continue;
+        const duplicateKey = `${group.id}:${child.name}`;
+        if (names.has(duplicateKey)) throw new BadRequestException(`Trùng tên ảnh ${child.name} trong bộ ${group.name}; cần chọn đúng ID hoặc đổi tên`);
+        names.add(duplicateKey);
+        const parsed = catalogCode ? parseReferenceFileName(child.name, group.name) : null;
+        if (catalogCode && !parsed) throw new BadRequestException(`Ảnh ${child.name} cần tên ${group.name}.png hoặc ${group.name}__bien-the.png`);
+        images.push({ file: child, type, groupId: group.id, groupName: group.name, path: [...current.path, child.name], ...(catalogCode ? { catalogCode, variant: parsed!.variant, versionTag: parsed!.versionTag } : {}) });
+        if (images.length > 500) throw new BadRequestException('Vượt quá 500 ảnh');
       }
     }
   }
-  if (!categories) throw new BadRequestException('Thư mục gốc cần có Nhân vật, Props hoặc Bối cảnh');
+  for (const root of roots) {
+    if (root.mimeType !== folderMime) continue;
+    const category = driveCategory(root.name);
+    if (category) {
+      const groups = await client.children(root.id, root.resourceKey);
+      for (const group of groups) if (group.mimeType === folderMime) {
+        await visitGroup(group, category, [root.name, group.name], byName.get(group.name)?.code);
+      }
+    } else {
+      const entry = byName.get(root.name);
+      if (entry) await visitGroup(root, entry.kind, [root.name], entry.code);
+    }
+  }
+  if (!matchedGroups) throw new BadRequestException('Cần thư mục Nhân vật/Props/Bối cảnh hoặc các thư mục tên chính trong bộ prompt ảnh');
   return images;
 }
 

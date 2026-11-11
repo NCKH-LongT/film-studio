@@ -1,0 +1,22 @@
+Bộ prompt tạo ảnh mẫu
+Phong cách chung
+Photorealistic cinematic mystery, contemporary fictional town, natural anatomy, consistent costumes and prop scale, no logos or watermarks.
+Chữ và dấu cần ghép hậu kỳ
+Để trống vùng chữ trên đạo cụ; ghép chữ trong hậu kỳ.
+Nhân vật và phục trang
+C01 | Mira Vale | 1-1
+Portrait of Mira Vale, short dark hair, green coat, same face in every view.
+Biến thể — A ban ngày, B ban đêm.
+Đạo cụ
+P01 | Đèn lồng đồng | 1-1
+One worn brass lantern on a neutral background, accurate scale. Keep its relation to C01 consistent.
+Cảnh nền
+B01 | Sân ga | 1-1
+Empty stone train platform at night, leave room for one character.
+Lớp hình ảnh dùng trong các cảnh siêu nhiên
+F01 | Sương kính
+Transparent condensation overlay on a clean pane.
+Tra cứu theo từng cảnh
+1-1 · B01 đêm
+Nhân vật C01-B · Đạo cụ P01
+Mira đứng cạnh đèn lồng trên sân ga.

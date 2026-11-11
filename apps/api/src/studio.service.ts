@@ -155,6 +155,12 @@ export class StudioService {
     const b = file.buffer; const png = b.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])); const jpg = b.subarray(0,3).equals(Buffer.from([255,216,255])); const webp = b.toString('ascii',0,4)==='RIFF' && b.toString('ascii',8,12)==='WEBP';
     if (!png && !jpg && !webp) throw new BadRequestException('Only PNG, JPEG and WebP images are supported here');
     const mime = png ? 'image/png' : jpg ? 'image/jpeg' : 'image/webp'; const checksum = sha256(b); const key = `imports/${item.batch.projectId}/${item.id}/${checksum}`;
+    const metadata = item.normalizedData && typeof item.normalizedData === 'object' && !Array.isArray(item.normalizedData) ? item.normalizedData as Record<string, unknown> : {};
+    if (typeof metadata.catalogCode === 'string' && typeof metadata.fileName === 'string') {
+      const extension = file.originalname?.match(/\.(png|jpe?g|webp)$/i)?.[1]?.toLowerCase();
+      const expectedMime = extension === 'png' ? 'image/png' : extension === 'jpg' || extension === 'jpeg' ? 'image/jpeg' : extension === 'webp' ? 'image/webp' : null;
+      if (file.originalname !== metadata.fileName || expectedMime !== mime) throw new BadRequestException(`Ảnh mã ${metadata.catalogCode} cần đúng tên và định dạng ${metadata.fileName}`);
+    }
     if (item.storageKey === key) return item;
     if (item.storageKey) throw new ConflictException('Import item already has different binary');
     await this.ensureBucket(); await this.s3.send(new PutObjectCommand({ Bucket: this.bucket, Key: key, Body: b, ContentType: mime, Metadata: { sha256: checksum } }));
@@ -169,7 +175,7 @@ export class StudioService {
     const type = item.type.toUpperCase(); if (!Object.values(AssetType).includes(type as AssetType)) throw new BadRequestException('Unsupported asset type');
     return this.db.$transaction(async tx => {
       const metadata = item.normalizedData && typeof item.normalizedData === 'object' && !Array.isArray(item.normalizedData) ? item.normalizedData as Record<string, unknown> : {};
-      const groupId = item.batch.sourceType === 'drive' && typeof metadata.groupLogicalId === 'string' && /^DRV_[a-f0-9]{24}$/.test(metadata.groupLogicalId) ? metadata.groupLogicalId : item.logicalId;
+      const groupId = item.batch.sourceType === 'drive' && typeof metadata.groupLogicalId === 'string' && (/^DRV_[a-f0-9]{24}$/.test(metadata.groupLogicalId) || /^[CPBF]\d{2}$/.test(metadata.groupLogicalId)) ? metadata.groupLogicalId : item.logicalId;
       const groupName = item.batch.sourceType === 'drive' && typeof metadata.groupName === 'string' ? metadata.groupName : item.name;
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${item.batch.projectId + ':' + groupId}))`;
       let asset = await tx.asset.findUnique({ where: { projectId_logicalId: { projectId: item.batch.projectId, logicalId: groupId } }, include: { versions: { orderBy: { versionNo: 'desc' }, take: 1 } } });

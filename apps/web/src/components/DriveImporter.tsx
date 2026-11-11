@@ -18,7 +18,7 @@ export function DriveImporter({ projectId, batches, onImported }: { projectId: s
   }
   return <section className="panel drive-importer" aria-label="Nhập ảnh từ Google Drive">
     <h3>Nhập bộ ảnh từ Google Drive</h3>
-    <p className="muted">Dán link thư mục công khai. Bên trong đặt ba thư mục Nhân vật, Props, Bối cảnh; mỗi thư mục con là một bộ ảnh. Ảnh tải về sẽ chờ bạn duyệt.</p>
+    <p className="muted">Dán link thư mục công khai. Dùng ba thư mục Nhân vật, Props, Bối cảnh; hoặc nạp bộ prompt ảnh trong AI Studio rồi đặt các thư mục tên chính ngay dưới gốc Drive. Ảnh tải về sẽ chờ bạn duyệt.</p>
     <form onSubmit={event => void submit(event)} className="drive-import-form">
       <label>Link thư mục Google Drive<input type="url" required value={url} onChange={event => setUrl(event.target.value)} placeholder="https://drive.google.com/drive/folders/..." /></label>
       <button type="submit" className="primary" disabled={busy}>{busy ? 'Đang tạo job…' : 'Tải bộ ảnh'}</button>
