@@ -33,6 +33,31 @@ Các stage triển khai hiện lên riêng trong Jenkins: **Prepare production c
 
 Stage **Verify database credentials** phát hiện `P1000` trước khi migration. Bước này xác minh qua tên dịch vụ `postgres` và thử kết nối bằng chính container API; kết nối `127.0.0.1` trong container PostgreSQL có thể bỏ qua xác thực mật khẩu. PostgreSQL giữ mật khẩu được tạo khi volume khởi tạo, nên đổi `.env` không tự đổi mật khẩu trong database. Nếu chưa có release thành công và không có container ứng dụng production chạy, pipeline đồng bộ mật khẩu của role `film` qua socket nội bộ rồi xác minh lại đăng nhập qua mạng, giữ nguyên dữ liệu. Nếu đã có release thành công hoặc ứng dụng đang chạy, pipeline dừng và yêu cầu khôi phục mật khẩu đúng trong credential; nó không tự xoay mật khẩu trên hệ thống đang phục vụ.
 
+## Nginx trên cùng server
+
+Compose chỉ mở web trên loopback của host: `127.0.0.1:${FILM_WEB_HOST_PORT:-47180}`. Cổng `43180` chỉ là cổng **bên trong container**. Nếu Nginx được cài trực tiếp trên host, cấu hình upstream như sau (thay domain và đường dẫn chứng chỉ theo server):
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name film.example.com;
+    ssl_certificate /path/to/fullchain.pem;
+    ssl_certificate_key /path/to/privkey.pem;
+
+    location / {
+        proxy_pass http://127.0.0.1:47180;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+```
+
+Nếu đặt `FILM_WEB_HOST_PORT` trong credential, đổi cổng của `proxy_pass` tương ứng. Nếu Nginx chạy trong container, `127.0.0.1` là chính container Nginx; cho Nginx vào cùng mạng Compose rồi dùng `proxy_pass http://web:43180;` thay vì địa chỉ loopback.
+
+Khi gặp 502/504, chạy trên host: `curl -I --max-time 5 http://127.0.0.1:47180/`, `docker ps --filter label=com.docker.compose.project=filmstudio-prod --format '{{.Names}} {{.Ports}}'`, `sudo nginx -t` và xem `error.log` của Nginx. Nếu `curl` trả `200` mà domain vẫn timeout, kiểm tra `proxy_pass` và vị trí chạy Nginx. Cảnh báo `next start` với `output: standalone` không phải nguyên nhân timeout; từ bản này web dùng chế độ build phù hợp với `next start`.
+
 ## Kiểm tra và khôi phục
 
 Khi build thành công, Jenkins in tag dạng `film-studio:git-<sha>-<build>` và trạng thái container. Trên server, dưới cùng tài khoản chạy Jenkins executor:
