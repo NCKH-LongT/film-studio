@@ -1,6 +1,6 @@
 # Deploy Film Studio bằng Jenkins trên cùng server
 
-Jenkins chạy `pnpm check` và bộ kiểm thử tích hợp, sau đó dùng image Docker vừa kiểm thử để deploy nhánh `main` bằng Docker Compose trên **chính server chạy Jenkins executor**. Không cần SSH, host credential hoặc Docker registry.
+Jenkins checkout `main`, chạy unit test, typecheck, build, build Docker image rồi deploy bằng Docker Compose trên **chính server chạy Jenkins executor**. Các bài tích hợp chuyên sâu có thể chạy riêng bằng các lệnh `pnpm test:*` trong README. Không cần SSH, host credential hoặc Docker registry.
 
 ## Jenkins credential duy nhất
 
@@ -10,14 +10,13 @@ Nội dung tối thiểu:
 
 ```dotenv
 JWT_SECRET=<chuoi-ngau-nhien-toi-thieu-32-ky-tu>
-POSTGRES_PASSWORD=<chuoi-chu-so-gach-duoi-hoac-gach-ngang>
 S3_SECRET_KEY=<chuoi-ngau-nhien-toi-thieu-8-ky-tu>
 FRONTEND_URL=https://film.example.com
 ```
 
-`POSTGRES_PASSWORD` chỉ dùng chữ ASCII, số, `_` và `-` vì Compose ghép nó vào URL PostgreSQL. `DATABASE_URL` trong `.env` local không thay thế được biến này vì nó có thể trỏ tới `localhost` và mật khẩu development. Không đặt dấu nháy quanh giá trị. Có thể thêm `S3_ACCESS_KEY`, `S3_BUCKET`, `FILM_WEB_HOST_PORT` (mặc định `47180`) và các biến ứng dụng như API key. Các tên `FILM_JWT_SECRET`, `FILM_POSTGRES_PASSWORD`, `FILM_S3_SECRET_KEY`, `FILM_FRONTEND_URL`, `FILM_S3_ACCESS_KEY`, `FILM_S3_BUCKET` vẫn được chấp nhận để tương thích với bản cấu hình trước. Giữ ổn định mật khẩu PostgreSQL và MinIO sau lần deploy đầu vì dữ liệu nằm trong Docker volumes. `FRONTEND_URL` phải là origin thực tế người dùng mở trên trình duyệt, không có dấu `/` cuối.
+Chỉ cần một Secret File `.env`. Nếu có `POSTGRES_PASSWORD` hoặc `FILM_POSTGRES_PASSWORD`, pipeline dùng giá trị đó. Nếu thiếu, nó dùng mật khẩu trong file deploy trước đó; với lần đầu, nó thử lấy từ `DATABASE_URL`. Mật khẩu development (`film_dev_only` hoặc `film`), giá trị không an toàn cho URL hoặc giá trị không có sẽ được thay bằng mật khẩu ngẫu nhiên và lưu trong `~/film-studio/.env` với quyền `0600`. Giá trị này được tái sử dụng cho các lần deploy tiếp theo. Nếu đặt mật khẩu thủ công, chỉ dùng chữ ASCII, số, `_` và `-`. Không đặt dấu nháy quanh giá trị. Có thể thêm `S3_ACCESS_KEY`, `S3_BUCKET`, `FILM_WEB_HOST_PORT` (mặc định `47180`) và các biến ứng dụng như API key. Các tên `FILM_JWT_SECRET`, `FILM_POSTGRES_PASSWORD`, `FILM_S3_SECRET_KEY`, `FILM_FRONTEND_URL`, `FILM_S3_ACCESS_KEY`, `FILM_S3_BUCKET` vẫn được chấp nhận để tương thích với bản cấu hình trước. Giữ ổn định mật khẩu PostgreSQL và MinIO sau lần deploy đầu vì dữ liệu nằm trong Docker volumes. `FRONTEND_URL` phải là origin thực tế người dùng mở trên trình duyệt, không có dấu `/` cuối.
 
-File `.env` local hiện tại chưa có `POSTGRES_PASSWORD` và `FRONTEND_URL` trỏ tới `localhost`; hãy tạo Secret File production riêng với giá trị thật trên server. Pipeline sẽ báo tên biến thiếu trước khi gọi Docker Compose.
+File `.env` local có thể dùng làm mẫu cho Secret File, nhưng hãy đặt `FRONTEND_URL` thành địa chỉ web thật và thay các secret development. Có thể kiểm tra file trước khi deploy bằng `BUILD_NUMBER=1 FILM_PROD_ENV_FILE=/path/to/production.env bash scripts/deploy-local.sh --check`; lệnh này chỉ kiểm tra cấu hình, không khởi động container.
 
 Pipeline ép `ENABLE_PAID_PROVIDERS=false` và `MCP_LOCAL_DEV=false`; việc cung cấp API key trong `.env` không tự bật các cuộc gọi tính phí. Không dùng `.env.example` làm production secret.
 
@@ -28,7 +27,7 @@ Pipeline ép `ENABLE_PAID_PROVIDERS=false` và `MCP_LOCAL_DEV=false`; việc cun
 - Server có reverse proxy HTTPS chuyển tới `127.0.0.1:47180`. Ví dụ Caddy: `film.example.com { reverse_proxy 127.0.0.1:47180 }`. API, PostgreSQL, Redis và MinIO chỉ nằm trong mạng Compose.
 - Jenkins job checkout repo này từ `main` và có quyền dùng credential `filmstudio-prod-env`.
 
-Sau khi tạo credential, chạy **Build Now** cho nhánh `main`. Compose project production cố định là `filmstudio-prod`; file cấu hình nằm ở `~/film-studio` của tài khoản chạy Jenkins executor. Job có thể chạy bằng Jenkins controller hoặc agent, miễn là executor và Docker daemon dùng chung server.
+Sau khi tạo credential, chạy **Build Now** cho nhánh `main`. Compose project production cố định là `filmstudio-prod`; file cấu hình nằm ở `~/film-studio` của tài khoản chạy Jenkins executor. Job có thể chạy bằng Jenkins controller hoặc agent, miễn là executor và Docker daemon dùng chung server. Tên tool Node.js trong Jenkinsfile là `node22`, giống job đã chạy trong log.
 
 ## Kiểm tra và khôi phục
 

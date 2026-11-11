@@ -2,21 +2,27 @@
 set -euo pipefail
 set +x
 
+mode="${1:-deploy}"
+[[ "$mode" == deploy || "$mode" == --check ]] || { echo 'Usage: deploy-local.sh [--check]' >&2; exit 2; }
 [[ "${BUILD_NUMBER:-}" =~ ^[0-9]+$ ]] || { echo 'BUILD_NUMBER must be numeric' >&2; exit 1; }
 [[ -s "${FILM_PROD_ENV_FILE:-}" ]] || { echo 'filmstudio-prod-env must be a nonempty Secret File' >&2; exit 1; }
 source_image="film-studio:filmstudio-ci-${BUILD_NUMBER}"
 tag="git-$(git rev-parse --short=12 HEAD)-${BUILD_NUMBER}"
-docker image inspect "$source_image" >/dev/null
-docker tag "$source_image" "film-studio:$tag"
+if [[ "$mode" == deploy ]]; then
+  docker image inspect "$source_image" >/dev/null
+  docker tag "$source_image" "film-studio:$tag"
+fi
 
-root="$HOME/film-studio"
+check_root=''
+if [[ "$mode" == --check ]]; then check_root="$(mktemp -d)"; fi
+root="${check_root:-${FILM_DEPLOY_ROOT:-$HOME/film-studio}}"
 stage="$root/.incoming"
 previous="$root/.previous"
 mkdir -p "$root"
 chmod 700 "$root"
 rm -rf "$stage"
 mkdir -m 700 "$stage"
-trap 'rm -rf "$stage"' EXIT
+trap 'rm -rf "$stage"; if [[ -n "$check_root" ]]; then rmdir "$check_root"; fi' EXIT
 cp docker-compose.yml compose.production.yml "$stage/"
 install -m 600 "$FILM_PROD_ENV_FILE" "$stage/.env"
 cd "$root"
@@ -24,6 +30,31 @@ for file in docker-compose.yml compose.production.yml .env; do
   [[ -s "$stage/$file" ]] || { echo "Missing staged file: $file" >&2; exit 1; }
 done
 chmod 600 "$stage/.env"
+
+read_value() { sed -n "s/^$1=//p" "$2" | tail -n 1; }
+postgres="$(read_value FILM_POSTGRES_PASSWORD "$stage/.env")"
+[[ -n "$postgres" ]] || postgres="$(read_value POSTGRES_PASSWORD "$stage/.env")"
+if [[ -z "$postgres" ]]; then
+  if [[ -s "$root/.env" ]]; then
+    postgres="$(read_value FILM_POSTGRES_PASSWORD "$root/.env")"
+    [[ -n "$postgres" ]] || postgres="$(read_value POSTGRES_PASSWORD "$root/.env")"
+  fi
+  if [[ -z "$postgres" ]]; then
+    postgres="$(node - "$stage/.env" <<'NODE'
+const fs = require('node:fs');
+const line = fs.readFileSync(process.argv[2], 'utf8').split(/\r?\n/).filter(value => value.startsWith('DATABASE_URL=')).at(-1);
+if (line) {
+  try { process.stdout.write(decodeURIComponent(new URL(line.slice('DATABASE_URL='.length)).password)); }
+  catch { /* Generate a password below when the URL cannot be parsed. */ }
+}
+NODE
+)"
+  fi
+  if [[ ! "$postgres" =~ ^[a-zA-Z0-9_-]+$ || "$postgres" == film_dev_only || "$postgres" == film ]]; then
+    postgres="$(openssl rand -hex 24)"
+  fi
+  printf '\nPOSTGRES_PASSWORD=%s\n' "$postgres" >> "$stage/.env"
+fi
 
 compose() {
   local image_tag="$1" directory="$2"
@@ -38,17 +69,16 @@ compose() {
 
 validate_env() {
   local file="$1" jwt postgres s3 frontend
-  read_value() { sed -n "s/^$1=//p" "$file" | tail -n 1; }
-  jwt="$(read_value FILM_JWT_SECRET)"
-  [[ -n "$jwt" ]] || jwt="$(read_value JWT_SECRET)"
-  postgres="$(read_value FILM_POSTGRES_PASSWORD)"
-  [[ -n "$postgres" ]] || postgres="$(read_value POSTGRES_PASSWORD)"
-  s3="$(read_value FILM_S3_SECRET_KEY)"
-  [[ -n "$s3" ]] || s3="$(read_value S3_SECRET_KEY)"
-  frontend="$(read_value FILM_FRONTEND_URL)"
-  [[ -n "$frontend" ]] || frontend="$(read_value FRONTEND_URL)"
+  jwt="$(read_value FILM_JWT_SECRET "$file")"
+  [[ -n "$jwt" ]] || jwt="$(read_value JWT_SECRET "$file")"
+  postgres="$(read_value FILM_POSTGRES_PASSWORD "$file")"
+  [[ -n "$postgres" ]] || postgres="$(read_value POSTGRES_PASSWORD "$file")"
+  s3="$(read_value FILM_S3_SECRET_KEY "$file")"
+  [[ -n "$s3" ]] || s3="$(read_value S3_SECRET_KEY "$file")"
+  frontend="$(read_value FILM_FRONTEND_URL "$file")"
+  [[ -n "$frontend" ]] || frontend="$(read_value FRONTEND_URL "$file")"
   [[ "${#jwt}" -ge 32 ]] || { echo 'Add JWT_SECRET (at least 32 characters) to filmstudio-prod-env' >&2; return 1; }
-  [[ "$postgres" =~ ^[a-zA-Z0-9_-]+$ ]] || { echo 'Add POSTGRES_PASSWORD with URL-safe characters to filmstudio-prod-env; DATABASE_URL alone is not used' >&2; return 1; }
+  [[ "$postgres" =~ ^[a-zA-Z0-9_-]+$ ]] || { echo 'POSTGRES_PASSWORD must use letters, digits, _ or -' >&2; return 1; }
   [[ "$postgres" != film_dev_only && "$postgres" != film ]] || { echo 'Replace the development PostgreSQL password in filmstudio-prod-env' >&2; return 1; }
   [[ "${#s3}" -ge 8 ]] || { echo 'Add S3_SECRET_KEY (at least 8 characters) to filmstudio-prod-env' >&2; return 1; }
   [[ -n "$frontend" ]] || { echo 'Add FRONTEND_URL to filmstudio-prod-env' >&2; return 1; }
@@ -56,6 +86,10 @@ validate_env() {
 
 validate_env "$stage/.env"
 compose "$tag" "$stage" config --quiet
+if [[ "$mode" == --check ]]; then
+  echo 'Production env and Compose configuration are valid'
+  exit 0
+fi
 docker image inspect "film-studio:$tag" >/dev/null
 
 old_tag=''

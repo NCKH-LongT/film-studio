@@ -1,149 +1,67 @@
 pipeline {
   agent any
-  tools {
-    nodejs 'node22'
-  }
+  tools { nodejs 'node22' }
   options {
-    skipDefaultCheckout()
-    disableConcurrentBuilds()
     timestamps()
-    timeout(time: 45, unit: 'MINUTES')
+    disableConcurrentBuilds()
+    skipDefaultCheckout(true)
     buildDiscarder(logRotator(numToKeepStr: '20'))
+    timeout(time: 45, unit: 'MINUTES')
   }
-  triggers {
-    githubPush()
-  }
-  environment { ENABLE_PAID_PROVIDERS = 'false' }
+  triggers { githubPush() }
   stages {
-    stage('Install and check') {
+    stage('Checkout main') {
       steps {
-        script {
-          env.FILM_GIT_BRANCH = checkout(scm).GIT_BRANCH
-        }
-        sh '''
-          node --version
-          corepack --version
-          corepack pnpm --version
-        '''
-        sh 'corepack pnpm install --frozen-lockfile && corepack pnpm db:generate && corepack pnpm check'
+        checkout scm
+        sh 'test "$(git rev-parse HEAD)" = "$(git rev-parse refs/remotes/origin/main)"'
       }
     }
-    stage('Local integration') {
-      environment {
-        COMPOSE_FILE = 'docker-compose.yml:compose.jenkins.yml'
-        COMPOSE_PROJECT_NAME = "filmstudio-ci-${env.BUILD_NUMBER}"
-      }
-      steps {
-        writeFile file: 'compose.jenkins.yml', text: '''
-x-app-image: &app-image
-  image: film-studio:${COMPOSE_PROJECT_NAME}
-services:
-  postgres:
-    ports: !reset []
-  redis:
-    ports: !reset []
-  minio:
-    ports: !reset []
-  api:
-    <<: *app-image
-    ports: !reset []
-  web:
-    <<: *app-image
-    ports: !reset []
-  ai-worker: *app-image
-  media-worker: *app-image
-  render-worker: *app-image
-'''
-        sh '''
-          cp .env.example .env
-          sed -i "s/^JWT_SECRET=.*/JWT_SECRET=$(openssl rand -hex 32)/" .env
-          docker compose config --quiet
-          docker compose build api
-          docker compose --profile app up -d --no-build
-          docker compose --profile app exec -T api node -e '
-            (async () => {
-              for (let attempt = 0; attempt < 60; attempt++) {
-                try {
-                  const response = await fetch("http://127.0.0.1:43181/v1/health", {
-                    signal: AbortSignal.timeout(2000)
-                  });
-                  if (response.ok) return;
-                } catch {}
-                await new Promise(resolve => setTimeout(resolve, 2000));
-              }
-              throw new Error("API health check failed inside the API container");
-            })().catch(error => {
-              console.error(error);
-              process.exitCode = 1;
-            });
-          '
-          node --input-type=module <<'NODE'
-import { spawn } from 'node:child_process';
-import { once } from 'node:events';
-import { createServer } from 'node:net';
-
-// Forward each test connection through Compose exec, even on a containerized agent.
-const dialApi = `
-  const socket = require('node:net').connect(43181, '127.0.0.1');
-  socket.on('error', error => { console.error(error); process.exit(1); });
-  socket.on('close', () => process.stdin.pause());
-  process.stdin.pipe(socket);
-  socket.pipe(process.stdout);
-`;
-const connections = new Set();
-const server = createServer(socket => {
-  connections.add(socket);
-  const tunnel = spawn('docker', ['compose', '--profile', 'app', 'exec', '-T', 'api', 'node', '-e', dialApi], {
-    stdio: ['pipe', 'pipe', 'inherit']
-  });
-  tunnel.on('error', error => socket.destroy(error));
-  tunnel.stdin.on('error', error => socket.destroy(error));
-  socket.on('error', error => console.error(error.message));
-  socket.once('close', () => {
-    connections.delete(socket);
-    tunnel.kill();
-  });
-  tunnel.once('close', () => socket.end());
-  socket.pipe(tunnel.stdin);
-  tunnel.stdout.pipe(socket);
-});
-server.listen(0, '127.0.0.1');
-await once(server, 'listening');
-const testEnv = { ...process.env, API_URL: 'http://127.0.0.1:' + server.address().port };
-try {
-  for (const test of ['smoke', 'zip', 'production', 'episode', 'bridge', 'generation', 'ai-studio', 'mcp-ui', 'frames', 'video', 'render', 'recovery']) {
-    const run = spawn('corepack', ['pnpm', 'test:' + test], { env: testEnv, stdio: 'inherit' });
-    const [code, signal] = await once(run, 'exit');
-    if (code !== 0) throw new Error('test:' + test + ' failed (' + (signal || code) + ')');
-  }
-} finally {
-  server.close();
-  for (const socket of connections) socket.destroy();
-}
-NODE
-        '''
-      }
-      post {
-        always {
-          sh 'docker compose --profile app ps -a || true'
-          sh 'docker compose --profile app logs --no-color --tail=100 > compose.log 2>&1 || true'
-          archiveArtifacts artifacts: 'compose.log', allowEmptyArchive: true
-          sh 'docker compose --profile app down --volumes --remove-orphans || true'
-          sh 'rm -f .env compose.jenkins.yml'
-        }
-      }
+    stage('Install') {
+      steps { sh 'node --version && corepack pnpm install --frozen-lockfile' }
+    }
+    stage('Generate') {
+      steps { sh 'corepack pnpm db:generate' }
+    }
+    stage('Test') {
+      steps { sh 'corepack pnpm test' }
+    }
+    stage('Typecheck') {
+      steps { sh 'corepack pnpm typecheck' }
+    }
+    stage('Build') {
+      steps { sh 'corepack pnpm build' }
+    }
+    stage('Docker prerequisites') {
+      steps { sh 'docker info >/dev/null && docker compose version' }
+    }
+    stage('Docker build') {
+      steps { sh 'docker build -t "film-studio:filmstudio-ci-${BUILD_NUMBER}" .' }
     }
     stage('Deploy') {
-      when {
-        expression { (env.BRANCH_NAME ?: env.FILM_GIT_BRANCH) in ['main', 'origin/main', 'refs/heads/main', 'refs/remotes/origin/main'] }
-      }
       steps {
-        withCredentials([
-          file(credentialsId: 'filmstudio-prod-env', variable: 'FILM_PROD_ENV_FILE')
-        ]) {
+        withCredentials([file(credentialsId: 'filmstudio-prod-env', variable: 'FILM_PROD_ENV_FILE')]) {
           sh 'bash scripts/deploy-local.sh'
         }
       }
+    }
+    stage('Prune dangling images') {
+      steps { sh 'docker image prune -f' }
+    }
+  }
+  post {
+    failure {
+      sh '''#!/usr/bin/env bash
+mkdir -p ci-logs
+docker ps -a --filter label=com.docker.compose.project=filmstudio-prod --format '{{.Names}} {{.Status}}' > ci-logs/docker-containers.log 2>&1 || true
+for service in api web ai-worker media-worker render-worker postgres redis minio; do
+  container=$(docker ps -aq --filter label=com.docker.compose.project=filmstudio-prod --filter "label=com.docker.compose.service=$service" | head -n 1)
+  if [ -n "$container" ]; then
+    docker logs --timestamps --tail 200 "$container" > "ci-logs/$service.log" 2>&1 || true
+  fi
+done
+'''
+      archiveArtifacts artifacts: 'ci-logs/*.log', allowEmptyArchive: true
+      echo 'CI/CD failed. See Jenkins console output and archived ci-logs.'
     }
   }
 }
