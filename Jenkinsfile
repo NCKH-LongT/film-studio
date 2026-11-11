@@ -13,7 +13,9 @@ pipeline {
   stages {
     stage('Install and check') {
       steps {
-        checkout scm
+        script {
+          env.FILM_GIT_BRANCH = checkout(scm).GIT_BRANCH
+        }
         sh '''
           node --version
           corepack --version
@@ -126,6 +128,124 @@ NODE
           archiveArtifacts artifacts: 'compose.log', allowEmptyArchive: true
           sh 'docker compose --profile app down --volumes --remove-orphans || true'
           sh 'rm -f .env compose.jenkins.yml'
+        }
+      }
+    }
+    stage('Deploy') {
+      when {
+        expression { (env.BRANCH_NAME ?: env.FILM_GIT_BRANCH) in ['main', 'origin/main', 'refs/heads/main', 'refs/remotes/origin/main'] }
+      }
+      steps {
+        writeFile file: 'compose.production.generated.yml', text: '''
+x-app: &app
+  image: film-studio:${FILM_DEPLOY_IMAGE_TAG:?}
+  restart: unless-stopped
+x-backend: &backend
+  <<: *app
+  env_file: !override
+    - "${FILM_PROD_ENV_FILE:?}"
+services:
+  postgres:
+    ports: !reset []
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: "${FILM_POSTGRES_PASSWORD:?}"
+  redis:
+    ports: !reset []
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+  minio:
+    ports: !reset []
+    restart: unless-stopped
+    environment:
+      MINIO_ROOT_USER: "${S3_ACCESS_KEY:?}"
+      MINIO_ROOT_PASSWORD: "${S3_SECRET_KEY:?}"
+  api:
+    <<: *backend
+    ports: !reset []
+    environment:
+      DATABASE_URL: "postgresql://film:${FILM_POSTGRES_PASSWORD:?}@postgres:5432/filmstudio?schema=public"
+  web:
+    <<: *app
+    ports: !override
+      - "127.0.0.1:${FILM_WEB_HOST_PORT:-47180}:43180"
+  ai-worker:
+    <<: *backend
+    environment:
+      DATABASE_URL: "postgresql://film:${FILM_POSTGRES_PASSWORD:?}@postgres:5432/filmstudio?schema=public"
+  media-worker:
+    <<: *backend
+    environment:
+      DATABASE_URL: "postgresql://film:${FILM_POSTGRES_PASSWORD:?}@postgres:5432/filmstudio?schema=public"
+  render-worker:
+    <<: *backend
+    environment:
+      DATABASE_URL: "postgresql://film:${FILM_POSTGRES_PASSWORD:?}@postgres:5432/filmstudio?schema=public"
+'''
+        sh '''
+          set +x
+          umask 077
+          secret_dir="${JENKINS_HOME:?Deploy must run on the Jenkins node with persistent storage}/filmstudio-prod"
+          mkdir -p "$secret_dir"
+          export FILM_PROD_ENV_FILE="$secret_dir/.env"
+          if [ ! -f "$FILM_PROD_ENV_FILE" ]; then
+            jwt_secret=$(openssl rand -hex 32)
+            postgres_password=$(openssl rand -hex 24)
+            s3_password=$(openssl rand -hex 24)
+            cat > "$FILM_PROD_ENV_FILE.tmp" <<EOF
+JWT_SECRET=$jwt_secret
+FILM_POSTGRES_PASSWORD=$postgres_password
+S3_ACCESS_KEY=filmstudio
+S3_SECRET_KEY=$s3_password
+S3_BUCKET=film-studio
+ENABLE_PAID_PROVIDERS=false
+MCP_LOCAL_DEV=false
+EOF
+            mv "$FILM_PROD_ENV_FILE.tmp" "$FILM_PROD_ENV_FILE"
+          fi
+          export FILM_DEPLOY_IMAGE_TAG="filmstudio-ci-$BUILD_NUMBER"
+          set -x
+
+          production() {
+            docker compose --env-file "$FILM_PROD_ENV_FILE" -p filmstudio-prod \\
+              -f docker-compose.yml -f compose.production.generated.yml --profile app "$@"
+          }
+          production config --quiet
+          production up -d --no-build --pull never api web ai-worker media-worker render-worker
+          production ps -a
+          for endpoint in api:43181/v1/health web:43180/; do
+            service=${endpoint%%:*}
+            url="http://127.0.0.1:${endpoint#*:}"
+            ready=false
+            for attempt in $(seq 1 60); do
+              if production exec -T "$service" node -e '
+                fetch(process.argv[1], { redirect: "manual", signal: AbortSignal.timeout(2000) })
+                  .then(response => { if (response.status >= 400) process.exitCode = 1; })
+                  .catch(() => { process.exitCode = 1; });
+              ' "$url"; then
+                ready=true
+                break
+              fi
+              sleep 2
+            done
+            if [ "$ready" != true ]; then
+              production logs --no-color --tail=80 "$service"
+              exit 1
+            fi
+          done
+          running_services=$(production ps --status running --services)
+          for service in postgres redis minio api web ai-worker media-worker render-worker; do
+            if ! printf '%s\\n' "$running_services" | grep -Fxq "$service"; then
+              production logs --no-color --tail=80 "$service"
+              exit 1
+            fi
+          done
+          production ps
+        '''
+      }
+      post {
+        always {
+          sh 'rm -f compose.production.generated.yml'
         }
       }
     }
