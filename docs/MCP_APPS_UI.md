@@ -21,6 +21,12 @@ ChatGPT/Work (hội thoại + MCP Apps host)
 - `film_submit_byteplus_script` nhận văn bản kịch bản theo [mẫu BytePlus](BYTEPLUS_SCRIPT_WORKFLOW.md), kiểm tra định dạng và tạo bản nháp cùng quy trình duyệt. Card MCP Apps hướng ChatGPT dùng tool này khi người dùng chọn tạo kịch bản theo mẫu.
 - `film_get_image_prompt_catalog` và `film_compose_image_prompt` đọc [bộ prompt ảnh C/P/B/F](IMAGE_PROMPT_CATALOG.md), ghép prompt theo mã/biến thể/cảnh và trả tên file tham chiếu đã có hoặc đang thiếu. Tool chỉ đọc; ChatGPT/Work cần được cung cấp ảnh thật đúng `REF` trước khi tạo cảnh.
 - `film_queue_drive_import` nhận `projectId` và link thư mục Drive công khai. Server dùng `GOOGLE_DRIVE_API_KEY` để tải ảnh thật vào Review Inbox; card MCP Apps cũng có ô dán link này. Dùng `film_get_import_status` để xem batch, rồi người dùng duyệt ảnh trên web. Tool không cấp quyền duyệt ảnh cho MCP.
+
+### Khi ChatGPT/Work nói rằng chỉ có thể gửi metadata
+
+Tool nhập Drive đã có trong source từ commit `0b279af`. Kiểm tra Jenkins đã deploy commit này và credential `filmstudio-prod-env` có `GOOGLE_DRIVE_API_KEY`. Sau khi deploy, vào chi tiết plugin Film Studio tại ChatGPT Plugins, chọn **Refresh** để nạp lại danh sách tool, kiểm tra có `film_queue_drive_import`, rồi mở hội thoại mới. Đây là quy trình cập nhật tool của MCP tùy chỉnh theo [tài liệu OpenAI](https://developers.openai.com/plugins/deploy/connect-chatgpt). Nếu thiếu tool sau Refresh, kiểm tra image của container `filmstudio-prod-mcp-1` và log Jenkins; GitHub Actions thành công không xác nhận Jenkins đã deploy.
+
+Trong hội thoại mới, chọn plugin Film Studio và yêu cầu rõ: “Dùng `film_find_projects` để lấy ID dự án, gọi `film_queue_drive_import` với `projectId` đó và URL thư mục Drive, rồi dùng `film_get_import_status` để báo tiến độ và `batchId`. Không dùng `film_push_asset_metadata` cho ảnh đã có trong Drive.” Tool chỉ đưa ảnh thật vào Review Inbox; người dùng vẫn phải duyệt ảnh trên `https://ai-film.tiemnet.fun/` trước khi chúng xuất hiện là asset đã duyệt.
 - `apps/web/src/components/AiStudioPanel.tsx`: hiển thị plan chờ duyệt và cách mở ChatGPT/Work; form Mock chỉ để thử luồng local.
 
 ## Luồng người dùng
