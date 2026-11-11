@@ -139,7 +139,7 @@ verify_database() {
       return 1
     fi
     running="$(compose "$tag" "$root" ps --status running --services)"
-    if grep -Eq '^(api|web|ai-worker|media-worker|render-worker)$' <<< "$running"; then
+    if grep -Eq '^(api|web|mcp|ai-worker|media-worker|render-worker)$' <<< "$running"; then
       echo 'PostgreSQL password mismatch while production application containers are running; refusing automatic rotation' >&2
       return 1
     fi
@@ -176,14 +176,19 @@ rollback() {
     install -m 644 "$previous/compose.production.yml" "$root/compose.production.yml"
     cp "$previous/.release-tag" "$root/.release-tag"
     if [[ -f "$root/.pending-started" ]]; then
-      compose "$old_tag" "$root" up -d --no-build --pull missing api web ai-worker media-worker render-worker
+      if compose "$old_tag" "$root" config --services | grep -Fxq mcp; then
+        compose "$old_tag" "$root" up -d --no-build --pull missing api web mcp ai-worker media-worker render-worker
+      else
+        compose "$old_tag" "$root" stop mcp >/dev/null 2>&1 || true
+        compose "$old_tag" "$root" up -d --no-build --pull missing api web ai-worker media-worker render-worker
+      fi
       check_endpoint "$old_tag" api 'http://127.0.0.1:43181/v1/health'
       check_endpoint "$old_tag" web 'http://127.0.0.1:43180/'
     fi
     echo "Restored release $old_tag"
   else
     if [[ -f "$root/.pending-started" ]]; then
-      compose "$failed_tag" "$root" stop api web ai-worker media-worker render-worker
+      compose "$failed_tag" "$root" stop api web mcp ai-worker media-worker render-worker
     fi
     echo 'First release failed; application containers stopped'
   fi
@@ -241,7 +246,7 @@ case "$mode" in
     ;;
   start-app)
     tag="$(pending_tag)"
-    compose "$tag" "$root" up -d --no-build --pull missing api web ai-worker media-worker render-worker
+    compose "$tag" "$root" up -d --no-build --pull missing api web mcp ai-worker media-worker render-worker
     ;;
   health-api)
     check_endpoint "$(pending_tag)" api 'http://127.0.0.1:43181/v1/health'
@@ -249,12 +254,15 @@ case "$mode" in
     ;;
   health-web)
     check_endpoint "$(pending_tag)" web 'http://127.0.0.1:43180/'
+    check_endpoint "$(pending_tag)" web 'http://127.0.0.1:43180/.well-known/oauth-authorization-server'
+    check_endpoint "$(pending_tag)" web 'http://127.0.0.1:43180/.well-known/oauth-protected-resource'
     echo 'Web health check passed'
     ;;
   health-services)
     tag="$(pending_tag)"
+    check_endpoint "$tag" mcp 'http://127.0.0.1:43184/health'
     running="$(compose "$tag" "$root" ps --status running --services)"
-    for service in postgres redis minio api web ai-worker media-worker render-worker; do
+    for service in postgres redis minio api web mcp ai-worker media-worker render-worker; do
       grep -Fxq "$service" <<< "$running" || { echo "Service is not running: $service" >&2; exit 1; }
     done
     echo 'All production services are running'

@@ -13,7 +13,9 @@ ChatGPT/Work (hội thoại + MCP Apps host)
 
 ## Mã nguồn
 
-- `apps/mcp-server/src/main.ts`: đăng ký UI resource, `film_open_studio`, `film_submit_film_plan` và các tool đọc/gửi bản nháp hiện có. Gateway chỉ chuyển tiếp đến API với Bearer token; quyền được kiểm tra tại API.
+- `apps/mcp-server/src/main.ts`: đăng ký UI resource, `film_open_studio`, `film_submit_film_plan` và các tool đọc/gửi bản nháp hiện có. Gateway xác thực OAuth token rồi chuyển tiếp đến API bằng JWT nội bộ; quyền workspace vẫn được kiểm tra tại API.
+- `apps/mcp-server/src/oauth.ts`: OAuth discovery, Dynamic Client Registration, authorization code + PKCE, token refresh và trang đăng nhập/đồng ý. Client, code và token lưu trong Redis; chỉ callback HTTPS của `chatgpt.com` được nhận.
+- `apps/web/src/app/mcp-proxy.ts`: chuyển `/mcp`, `/oauth/*`, `/.well-known/*` cùng domain web đến gateway nội bộ.
 - `apps/mcp-server/src/studio-ui.html`: card dự án độc lập, không tải script từ domain khác, giao tiếp với host qua MCP Apps bridge.
 - `apps/api/src/ai-studio.service.ts`: nhận plan có cấu trúc, lưu GenerationJob `READY` provider `mcp` với idempotency và timestamp của brief; người dùng duyệt qua endpoint review đang dùng bởi web. Brief đổi trước khi duyệt sẽ bị chặn.
 - `film_submit_byteplus_script` nhận văn bản kịch bản theo [mẫu BytePlus](BYTEPLUS_SCRIPT_WORKFLOW.md), kiểm tra định dạng và tạo bản nháp cùng quy trình duyệt. Card MCP Apps hướng ChatGPT dùng tool này khi người dùng chọn tạo kịch bản theo mẫu.
@@ -33,18 +35,28 @@ ChatGPT/Work (hội thoại + MCP Apps host)
 ```bash
 docker compose --profile app up -d --build
 pnpm test:mcp-ui
+pnpm test:mcp-oauth
 ```
 
-Gateway local nghe `127.0.0.1:43184/mcp`, yêu cầu Bearer JWT Film Studio; `GET /health` cho biết đã chạy. `pnpm test:mcp-ui` tự bật rồi tắt một gateway local. Test kiểm tra resource UI, tool metadata, đọc project, gửi plan qua MCP, idempotency, duyệt plan bằng web API và ảnh thiếu binary rồi upload tệp thật. Muốn thử thủ công bằng MCP Inspector, chạy `MCP_LOCAL_DEV=true pnpm --filter @film/mcp-server dev` ở terminal riêng. Card thực tế cần host hỗ trợ MCP Apps; việc trả về resource qua protocol chưa đồng nghĩa nó đã hiển thị trong ChatGPT/Work.
+Gateway local test nghe `127.0.0.1:43184/mcp` khi chạy `MCP_LOCAL_DEV=true pnpm --filter @film/mcp-server dev`; chế độ này nhận JWT Film Studio cho MCP Inspector. `pnpm test:mcp-ui` kiểm tra UI và tool; `pnpm test:mcp-oauth` kiểm tra discovery, DCR, PKCE, đăng nhập, token và refresh với API/Redis local đang chạy. Card thực tế cần host hỗ trợ MCP Apps; việc trả về resource qua protocol chưa đồng nghĩa nó đã hiển thị trong ChatGPT/Work.
 
 ## Kết nối ChatGPT/Work từ xa
 
-Gateway hiện chỉ bind loopback và dùng JWT ứng dụng, nên **chưa thể cài trực tiếp vào ChatGPT/Work**. Trước khi kết nối cần:
+Sau khi Jenkins deploy bản có gateway OAuth, vào ChatGPT/Work → thêm MCP server tùy chỉnh:
 
-1. Một URL HTTPS tới `/mcp` hoặc Secure MCP Tunnel được tài khoản/workspace hỗ trợ.
-2. OAuth 2.1 cho người dùng: authorization server có discovery metadata, PKCE, resource metadata, token có issuer/audience/scope phù hợp; gateway xác minh token ở mỗi request và ánh xạ về user/workspace Film Studio. Không đưa JWT nội bộ hoặc khóa API vào UI resource.
-3. Cấu hình `securitySchemes` cho tool đọc và tool ghi bản nháp, giới hạn quyền theo workspace và kiểm tra Origin/rate limit. Chính sách duyệt/xóa/xuất bản vẫn ở Film Studio Web.
-4. Cài custom MCP server thành plugin trong ChatGPT/Work và thử thực tế với quyền của workspace. Khả năng chạy UI, write tools và gửi file phụ thuộc host/tài khoản.
+1. **URL server:** `https://ai-film.tiemnet.fun/mcp`.
+2. **Xác thực:** OAuth; để tự phát hiện cài đặt, không cần nhập client ID/secret thủ công. Gateway dùng Dynamic Client Registration và tài khoản Film Studio hiện có.
+3. Chấp nhận cảnh báo kết nối, mở phiên đăng nhập Film Studio khi Work yêu cầu, nhập email/mật khẩu và bấm **Đăng nhập và cho phép**. Tool chỉ đọc dữ liệu hoặc tạo bản nháp; việc duyệt vẫn thực hiện trong web Film Studio.
+
+Jenkins Secret File `.env` cần `FRONTEND_URL=https://ai-film.tiemnet.fun`. Web proxy cùng domain nên không cần thêm location mới trong Nginx Proxy Manager nếu Proxy Host hiện tại đã forward toàn bộ đường dẫn đến container `web:43180`. Kiểm tra sau deploy:
+
+```bash
+curl -i https://ai-film.tiemnet.fun/.well-known/oauth-protected-resource
+curl -i https://ai-film.tiemnet.fun/.well-known/oauth-authorization-server
+curl -i https://ai-film.tiemnet.fun/mcp
+```
+
+Hai URL discovery phải trả JSON `200`; `/mcp` chưa có token phải trả `401` kèm `WWW-Authenticate`. Nếu còn `404`, bản web/gateway mới chưa được deploy hoặc Nginx không chuyển đường dẫn tới web. Nếu `502`, kiểm tra container `mcp` và `MCP_UPSTREAM_URL`. Không đưa JWT nội bộ hoặc khóa API vào giao diện ChatGPT.
 
 Tài liệu chính thức: [MCP Apps UI](https://developers.openai.com/plugins/build/chatgpt-ui), [MCP server + UI quickstart](https://developers.openai.com/plugins/build/app-quickstart), [Plugin authentication](https://developers.openai.com/plugins/build/auth), [Connect custom MCP server](https://developers.openai.com/api/docs/guides/custom-mcp-server).
 
@@ -53,3 +65,4 @@ Tài liệu chính thức: [MCP Apps UI](https://developers.openai.com/plugins/b
 - Card MCP Apps chỉ xuất hiện trong host có hỗ trợ UI; web Film Studio hiển thị danh sách bản nháp và hành động duyệt.
 - MCP tool gửi plan có cấu trúc và metadata ảnh; bytes ảnh vẫn cần đường upload có chủ đích. `PENDING_BINARY` không phải một asset đã duyệt.
 - Form Mock trong web sinh dữ liệu mẫu để kiểm tra quy trình, không gọi mô hình AI. Không cấu hình `OPENAI_API_KEY` cho hướng MCP này.
+- `test:mcp-oauth` mô phỏng OAuth với callback ChatGPT, chưa xác nhận giao diện liên kết trên tài khoản ChatGPT/Work thực tế. Việc hiển thị UI và quyền plugin phụ thuộc tài khoản/workspace.

@@ -80,7 +80,7 @@ pipeline {
       sh '''#!/usr/bin/env bash
 mkdir -p ci-logs
 docker ps -a --filter label=com.docker.compose.project=filmstudio-prod --format '{{.Names}} {{.Status}}' > ci-logs/docker-containers.log 2>&1 || true
-for service in api web ai-worker media-worker render-worker postgres redis minio; do
+for service in api web mcp ai-worker media-worker render-worker postgres redis minio; do
   container=$(docker ps -aq --filter label=com.docker.compose.project=filmstudio-prod --filter "label=com.docker.compose.service=$service" | head -n 1)
   if [ -n "$container" ]; then
     docker logs --timestamps --tail 200 "$container" > "ci-logs/$service.log" 2>&1 || true

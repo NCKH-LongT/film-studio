@@ -18,7 +18,7 @@ Chỉ cần một Secret File `.env`. Nếu có `POSTGRES_PASSWORD` hoặc `FILM
 
 File `.env` local có thể dùng làm mẫu cho Secret File, nhưng hãy đặt `FRONTEND_URL` thành địa chỉ web thật và thay các secret development. Có thể kiểm tra file trước khi deploy bằng `FILM_PROD_ENV_FILE=/path/to/production.env bash scripts/deploy-local.sh --check`; lệnh này chỉ kiểm tra cấu hình trong thư mục tạm, không khởi động container.
 
-Pipeline ép `ENABLE_PAID_PROVIDERS=false` và `MCP_LOCAL_DEV=false`; việc cung cấp API key trong `.env` không tự bật các cuộc gọi tính phí. Không dùng `.env.example` làm production secret.
+Pipeline ép `ENABLE_PAID_PROVIDERS=false` và `MCP_LOCAL_DEV=false`; gateway MCP OAuth dùng `FRONTEND_URL` làm HTTPS issuer, Redis đang có và tài khoản Film Studio, không cần credential OAuth mới. Việc cung cấp API key trong `.env` không tự bật các cuộc gọi tính phí. Không dùng `.env.example` làm production secret.
 
 ## Điều kiện trên server
 

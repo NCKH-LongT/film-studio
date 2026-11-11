@@ -39,8 +39,17 @@ services:
     <<: *app
     environment:
       FRONTEND_URL: ${FILM_FRONTEND_URL:-${FRONTEND_URL:?FRONTEND_URL or FILM_FRONTEND_URL is required}}
+      MCP_UPSTREAM_URL: http://mcp:43184
     ports: !override
       - "127.0.0.1:${FILM_WEB_HOST_PORT:-47180}:43180"
+  mcp:
+    <<: *backend
+    command: ["node", "apps/mcp-server/dist/main.js"]
+    environment:
+      <<: *backend-env
+      API_URL: http://api:43181
+      MCP_PUBLIC_ORIGIN: ${FILM_FRONTEND_URL:-${FRONTEND_URL:?FRONTEND_URL or FILM_FRONTEND_URL is required}}
+    ports: !override []
   ai-worker:
     <<: *backend
     environment: *backend-env

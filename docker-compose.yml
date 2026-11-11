@@ -45,9 +45,22 @@ services:
     command: ["pnpm", "--filter", "@film/web", "start"]
     environment:
       API_URL: http://api:43181
+      MCP_UPSTREAM_URL: http://mcp:43184
       NODE_ENV: production
     ports: ["43180:43180"]
     depends_on: [api]
+  mcp:
+    profiles: ["app"]
+    image: film-studio:local
+    pull_policy: never
+    command: ["node", "apps/mcp-server/dist/main.js"]
+    env_file: .env
+    environment:
+      API_URL: http://api:43181
+      REDIS_URL: redis://redis:6379
+      MCP_LOCAL_DEV: "false"
+      MCP_PUBLIC_ORIGIN: https://localhost.invalid
+    depends_on: [api, redis]
   ai-worker:
     profiles: ["app"]
     image: film-studio:local
