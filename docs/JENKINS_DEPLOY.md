@@ -16,7 +16,7 @@ FRONTEND_URL=https://film.example.com
 
 Chỉ cần một Secret File `.env`. Nếu có `POSTGRES_PASSWORD` hoặc `FILM_POSTGRES_PASSWORD`, pipeline dùng giá trị đó. Nếu thiếu, nó dùng mật khẩu trong file deploy trước đó; với lần đầu, nó thử lấy từ `DATABASE_URL`. Mật khẩu development (`film_dev_only` hoặc `film`), giá trị không an toàn cho URL hoặc giá trị không có sẽ được thay bằng mật khẩu ngẫu nhiên và lưu trong `~/film-studio/.env` với quyền `0600`. Giá trị này được tái sử dụng cho các lần deploy tiếp theo. Nếu đặt mật khẩu thủ công, chỉ dùng chữ ASCII, số, `_` và `-`. Không đặt dấu nháy quanh giá trị. Có thể thêm `S3_ACCESS_KEY`, `S3_BUCKET`, `FILM_WEB_HOST_PORT` (mặc định `47180`) và các biến ứng dụng như API key. Các tên `FILM_JWT_SECRET`, `FILM_POSTGRES_PASSWORD`, `FILM_S3_SECRET_KEY`, `FILM_FRONTEND_URL`, `FILM_S3_ACCESS_KEY`, `FILM_S3_BUCKET` vẫn được chấp nhận để tương thích với bản cấu hình trước. Giữ ổn định mật khẩu PostgreSQL và MinIO sau lần deploy đầu vì dữ liệu nằm trong Docker volumes. `FRONTEND_URL` phải là origin thực tế người dùng mở trên trình duyệt, không có dấu `/` cuối.
 
-File `.env` local có thể dùng làm mẫu cho Secret File, nhưng hãy đặt `FRONTEND_URL` thành địa chỉ web thật và thay các secret development. Có thể kiểm tra file trước khi deploy bằng `BUILD_NUMBER=1 FILM_PROD_ENV_FILE=/path/to/production.env bash scripts/deploy-local.sh --check`; lệnh này chỉ kiểm tra cấu hình, không khởi động container.
+File `.env` local có thể dùng làm mẫu cho Secret File, nhưng hãy đặt `FRONTEND_URL` thành địa chỉ web thật và thay các secret development. Có thể kiểm tra file trước khi deploy bằng `FILM_PROD_ENV_FILE=/path/to/production.env bash scripts/deploy-local.sh --check`; lệnh này chỉ kiểm tra cấu hình trong thư mục tạm, không khởi động container.
 
 Pipeline ép `ENABLE_PAID_PROVIDERS=false` và `MCP_LOCAL_DEV=false`; việc cung cấp API key trong `.env` không tự bật các cuộc gọi tính phí. Không dùng `.env.example` làm production secret.
 
@@ -29,6 +29,8 @@ Pipeline ép `ENABLE_PAID_PROVIDERS=false` và `MCP_LOCAL_DEV=false`; việc cun
 
 Sau khi tạo credential, chạy **Build Now** cho nhánh `main`. Compose project production cố định là `filmstudio-prod`; file cấu hình nằm ở `~/film-studio` của tài khoản chạy Jenkins executor. Job có thể chạy bằng Jenkins controller hoặc agent, miễn là executor và Docker daemon dùng chung server. Tên tool Node.js trong Jenkinsfile là `node22`, giống job đã chạy trong log.
 
+Các stage triển khai hiện lên riêng trong Jenkins: **Prepare production config → Validate production config → Start data services → Migrate database → Start application → API health → Web health → Service status → Finalize release**. Credential chỉ được dùng ở stage Prepare. `compose.production.yml` chạy migration một lần trong stage Migrate; container API sau đó chỉ khởi động ứng dụng. Nếu stage nào thất bại, Jenkins lưu log container trước rồi gọi rollback trong post action. File `.pending-tag` trong thư mục deploy đánh dấu một lần triển khai chưa hoàn tất; lần chạy kế tiếp sẽ tự khôi phục nếu lần trước bị ngắt đột ngột.
+
 ## Kiểm tra và khôi phục
 
 Khi build thành công, Jenkins in tag dạng `film-studio:git-<sha>-<build>` và trạng thái container. Trên server, dưới cùng tài khoản chạy Jenkins executor:
@@ -40,6 +42,6 @@ FILM_DEPLOY_IMAGE_TAG="$(cat .release-tag)" docker compose -p filmstudio-prod --
 curl -I http://127.0.0.1:47180/
 ```
 
-Nếu health check thất bại, pipeline tự khôi phục image, Compose và `.env` của lần deploy thành công gần nhất rồi báo build thất bại. Thư mục `~/film-studio/.previous` giữ cấu hình trước đó. Với lần deploy đầu thất bại, các container ứng dụng sẽ dừng. Không xóa Docker volumes khi deploy hoặc rollback.
+Nếu một stage triển khai thất bại, pipeline tự khôi phục image, Compose và `.env` của lần deploy thành công gần nhất rồi báo build thất bại. Thư mục `~/film-studio/.previous` giữ cấu hình trước đó. Với lần deploy đầu thất bại, các container ứng dụng sẽ dừng. Không xóa Docker volumes khi deploy hoặc rollback.
 
 Sao lưu volumes trước khi cập nhật schema. Rollback image không tự đảo ngược migration cơ sở dữ liệu. Không chạy `docker compose down --volumes` trên production.

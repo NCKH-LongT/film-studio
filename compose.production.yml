@@ -33,6 +33,7 @@ services:
       MINIO_ROOT_PASSWORD: ${FILM_S3_SECRET_KEY:-${S3_SECRET_KEY:?S3_SECRET_KEY or FILM_S3_SECRET_KEY is required}}
   api:
     <<: *backend
+    command: ["pnpm", "--filter", "@film/api", "start"]
     ports: !reset []
   web:
     <<: *app
