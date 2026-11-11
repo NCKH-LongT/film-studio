@@ -40,10 +40,14 @@ try {
   assert.ok(tools.some(tool => tool.name === 'film_open_studio' && tool._meta?.ui?.resourceUri));
   assert.ok(tools.some(tool => tool.name === 'film_submit_film_plan'));
   assert.ok(tools.some(tool => tool.name === 'film_submit_byteplus_script'));
+  assert.ok(tools.some(tool => tool.name === 'film_queue_drive_import'));
+  const blockedDrive = await rpc(token, 'tools/call', { name: 'film_queue_drive_import', arguments: { projectId: project.data.id, folderUrl: 'https://example.com/drive/folders/abcdefghijk123' } });
+  assert.equal(blockedDrive.isError, true);
   const uri = tools.find(tool => tool.name === 'film_open_studio')._meta.ui.resourceUri;
   const resource = await rpc(token, 'resources/read', { uri });
   assert.equal(resource.contents[0].mimeType, 'text/html;profile=mcp-app');
   assert.match(resource.contents[0].text, /ui\/message/);
+  assert.match(resource.contents[0].text, /film_queue_drive_import/);
   const board = await rpc(token, 'tools/call', { name: 'film_open_studio', arguments: { projectId: project.data.id } });
   assert.equal(board.structuredContent.selected.name, 'MCP Film');
   assert.equal(board.structuredContent.state.projectId, project.data.id);

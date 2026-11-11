@@ -30,7 +30,11 @@ export function DriveImporter({ projectId, batches, onImported }: { projectId: s
         if (!result.remaining) break;
       }
     } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
-    finally { await onImported(); setBusy(false); }
+    finally {
+      try { await onImported(); }
+      catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
+      setBusy(false);
+    }
   }
   return <section className="panel drive-importer" aria-label="Nhập ảnh từ Google Drive">
     <h3>Nhập bộ ảnh từ Google Drive</h3>

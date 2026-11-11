@@ -20,6 +20,7 @@ ChatGPT/Work (hội thoại + MCP Apps host)
 - `apps/api/src/ai-studio.service.ts`: nhận plan có cấu trúc, lưu GenerationJob `READY` provider `mcp` với idempotency và timestamp của brief; người dùng duyệt qua endpoint review đang dùng bởi web. Brief đổi trước khi duyệt sẽ bị chặn.
 - `film_submit_byteplus_script` nhận văn bản kịch bản theo [mẫu BytePlus](BYTEPLUS_SCRIPT_WORKFLOW.md), kiểm tra định dạng và tạo bản nháp cùng quy trình duyệt. Card MCP Apps hướng ChatGPT dùng tool này khi người dùng chọn tạo kịch bản theo mẫu.
 - `film_get_image_prompt_catalog` và `film_compose_image_prompt` đọc [bộ prompt ảnh C/P/B/F](IMAGE_PROMPT_CATALOG.md), ghép prompt theo mã/biến thể/cảnh và trả tên file tham chiếu đã có hoặc đang thiếu. Tool chỉ đọc; ChatGPT/Work cần được cung cấp ảnh thật đúng `REF` trước khi tạo cảnh.
+- `film_queue_drive_import` nhận `projectId` và link thư mục Drive công khai. Server dùng `GOOGLE_DRIVE_API_KEY` để tải ảnh thật vào Review Inbox; card MCP Apps cũng có ô dán link này. Dùng `film_get_import_status` để xem batch, rồi người dùng duyệt ảnh trên web. Tool không cấp quyền duyệt ảnh cho MCP.
 - `apps/web/src/components/AiStudioPanel.tsx`: hiển thị plan chờ duyệt và cách mở ChatGPT/Work; form Mock chỉ để thử luồng local.
 
 ## Luồng người dùng
@@ -28,7 +29,7 @@ ChatGPT/Work (hội thoại + MCP Apps host)
 2. Cài Film Studio MCP server vào ChatGPT/Work khi server đã có HTTPS và OAuth hợp lệ. Trong chat, yêu cầu: “Mở Film Studio”. ChatGPT gọi `film_open_studio`; card dự án xuất hiện.
 3. Chọn phim, nhập yêu cầu, bấm **Tạo cốt truyện và cảnh**. Card gửi tin nhắn vào hội thoại. ChatGPT đọc trạng thái qua MCP và gửi kết quả bằng `film_submit_film_plan` với `projectId`, `idempotencyKey`, `plan`.
 4. Mở Film Studio Web → **AI Studio** để xem và duyệt plan. Plan được lưu là bản nháp và không tự thêm scene cho tới khi duyệt. Nếu brief đổi, tạo plan mới.
-5. Với ảnh, yêu cầu ChatGPT tạo ảnh rồi gửi metadata bằng `film_push_asset_metadata` với `requiresBinary=true`. Metadata xuất hiện trong Review Inbox dưới trạng thái `PENDING_BINARY`; mở item đó, bấm **Tải ảnh còn thiếu**, chọn tệp PNG/JPEG/WebP thật rồi duyệt. MCP hiện chưa tự chuyển bytes ảnh do ChatGPT tạo sang MinIO.
+5. Với ảnh, yêu cầu ChatGPT tạo ảnh rồi gửi metadata bằng `film_push_asset_metadata` với `requiresBinary=true`. Metadata xuất hiện trong Review Inbox dưới trạng thái `PENDING_BINARY`; mở item đó, bấm **Tải ảnh còn thiếu**, chọn tệp PNG/JPEG/WebP thật rồi duyệt. Nếu ảnh đã nằm trong thư mục Drive công khai, dán link vào card MCP Apps hoặc gọi `film_queue_drive_import`; server tải file thật, sau đó mở web để duyệt. MCP không tự lấy bytes từ ảnh chỉ hiển thị trong ChatGPT.
 
 ## Chạy và thử trên máy local
 

@@ -13,7 +13,7 @@ Tính năng này nhận tệp văn bản theo cấu trúc của bộ prompt **Ma
 
 Khi duyệt bản nháp `film_submit_byteplus_script`, các tập/cảnh và shot nháp được tạo. Nếu bộ prompt ảnh đã lưu, hệ thống tạo `ProductionSource`, thiết kế C/P/B/F và `SceneReference` ngay. Nếu bộ prompt được lưu **sau** khi duyệt kịch bản, thao tác lưu sẽ tạo bản đồ cho kịch bản đã duyệt. Trong **Script Studio**, mở một cảnh để xem thumbnail và tình trạng từng ảnh. Nút **Tạo / kiểm tra bản đồ ảnh** hoặc **Gắn lại ảnh đã duyệt** có thể chạy lại bước đối chiếu an toàn.
 
-Để nhập bộ ảnh Martin đang ở Drive: vào đúng dự án → **AI Studio**, lưu tệp prompt ảnh → **Review Inbox → Nhập bộ ảnh từ Google Drive**, dán link folder gốc → đợi batch `READY` → xem trước và **Duyệt tất cả ảnh đã tải** → vào **Script Studio** kiểm tra bản đồ. MCP chỉ gửi văn bản/metadata, không mang 133 file PNG vào server. Các ảnh có tên biến thể khác tên suy ra hiện thành ảnh thiếu; ở từng ảnh đó chọn phiên bản đã duyệt đúng mã rồi bấm **Gắn ảnh này**. Chọn một lần sẽ cập nhật các cảnh dùng cùng mã và tên dự kiến. Hệ thống không tự đoán biến thể khác.
+Để nhập bộ ảnh Martin đang ở Drive: vào đúng dự án → **AI Studio**, lưu tệp prompt ảnh → dán link folder gốc trong card MCP Apps bằng **Đưa ảnh vào Review Inbox** hoặc vào **Review Inbox → Nhập bộ ảnh từ Google Drive** → đợi batch `READY` → xem trước và **Duyệt tất cả ảnh đã tải** → vào **Script Studio** kiểm tra bản đồ. `film_queue_drive_import` chỉ tạo job tải từ Drive công khai; MCP không mang bytes ảnh đang hiển thị trong ChatGPT. Các ảnh có tên biến thể khác tên suy ra hiện thành ảnh thiếu; ở từng ảnh đó chọn phiên bản đã duyệt đúng mã rồi bấm **Gắn ảnh này**. Chọn một lần sẽ cập nhật các cảnh dùng cùng mã và tên dự kiến. Hệ thống không tự đoán biến thể khác.
 
 Web hiện ghép prompt và quản lý review; form Mock ở AI Studio chỉ tạo ảnh thử quy trình. Web và MCP chưa gọi dịch vụ tạo ảnh thật, cũng chưa tự lấy bytes ảnh từ ChatGPT. Nếu ChatGPT/Work không có quyền ghi Drive, yêu cầu trả tệp ảnh thật và tải qua Review Inbox. Chỉ coi ảnh đã lưu khi thấy file/ID Drive hoặc item đã có bytes và được duyệt.
 
@@ -47,6 +47,7 @@ Prompt xuất ra dùng tên `.png` chuẩn cho `REF`. Nếu nhập JPEG/WebP, hi
 - `GET /v1/projects/:id/production-map`, `POST /v1/projects/:id/production-map/resolve`: xem và gắn lại ảnh đã duyệt, đồng thời tạo bản đồ cho kịch bản MCP cũ nếu cần.
 - `POST /v1/projects/:id/production-map/references/:referenceId/bind`: nhận `{assetVersionId}` của ảnh đã duyệt cùng mã thiết kế và cập nhật mọi cảnh dùng cùng tên tham chiếu.
 - MCP `film_get_image_prompt_catalog` đọc danh mục ngắn; `film_compose_image_prompt` ghép prompt và trả trạng thái tham chiếu. MCP không duyệt và không ghi media.
+- MCP `film_queue_drive_import` gửi link Drive công khai đến cùng endpoint nhập ảnh của web; API tải bytes vào MinIO dưới dạng item chờ duyệt. Cần `GOOGLE_DRIVE_API_KEY` trên server.
 
 Parser và composer ở [`packages/schemas/src/image-prompts.ts`](../packages/schemas/src/image-prompts.ts); API ở [`image-prompt-catalog.service.ts`](../apps/api/src/image-prompt-catalog.service.ts); UI ở [`ImagePromptCatalogPanel.tsx`](../apps/web/src/components/ImagePromptCatalogPanel.tsx). Công cụ ghép prompt không ước tính chi phí và không bảo đảm một host ChatGPT/Work có quyền tạo hoặc xuất file; quyền này phải kiểm tra ở tài khoản thực tế.
 

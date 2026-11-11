@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Film Studio</title>
   <style>
-    :root{color-scheme:light dark;font-family:system-ui,sans-serif}body{margin:0;padding:18px;background:Canvas;color:CanvasText}main{max-width:640px;margin:auto}h1{font-size:20px;margin:0 0 4px}h2{font-size:16px;margin:18px 0 8px}p{line-height:1.5}small,.muted{color:GrayText}label{display:block;margin:12px 0 6px;font-weight:600}select,textarea,button{font:inherit}select,textarea{box-sizing:border-box;width:100%;padding:9px;border:1px solid GrayText;border-radius:8px;background:Canvas;color:CanvasText}textarea{min-height:88px;resize:vertical}button{border:1px solid GrayText;border-radius:8px;padding:9px 13px;cursor:pointer;background:Canvas;color:CanvasText}button.primary{background:#426b55;border-color:#426b55;color:white}button:disabled{opacity:.55;cursor:not-allowed}.actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}.card{border:1px solid GrayText;border-radius:10px;padding:13px;margin-top:12px}.tags{display:flex;flex-wrap:wrap;gap:6px}.tags span{border:1px solid GrayText;border-radius:99px;padding:4px 8px;font-size:12px}#error{color:#bd3b3b}#status{min-height:1.5em}
+    :root{color-scheme:light dark;font-family:system-ui,sans-serif}body{margin:0;padding:18px;background:Canvas;color:CanvasText}main{max-width:640px;margin:auto}h1{font-size:20px;margin:0 0 4px}h2{font-size:16px;margin:18px 0 8px}p{line-height:1.5}small,.muted{color:GrayText}label{display:block;margin:12px 0 6px;font-weight:600}select,input,textarea,button{font:inherit}select,input,textarea{box-sizing:border-box;width:100%;padding:9px;border:1px solid GrayText;border-radius:8px;background:Canvas;color:CanvasText}textarea{min-height:88px;resize:vertical}button{border:1px solid GrayText;border-radius:8px;padding:9px 13px;cursor:pointer;background:Canvas;color:CanvasText}button.primary{background:#426b55;border-color:#426b55;color:white}button:disabled{opacity:.55;cursor:not-allowed}.actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}.card{border:1px solid GrayText;border-radius:10px;padding:13px;margin-top:12px}.tags{display:flex;flex-wrap:wrap;gap:6px}.tags span{border:1px solid GrayText;border-radius:99px;padding:4px 8px;font-size:12px}#error{color:#bd3b3b}#status{min-height:1.5em}
   </style>
 </head>
 <body>
@@ -19,18 +19,20 @@
       <label for="instruction">Yêu cầu sáng tác</label>
       <textarea id="instruction" placeholder="Ví dụ: Viết ba cảnh mở đầu và đề xuất nhân vật chính..."></textarea>
       <div class="actions"><button id="story" class="primary">Tạo cốt truyện và cảnh</button><button id="image">Đề xuất hình asset</button><button id="refresh">Làm mới</button></div>
+      <label for="driveUrl">Thư mục ảnh Google Drive công khai</label><input id="driveUrl" type="url" placeholder="https://drive.google.com/drive/folders/...">
+      <div class="actions"><button id="driveImport">Đưa ảnh vào Review Inbox</button></div>
       <p class="muted">Ảnh tạo trong ChatGPT chỉ thành asset khi có tệp ảnh thật được tải lên và duyệt. Metadata thiếu tệp sẽ có trạng thái PENDING_BINARY.</p>
     </section>
     <p id="status" role="status"></p><p id="error" role="alert"></p>
   </main>
   <script type="module">
-    const elements = Object.fromEntries(['project','details','title','synopsis','tags','progress','instruction','story','image','refresh','status','error'].map(id => [id,document.getElementById(id)]));
+    const elements = Object.fromEntries(['project','details','title','synopsis','tags','progress','instruction','story','image','refresh','driveUrl','driveImport','status','error'].map(id => [id,document.getElementById(id)]));
     let rpcId = 0, snapshot = null;
     const pending = new Map();
     const request = (method,params) => new Promise((resolve,reject) => { const id = ++rpcId; pending.set(id,{resolve,reject}); window.parent.postMessage({jsonrpc:'2.0',id,method,params},'*'); });
     const notify = (method,params) => window.parent.postMessage({jsonrpc:'2.0',method,params},'*');
     const showError = error => { elements.error.textContent = error?.message || String(error); elements.status.textContent = ''; };
-    const setBusy = value => { for (const id of ['project','story','image','refresh']) elements[id].disabled = value; };
+    const setBusy = value => { for (const id of ['project','story','image','refresh','driveUrl','driveImport']) elements[id].disabled = value; };
     function render(data) {
       if (!data || !Array.isArray(data.projects)) return;
       snapshot = data;
@@ -73,10 +75,23 @@
       try { await ready; await request('ui/message',{role:'user',content:[{type:'text',text:task}]}); elements.status.textContent = 'Đã gửi yêu cầu vào hội thoại.'; }
       catch(error) { showError(error); }
     }
+    async function queueDriveImport() {
+      const projectId = snapshot?.selected?.id, folderUrl = elements.driveUrl.value.trim();
+      if (!projectId || !folderUrl) { elements.error.textContent = 'Chọn dự án và nhập link thư mục Drive.'; return; }
+      elements.error.textContent = ''; elements.status.textContent = 'Đang tạo job nhập ảnh…'; setBusy(true);
+      try {
+        await ready;
+        const response = await request('tools/call',{name:'film_queue_drive_import',arguments:{projectId,folderUrl}});
+        if (response?.isError) throw new Error(response.content?.find(block => block.type === 'text')?.text || 'Không thể nhập Drive');
+        const batch = JSON.parse(response.content?.find(block => block.type === 'text')?.text || '{}');
+        elements.status.textContent = `Đã tạo batch ${batch.batchId || ''}. Mở Review Inbox trên web để duyệt ảnh sau khi tải xong.`;
+      } catch(error) { showError(error); } finally { setBusy(false); }
+    }
     elements.project.addEventListener('change',event => void openProject(event.target.value));
     elements.refresh.addEventListener('click',() => void openProject(elements.project.value));
     elements.story.addEventListener('click',() => void sendPrompt('story'));
     elements.image.addEventListener('click',() => void sendPrompt('image'));
+    elements.driveImport.addEventListener('click',() => void queueDriveImport());
     void ready.catch(showError);
   </script>
 </body>
