@@ -16,6 +16,8 @@ A modular AI filmmaking production platform: film idea, character/prop/location 
 2. [ChatGPT Work/MCP, Desktop Bridge and media ingestion](docs/WORK_AND_MCP_INTEGRATION.md)
 3. [Script Studio UX and domain specification](docs/SCRIPT_STUDIO_UX_AND_DOMAIN.md)
 4. [Milestones and maintainability rules](docs/IMPLEMENTATION_ROADMAP.md)
+5. [Viggle & Kling video APIs and generation workflows](docs/VIDEO_PROVIDERS_VIGGLE_KLING.md)
+6. [Bidirectional ChatGPT Work MCP: read project context, continue scene, submit revisions](docs/CHATGPT_WORK_BIDIRECTIONAL_MCP.md)
 
 ## Recommended first implementation milestone
 
