@@ -89,4 +89,4 @@ pnpm test:recovery
 
 `.env.example` liệt kê cổng, `DATABASE_URL`, `REDIS_URL`, `S3_*`, `JWT_SECRET`, kích thước upload, concurrency và cờ provider. Mặc định `ENABLE_PAID_PROVIDERS=false`; adapter Gemini/Claude/Grok có cổng riêng theo roadmap. Luồng ChatGPT/Work dùng MCP Apps UI và MCP tools, không dùng OpenAI API key. `MCP_LOCAL_DEV=true` chỉ cho gateway trên loopback; kết nối Work từ xa còn cần HTTPS/OAuth và kiểm tra quyền tài khoản. Xem [kiến trúc và cách thử MCP Apps UI](MCP_APPS_UI.md). Kling/Viggle live adapter, sổ chi phí và budget chưa có.
 
-Jenkinsfile kiểm tra luồng tích hợp trên agent local có Docker; GitHub Actions chạy static checks. Backup/restore là snapshot lạnh của Compose volumes; xem [hướng dẫn sử dụng](USER_GUIDE.md#sao-lưu-và-phục-hồi) trước khi thử phục hồi.
+Jenkinsfile kiểm tra luồng tích hợp trên agent có Docker rồi deploy nhánh `main` qua SSH; xem [cấu hình Jenkins và server](JENKINS_REMOTE_DEPLOY.md). GitHub Actions chạy static checks. Backup/restore là snapshot lạnh của Compose volumes; xem [hướng dẫn sử dụng](USER_GUIDE.md#sao-lưu-và-phục-hồi) trước khi thử phục hồi.

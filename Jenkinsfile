@@ -134,120 +134,14 @@ NODE        '''
       when {
         expression { (env.BRANCH_NAME ?: env.FILM_GIT_BRANCH) in ['main', 'origin/main', 'refs/heads/main', 'refs/remotes/origin/main'] }
       }
-      environment {
-        JWT_SECRET = credentials('filmstudio-prod-jwt-secret')
-        FILM_POSTGRES_PASSWORD = credentials('filmstudio-prod-postgres-password')
-        S3_SECRET_KEY = credentials('filmstudio-prod-s3-secret-key')
-      }
       steps {
-        writeFile file: 'compose.production.generated.yml', text: '''
-x-app: &app
-  image: film-studio:${FILM_DEPLOY_IMAGE_TAG:?}
-  restart: unless-stopped
-x-backend: &backend
-  <<: *app
-  env_file: !reset []
-x-backend-env: &backend-env
-  JWT_SECRET: "${JWT_SECRET:?}"
-  DATABASE_URL: "postgresql://film:${FILM_POSTGRES_PASSWORD:?}@postgres:5432/filmstudio?schema=public"
-  S3_ACCESS_KEY: "${FILM_S3_ACCESS_KEY:-filmstudio}"
-  S3_SECRET_KEY: "${S3_SECRET_KEY:?}"
-  S3_BUCKET: "${FILM_S3_BUCKET:-film-studio}"
-  FRONTEND_URL: "${FILM_FRONTEND_URL:-http://localhost:47180}"
-  ENABLE_PAID_PROVIDERS: "false"
-  MCP_LOCAL_DEV: "false"
-services:
-  postgres:
-    ports: !reset []
-    restart: unless-stopped
-    environment:
-      POSTGRES_PASSWORD: "${FILM_POSTGRES_PASSWORD:?}"
-  redis:
-    ports: !reset []
-    restart: unless-stopped
-    command: ["redis-server", "--appendonly", "yes"]
-  minio:
-    ports: !reset []
-    restart: unless-stopped
-    environment:
-      MINIO_ROOT_USER: "${FILM_S3_ACCESS_KEY:-filmstudio}"
-      MINIO_ROOT_PASSWORD: "${S3_SECRET_KEY:?}"
-  api:
-    <<: *backend
-    ports: !reset []
-    environment: *backend-env
-  web:
-    <<: *app
-    ports: !override
-      - "127.0.0.1:${FILM_WEB_HOST_PORT:-47180}:43180"
-  ai-worker:
-    <<: *backend
-    environment: *backend-env
-  media-worker:
-    <<: *backend
-    environment: *backend-env
-  render-worker:
-    <<: *backend
-    environment: *backend-env
-'''
-        sh '''
-          set +x
-          if [ "${#JWT_SECRET}" -lt 32 ]; then
-            echo 'filmstudio-prod-jwt-secret must have at least 32 characters' >&2
-            exit 1
-          fi
-          case "$FILM_POSTGRES_PASSWORD" in
-            ''|*[!a-zA-Z0-9_-]*)
-              echo 'filmstudio-prod-postgres-password must use URL-safe letters, digits, underscores or hyphens' >&2
-              exit 1
-              ;;
-          esac
-          if [ "${#S3_SECRET_KEY}" -lt 8 ]; then
-            echo 'filmstudio-prod-s3-secret-key must have at least 8 characters' >&2
-            exit 1
-          fi
-          export FILM_DEPLOY_IMAGE_TAG="filmstudio-ci-$BUILD_NUMBER"
-
-          production() {
-            docker compose -p filmstudio-prod \\
-              -f docker-compose.yml -f compose.production.generated.yml --profile app "$@"
-          }
-          production config --quiet
-          production up -d --no-build --pull never api web ai-worker media-worker render-worker
-          production ps -a
-          for endpoint in api:43181/v1/health web:43180/; do
-            service=${endpoint%%:*}
-            url="http://127.0.0.1:${endpoint#*:}"
-            ready=false
-            for attempt in $(seq 1 60); do
-              if production exec -T "$service" node -e '
-                fetch(process.argv[1], { redirect: "manual", signal: AbortSignal.timeout(2000) })
-                  .then(response => { if (response.status >= 400) process.exitCode = 1; })
-                  .catch(() => { process.exitCode = 1; });
-              ' "$url"; then
-                ready=true
-                break
-              fi
-              sleep 2
-            done
-            if [ "$ready" != true ]; then
-              production logs --no-color --tail=80 "$service"
-              exit 1
-            fi
-          done
-          running_services=$(production ps --status running --services)
-          for service in postgres redis minio api web ai-worker media-worker render-worker; do
-            if ! printf '%s\\n' "$running_services" | grep -Fxq "$service"; then
-              production logs --no-color --tail=80 "$service"
-              exit 1
-            fi
-          done
-          production ps
-        '''
-      }
-      post {
-        always {
-          sh 'rm -f compose.production.generated.yml'
+        withCredentials([
+          sshUserPrivateKey(credentialsId: 'filmstudio-deploy-ssh-key', keyFileVariable: 'FILM_DEPLOY_KEY', usernameVariable: 'FILM_DEPLOY_USER'),
+          string(credentialsId: 'filmstudio-deploy-host', variable: 'FILM_DEPLOY_HOST'),
+          file(credentialsId: 'filmstudio-deploy-known-hosts', variable: 'FILM_DEPLOY_KNOWN_HOSTS'),
+          file(credentialsId: 'filmstudio-prod-env', variable: 'FILM_PROD_ENV_FILE')
+        ]) {
+          sh 'bash scripts/deploy-remote.sh'
         }
       }
     }

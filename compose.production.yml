@@ -1,0 +1,49 @@
+x-app: &app
+  image: film-studio:${FILM_DEPLOY_IMAGE_TAG:?FILM_DEPLOY_IMAGE_TAG is required}
+  restart: unless-stopped
+x-backend: &backend
+  <<: *app
+  env_file: .env
+  environment: &backend-env
+    JWT_SECRET: ${FILM_JWT_SECRET:?FILM_JWT_SECRET is required}
+    DATABASE_URL: postgresql://film:${FILM_POSTGRES_PASSWORD:?FILM_POSTGRES_PASSWORD is required}@postgres:5432/filmstudio?schema=public
+    REDIS_URL: redis://redis:6379
+    S3_ENDPOINT: http://minio:9000
+    S3_ACCESS_KEY: ${FILM_S3_ACCESS_KEY:-filmstudio}
+    S3_SECRET_KEY: ${FILM_S3_SECRET_KEY:?FILM_S3_SECRET_KEY is required}
+    S3_BUCKET: ${FILM_S3_BUCKET:-film-studio}
+    FRONTEND_URL: ${FILM_FRONTEND_URL:?FILM_FRONTEND_URL is required}
+    ENABLE_PAID_PROVIDERS: "false"
+    MCP_LOCAL_DEV: "false"
+services:
+  postgres:
+    ports: !reset []
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${FILM_POSTGRES_PASSWORD:?FILM_POSTGRES_PASSWORD is required}
+  redis:
+    ports: !reset []
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+  minio:
+    ports: !reset []
+    restart: unless-stopped
+    environment:
+      MINIO_ROOT_USER: ${FILM_S3_ACCESS_KEY:-filmstudio}
+      MINIO_ROOT_PASSWORD: ${FILM_S3_SECRET_KEY:?FILM_S3_SECRET_KEY is required}
+  api:
+    <<: *backend
+    ports: !reset []
+  web:
+    <<: *app
+    ports: !override
+      - "127.0.0.1:${FILM_WEB_HOST_PORT:-47180}:43180"
+  ai-worker:
+    <<: *backend
+    environment: *backend-env
+  media-worker:
+    <<: *backend
+    environment: *backend-env
+  render-worker:
+    <<: *backend
+    environment: *backend-env

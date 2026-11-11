@@ -1,0 +1,120 @@
+#!/usr/bin/env bash
+set -euo pipefail
+set +x
+
+tag="${1:-}"
+if [[ ! "$tag" =~ ^[a-zA-Z0-9._-]+$ ]]; then
+  echo 'Invalid release image tag' >&2
+  exit 1
+fi
+
+root="$HOME/film-studio"
+stage="$root/.incoming"
+previous="$root/.previous"
+cd "$root"
+for file in docker-compose.yml compose.production.yml .env; do
+  [[ -s "$stage/$file" ]] || { echo "Missing staged file: $file" >&2; exit 1; }
+done
+[[ -s "$stage/remote-release.sh" ]] || { echo 'Missing release script' >&2; exit 1; }
+chmod 600 "$stage/.env"
+
+compose() {
+  local image_tag="$1" directory="$2"
+  shift 2
+  FILM_DEPLOY_IMAGE_TAG="$image_tag" docker compose \
+    -p filmstudio-prod \
+    --env-file "$directory/.env" \
+    -f "$directory/docker-compose.yml" \
+    -f "$directory/compose.production.yml" \
+    --profile app "$@"
+}
+
+validate_env() {
+  local file="$1" jwt postgres s3
+  jwt="$(sed -n 's/^FILM_JWT_SECRET=//p' "$file" | tail -n 1)"
+  postgres="$(sed -n 's/^FILM_POSTGRES_PASSWORD=//p' "$file" | tail -n 1)"
+  s3="$(sed -n 's/^FILM_S3_SECRET_KEY=//p' "$file" | tail -n 1)"
+  [[ "${#jwt}" -ge 32 ]] || { echo 'FILM_JWT_SECRET must have at least 32 characters' >&2; return 1; }
+  [[ "$postgres" =~ ^[a-zA-Z0-9_-]+$ ]] || { echo 'FILM_POSTGRES_PASSWORD must use URL-safe characters' >&2; return 1; }
+  [[ "${#s3}" -ge 8 ]] || { echo 'FILM_S3_SECRET_KEY must have at least 8 characters' >&2; return 1; }
+}
+
+validate_env "$stage/.env"
+compose "$tag" "$stage" config --quiet
+docker image inspect "film-studio:$tag" >/dev/null
+
+old_tag=''
+if [[ -f .release-tag ]]; then
+  old_tag="$(cat .release-tag)"
+  [[ "$old_tag" =~ ^[a-zA-Z0-9._-]+$ ]] || { echo 'Invalid previous release tag' >&2; exit 1; }
+  for file in docker-compose.yml compose.production.yml .env; do
+    [[ -s "$file" ]] || { echo "Previous release is missing $file" >&2; exit 1; }
+  done
+fi
+
+rm -rf "$previous"
+mkdir -m 700 "$previous"
+if [[ -n "$old_tag" ]]; then
+  cp docker-compose.yml compose.production.yml .env .release-tag "$previous/"
+  chmod 600 "$previous/.env"
+fi
+
+install -m 600 "$stage/.env" .env.next
+install -m 644 "$stage/docker-compose.yml" docker-compose.yml.next
+install -m 644 "$stage/compose.production.yml" compose.production.yml.next
+mv .env.next .env
+mv docker-compose.yml.next docker-compose.yml
+mv compose.production.yml.next compose.production.yml
+
+check_endpoint() {
+  local service="$1" url="$2" attempt
+  for attempt in {1..60}; do
+    if compose "$tag" "$root" exec -T "$service" node -e '
+      fetch(process.argv[1], { redirect: "manual", signal: AbortSignal.timeout(2000) })
+        .then(response => { if (response.status >= 400) process.exitCode = 1; })
+        .catch(() => { process.exitCode = 1; });
+    ' "$url" >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 2
+  done
+  echo "Health check failed: $service" >&2
+  return 1
+}
+
+deploy() {
+  local running service
+  compose "$tag" "$root" up -d --no-build --pull missing api web ai-worker media-worker render-worker || return 1
+  check_endpoint api 'http://127.0.0.1:43181/v1/health' || return 1
+  check_endpoint web 'http://127.0.0.1:43180/' || return 1
+  running="$(compose "$tag" "$root" ps --status running --services)" || return 1
+  for service in postgres redis minio api web ai-worker media-worker render-worker; do
+    if ! grep -Fxq "$service" <<< "$running"; then
+      echo "Service is not running: $service" >&2
+      return 1
+    fi
+  done
+}
+
+if deploy; then
+  printf '%s\n' "$tag" > .release-tag
+  compose "$tag" "$root" ps
+  echo "Release $tag is healthy"
+  exit 0
+fi
+
+echo "Release $tag failed; restoring previous release" >&2
+if [[ -n "$old_tag" ]]; then
+  cp "$previous/docker-compose.yml" "$previous/compose.production.yml" "$previous/.env" "$previous/.release-tag" "$root/"
+  chmod 600 .env
+  tag="$old_tag"
+  if deploy; then
+    echo "Restored release $old_tag" >&2
+  else
+    echo "Rollback of $old_tag also failed; inspect server containers" >&2
+  fi
+else
+  compose "$tag" "$root" stop api web ai-worker media-worker render-worker >/dev/null 2>&1 || true
+  rm -f .release-tag
+fi
+exit 1
