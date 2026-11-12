@@ -24,13 +24,14 @@ export class ProductionVideoService {
     await this.studio.project(userId, project.id);
     const content = shot.scene.content && typeof shot.scene.content === 'object' && !Array.isArray(shot.scene.content) ? shot.scene.content as Record<string, unknown> : {};
     const shotContent = shot.content && typeof shot.content === 'object' && !Array.isArray(shot.content) ? shot.content as Record<string, unknown> : {};
+    const shotFiles = Array.isArray(shotContent.referenceFileNames) ? shotContent.referenceFileNames.filter((value): value is string => typeof value === 'string') : null;
     const bible = project.bible && typeof project.bible === 'object' && !Array.isArray(project.bible) ? project.bible as Record<string, unknown> : {};
     const voiceCharacters = shot.scene.references.filter(reference => reference.role === 'voice').map(reference => reference.design.name);
-    const attachments = shot.scene.references.filter(reference => reference.role !== 'voice').sort((a, b) => a.design.code.localeCompare(b.design.code) || a.fileName.localeCompare(b.fileName)).map(reference => {
+    const attachments = shot.scene.references.filter(reference => reference.role !== 'voice' && (!shotFiles || shotFiles.includes(reference.fileName))).sort((a, b) => a.design.code.localeCompare(b.design.code) || a.fileName.localeCompare(b.fileName)).map(reference => {
       const pinned = shot.scene.links.find(link => link.role === reference.role && link.asset.logicalId === reference.design.code && link.assetVersion.storageKey && (link.assetVersion.metadata as Record<string, unknown>)?.fileName === reference.fileName);
       return { code: reference.design.code, name: reference.design.name, role: reference.role, fileName: reference.fileName, variant: reference.variant, designPrompt: reference.design.prompt, assetVersionId: pinned?.assetVersionId || null, mediaPath: pinned ? `/api/studio/assets/versions/${pinned.assetVersionId}/media` : null };
     });
-    const missingReferences = attachments.filter(item => !item.assetVersionId).map(item => item.fileName);
+    const missingReferences = shotFiles ? shotFiles.filter(fileName => !attachments.some(item => item.fileName === fileName && item.assetVersionId)) : attachments.filter(item => !item.assetVersionId).map(item => item.fileName);
     const frameVersions = await this.db.assetVersion.findMany({ where: { id: { in: shot.frames.map(frame => frame.assetVersionId) }, storageKey: { not: null } }, select: { id: true } });
     const availableFrameIds = new Set(frameVersions.map(version => version.id));
     const firstFrame = shot.frames.find(frame => frame.role === 'first' && availableFrameIds.has(frame.assetVersionId));
@@ -46,6 +47,7 @@ export class ProductionVideoService {
       `Create one ${project.aspectRatio} cinematic video shot, ${durationSec} seconds, for ${project.name}.`,
       `Episode ${shot.scene.episode.number}, scene ${String(content.sourceSceneNumber || shot.scene.stableId)}, shot ${shot.stableId}. ${String(content.heading || shot.scene.title)}.`,
       `Visual style: ${project.visualStyle || 'natural cinematic continuity'}.`,
+      typeof shotContent.imagePrompt === 'string' ? `Still frame: ${shotContent.imagePrompt.slice(0, 3000)}` : '',
       `Shot beat and motion: ${String(shotContent.description || content.action || '').slice(0, 1600)}`,
       `Scene continuity: ${String(content.imageSceneNote || '').slice(0, 500)}. Keep blocking, costume, prop geometry and set layout consistent with the exact references.`,
       `Characters: ${Array.isArray(content.characters) ? content.characters.join(', ') : ''}.`,

@@ -1,9 +1,9 @@
-import { referenceFileName, type ImagePromptCatalog, type ImagePromptEntry } from './image-prompts.js';
+import { parseReferenceFileName, referenceFileName, type ImagePromptCatalog, type ImagePromptEntry } from './image-prompts.js';
 import type { ProductionScript, ProductionScene } from './production-import.js';
 import type { filmPlanSchema } from './index.js';
 import type { z } from 'zod';
 
-export type PlannedReference = { sceneNumber: string; code: string; name: string; kind: ImagePromptEntry['kind']; variant: string; fileName: string; role: 'character' | 'prop' | 'background' | 'effect' | 'voice'; source: 'scene-card' | 'script-cast' | 'scene-note' };
+export type PlannedReference = { sceneNumber: string; code: string; name: string; kind: ImagePromptEntry['kind']; variant: string; fileName: string; role: 'character' | 'prop' | 'background' | 'effect' | 'voice'; source: 'scene-card' | 'script-cast' | 'scene-note' | 'shot-file' };
 
 function variantFor(code: string, scene: ProductionScene, cardHeading: string, explicit?: string) {
   if (explicit) return explicit;
@@ -58,5 +58,14 @@ export function mapByteplusReferences(plan: z.infer<typeof filmPlanSchema>, cata
     action: scene.action,
   })));
   if (scenes.some(scene => !scene.number)) throw new Error('Kịch bản BytePlus thiếu mã cảnh để gắn ảnh');
-  return mapProductionReferences({ episodes: [{ scenes }] } as ProductionScript, catalog);
+  const result = mapProductionReferences({ episodes: [{ scenes }] } as ProductionScript, catalog);
+  for (const episode of plan.episodes) for (const scene of episode.scenes) for (const shot of scene.shots || []) for (const fileName of shot.referenceFileNames) {
+    const match = catalog.entries.map(entry => ({ entry, parsed: parseReferenceFileName(fileName, entry.name) || parseReferenceFileName(fileName, entry.name.split(',')[0]!.trim()) })).find(value => value.parsed);
+    if (!match) throw new Error(`Shot ${shot.sourceShotNumber} tham chiếu ảnh chưa có mã C/P/B/F: ${fileName}`);
+    const role = match.entry.kind === 'CHARACTER' ? 'character' : match.entry.kind === 'PROP' ? 'prop' : match.entry.kind === 'LOCATION' ? 'background' : 'effect';
+    const extension = fileName.split('.').at(-1)!.toLowerCase();
+    const variant = `${match.parsed!.variant}${match.parsed!.versionTag ? `__${match.parsed!.versionTag}` : ''}${extension === 'png' ? '' : `__${extension}`}`;
+    if (!result.some(item => item.sceneNumber === scene.sourceSceneNumber && item.code === match.entry.code && item.fileName === fileName)) result.push({ sceneNumber: scene.sourceSceneNumber!, code: match.entry.code, name: match.entry.name, kind: match.entry.kind, variant, fileName, role, source: 'shot-file' });
+  }
+  return result;
 }

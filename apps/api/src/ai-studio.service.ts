@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3';
-import { filmPlanSchema, parseByteplusScript, sha256 } from '@film/schemas';
+import { filmPlanSchema, mapByteplusReferences, parseByteplusScript, parseImagePromptCatalog, sha256 } from '@film/schemas';
 import { Queue } from 'bullmq';
 import { Readable } from 'node:stream';
 import { isDeepStrictEqual } from 'node:util';
@@ -58,6 +58,12 @@ export class AiStudioService {
     let plan: ReturnType<typeof parseByteplusScript>;
     try { plan = parseByteplusScript(body.data.text); }
     catch (error) { throw new BadRequestException(error instanceof Error ? error.message : 'Invalid BytePlus script'); }
+    const bible = project.bible && typeof project.bible === 'object' && !Array.isArray(project.bible) ? project.bible as Record<string, unknown> : {};
+    const storedCatalog = bible.imagePromptCatalog && typeof bible.imagePromptCatalog === 'object' && !Array.isArray(bible.imagePromptCatalog) ? bible.imagePromptCatalog as Record<string, unknown> : {};
+    if (typeof storedCatalog.sourceText === 'string') {
+      try { mapByteplusReferences(plan, parseImagePromptCatalog(storedCatalog.sourceText)); }
+      catch (error) { throw new BadRequestException(error instanceof Error ? error.message : 'Kịch bản và bộ prompt ảnh không khớp'); }
+    }
     const job = await this.db.generationJob.upsert({
       where: { projectId_idempotencyKey: { projectId, idempotencyKey: body.data.idempotencyKey } }, update: {},
       create: {
@@ -130,7 +136,8 @@ export class AiStudioService {
           const stored = await tx.scene.create({ data: { episodeId: ep.id, stableId: `EP${String(number).padStart(2, '0')}-SC${String(index + 1).padStart(2, '0')}`, order: index + 1, title: scene.title, content: { action: scene.action, dialogue: scene.dialogue, ...(plan.data.sourceFormat ? { sourceFormat: plan.data.sourceFormat } : {}), ...(scene.sourceSceneNumber ? { sourceSceneNumber: scene.sourceSceneNumber } : {}), ...(scene.heading ? { heading: scene.heading } : {}), ...(scene.characters ? { characters: scene.characters } : {}) } } });
           if (plan.data.sourceFormat === 'byteplus') {
             const beats = scene.action.split('\n').map(line => line.trim()).filter(line => line.startsWith('△'));
-            for (const [shotIndex, description] of (beats.length ? beats : [scene.action.slice(0, 1000)]).entries()) await tx.shot.create({ data: { sceneId: stored.id, stableId: `${stored.stableId}-SH${String(shotIndex + 1).padStart(2, '0')}`, order: shotIndex + 1, content: { description, durationSec: 5, draft: true } } });
+            const shots = scene.shots?.length ? scene.shots.map(shot => ({ description: shot.motionPrompt, durationSec: shot.endSec - shot.startSec, ...shot, draft: false })) : (beats.length ? beats : [scene.action.slice(0, 1000)]).map(description => ({ description, durationSec: 5, draft: true }));
+            for (const [shotIndex, content] of shots.entries()) await tx.shot.create({ data: { sceneId: stored.id, stableId: `${stored.stableId}-SH${String(shotIndex + 1).padStart(2, '0')}`, order: shotIndex + 1, content } });
           }
         }
       }

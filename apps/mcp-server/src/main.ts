@@ -79,7 +79,7 @@ function serverFor(token: string) {
     annotations: { readOnlyHint: false, destructiveHint: false }, _meta: authMeta
   }, async ({ projectId, ...body }) => result(await call(`projects/${encodeURIComponent(projectId)}/mcp/plans`, 'POST', body)));
   server.registerTool('film_submit_byteplus_script', {
-    description: 'Submit BytePlus-style plain-text screenplay as a draft. The API validates its title, episode/scene numbers, sluglines, characters, action and dialogue. A reviewer must approve it in Film Studio Web.',
+    description: 'Submit BytePlus-style plain-text screenplay as a draft. Optional explicit shot blocks use Shot n-m-xx | mm:ss-mm:ss, Image:, Motion:, Refs: exact.png | other.png; they are preserved for review and per-shot media mapping. A reviewer must approve it in Film Studio Web.',
     inputSchema: { projectId: z.string(), idempotencyKey: z.string().min(8), text: z.string().min(1).max(100000) },
     annotations: { readOnlyHint: false, destructiveHint: false }, _meta: authMeta
   }, async ({ projectId, ...body }) => result(await call(`projects/${encodeURIComponent(projectId)}/ai/scripts/byteplus`, 'POST', body)));

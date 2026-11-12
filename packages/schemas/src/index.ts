@@ -30,7 +30,13 @@ export const filmPlanSchema = z.object({
       dialogue: z.string().max(8000),
       sourceSceneNumber: z.string().regex(/^\d+-\d+$/).optional(),
       heading: z.string().max(250).optional(),
-      characters: z.array(z.string().trim().min(1).max(120)).max(40).optional()
+      characters: z.array(z.string().trim().min(1).max(120)).max(40).optional(),
+      shots: z.array(z.object({
+        sourceShotNumber: z.string().regex(/^\d+-\d+-\d{2,3}$/),
+        startSec: z.number().int().min(0), endSec: z.number().int().positive(),
+        imagePrompt: z.string().trim().min(1).max(3000), motionPrompt: z.string().trim().min(1).max(3000),
+        referenceFileNames: z.array(z.string().trim().regex(/^[^/\\]+\.(?:png|jpe?g|webp)$/i)).max(20)
+      })).max(100).optional()
     })).min(1).max(30)
   })).min(1).max(24)
 });
@@ -42,7 +48,8 @@ export function parseByteplusScript(input: string): z.infer<typeof filmPlanSchem
   const lines = text.split('\n');
   const titleMatch = lines[0]?.trim().match(/^《(.+?)》$/);
   if (!titleMatch) throw new Error('First line must be the film title in 《title》');
-  type SceneDraft = { title: string; action: string[]; dialogue: string[]; sourceSceneNumber: string; heading: string; characters: string[] };
+  type ShotDraft = { sourceShotNumber: string; startSec: number; endSec: number; imagePrompt: string; motionPrompt: string; referenceFileNames: string[] };
+  type SceneDraft = { title: string; action: string[]; dialogue: string[]; sourceSceneNumber: string; heading: string; characters: string[]; shots: ShotDraft[] };
   type EpisodeDraft = { number: number; title: string; scenes: SceneDraft[] };
   const episodes: EpisodeDraft[] = [];
   const seenEpisodes = new Set<number>();
@@ -51,6 +58,7 @@ export function parseByteplusScript(input: string): z.infer<typeof filmPlanSchem
   let front: 'outline'|'bios'|null = null;
   let episode: EpisodeDraft | null = null;
   let scene: SceneDraft | null = null;
+  let shot: ShotDraft | null = null;
   let headingPending = false;
   const fail = (line: number, message: string): never => { throw new Error(`Line ${line}: ${message}`); };
   const setHeading = (heading: string, line: number) => {
@@ -63,12 +71,21 @@ export function parseByteplusScript(input: string): z.infer<typeof filmPlanSchem
     scene.title = `${scene.sourceSceneNumber} ${location}`.slice(0, 120);
     headingPending = false;
   };
+  const seconds = (clock: string, line: number) => { const [minutes, second] = clock.split(':').map(Number); if (second! >= 60) fail(line, 'shot timecode seconds must be below 60'); return minutes! * 60 + second!; };
+  const finishShot = (line: number) => {
+    if (!shot) return;
+    if (!shot.imagePrompt || !shot.motionPrompt || !shot.referenceFileNames.length) fail(line, `shot ${shot.sourceShotNumber} needs Image, Motion and Refs`);
+    scene!.shots.push(shot);
+    shot = null;
+  };
   const finishScene = (line: number) => {
     if (!scene) return;
+    finishShot(line);
     if (headingPending || !scene.heading) fail(line, `scene ${scene.sourceSceneNumber} needs a heading`);
     if (!scene.characters.length) fail(line, `scene ${scene.sourceSceneNumber} needs Characters`);
     if (!scene.action.length) fail(line, `scene ${scene.sourceSceneNumber} needs action/visuals`);
-    if (!scene.dialogue.length) fail(line, `scene ${scene.sourceSceneNumber} needs dialogue`);
+    if (!scene.dialogue.length && !scene.action.some(value => /^\[Cảnh không lời thoại\.\]$/i.test(value))) fail(line, `scene ${scene.sourceSceneNumber} needs dialogue or [Cảnh không lời thoại.]`);
+    for (let index = 1; index < scene.shots.length; index++) if (scene.shots[index]!.startSec < scene.shots[index - 1]!.endSec) fail(line, `scene ${scene.sourceSceneNumber} has overlapping shots`);
     episode!.scenes.push(scene);
     scene = null;
   };
@@ -108,7 +125,7 @@ export function parseByteplusScript(input: string): z.infer<typeof filmPlanSchem
       const number = `${sceneLine[1]}-${sceneLine[2]}`;
       if (Number(sceneLine[1]) !== episode.number || seenScenes.has(number)) fail(i + 1, 'scene number must be unique and match the episode');
       seenScenes.add(number);
-      scene = { title: number, action: [], dialogue: [], sourceSceneNumber: number, heading: '', characters: [] };
+      scene = { title: number, action: [], dialogue: [], sourceSceneNumber: number, heading: '', characters: [], shots: [] };
       headingPending = true;
       if (sceneLine[3]) setHeading(sceneLine[3].trim(), i + 1);
       continue;
@@ -120,6 +137,25 @@ export function parseByteplusScript(input: string): z.infer<typeof filmPlanSchem
     if (characterLine) {
       currentScene.characters = characterLine[1]!.split(/[,、]/).map(name => name.trim()).filter(Boolean);
       continue;
+    }
+    const shotLine = line.match(/^Shot\s+(\d+-\d+)-(\d{2,3})\s*[|·]\s*(\d{2}:\d{2})\s*[-–—]\s*(\d{2}:\d{2})$/i);
+    if (shotLine) {
+      finishShot(i + 1);
+      const sourceShotNumber = `${shotLine[1]}-${shotLine[2]}`;
+      if (shotLine[1] !== currentScene.sourceSceneNumber || currentScene.shots.some(value => value.sourceShotNumber === sourceShotNumber)) fail(i + 1, 'shot number must be unique and match the scene');
+      const startSec = seconds(shotLine[3]!, i + 1), endSec = seconds(shotLine[4]!, i + 1);
+      if (endSec <= startSec) fail(i + 1, 'shot timecode must increase');
+      shot = { sourceShotNumber, startSec, endSec, imagePrompt: '', motionPrompt: '', referenceFileNames: [] };
+      continue;
+    }
+    if (shot) {
+      const image = line.match(/^(?:Image|Ảnh tĩnh)\s*[:—–-]\s*(.+)$/i);
+      const motion = line.match(/^(?:Motion|Chuyển động)\s*[:—–-]\s*(.+)$/i);
+      const refs = line.match(/^Refs\s*:\s*(.+)$/i);
+      if (image) { shot.imagePrompt = image[1]!.trim(); continue; }
+      if (motion) { shot.motionPrompt = motion[1]!.trim(); continue; }
+      if (refs) { shot.referenceFileNames = refs[1]!.split('|').map(value => value.trim()).filter(Boolean); continue; }
+      fail(i + 1, `unexpected line inside shot ${shot.sourceShotNumber}`);
     }
     if (/^【(?:Flashback|Flash Forward)】$/i.test(line) || /^△/.test(line) || /^Cut to\s*:/i.test(line)) {
       currentScene.action.push(line);
@@ -142,7 +178,7 @@ export function parseByteplusScript(input: string): z.infer<typeof filmPlanSchem
   const plan = {
     title: titleMatch[1]!.trim(), logline: synopsis.split(/(?<=[.!?。])\s/)[0]!.slice(0, 500), synopsis,
     sourceFormat: 'byteplus' as const, characterBios: bios.join('\n').slice(0, 5000), rawScript: text,
-    episodes: episodes.map(ep => ({ title: ep.title, scenes: ep.scenes.map(s => ({ title: s.title, action: s.action.join('\n'), dialogue: s.dialogue.join('\n'), sourceSceneNumber: s.sourceSceneNumber, heading: s.heading, characters: s.characters })) }))
+    episodes: episodes.map(ep => ({ title: ep.title, scenes: ep.scenes.map(s => ({ title: s.title, action: s.action.join('\n'), dialogue: s.dialogue.join('\n'), sourceSceneNumber: s.sourceSceneNumber, heading: s.heading, characters: s.characters, ...(s.shots.length ? { shots: s.shots } : {}) })) }))
   };
   return filmPlanSchema.parse(plan);
 }

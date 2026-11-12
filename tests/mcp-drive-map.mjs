@@ -14,7 +14,7 @@ const auth = await call('auth/register', null, { email: `mcp-map-${randomUUID()}
 const me = await call('auth/me', auth.accessToken);
 const project = await call('projects', auth.accessToken, { workspaceId: me.memberships[0].workspaceId, name: 'Map test' }, 'POST', 201);
 const projectId = project.id;
-const script = `《Mẫu》\nOutline: Mira tìm đèn lồng.\nCharacter Bios: Mira Vale giữ đèn.\nEpisode 1\nScene 1-1 Night EXT. Sân ga\nCharacters: Mira Vale\n△ Mira bước vào sân ga.\nMira Vale: Đèn ở đâu?`;
+const script = `《Mẫu》\nOutline: Mira tìm đèn lồng.\nCharacter Bios: Mira Vale giữ đèn.\nEpisode 1\nScene 1-1 Night EXT. Sân ga\nCharacters: Mira Vale\n△ Mira bước vào sân ga.\nMira Vale: Đèn ở đâu?\nShot 1-1-01 | 00:00-00:05\nImage: Mira đứng ở sân ga ban đêm.\nMotion: Máy quay tiến chậm đến Mira.\nRefs: Sân ga__night.png | Mira Vale__B.png`;
 const draft = await call(`projects/${projectId}/ai/scripts/byteplus`, auth.accessToken, { text: script, idempotencyKey: randomUUID() }, 'POST', 201);
 await call(`ai/jobs/${draft.id}/review`, auth.accessToken, { action: 'approve' }, 'POST', 201);
 const before = await call(`projects/${projectId}/production-map`, auth.accessToken);
@@ -29,12 +29,16 @@ assert.equal(await call(`projects/${projectId}/image-prompts`, auth.accessToken)
 const catalogApproval = await call(`ai/jobs/${catalogDraft.id}/review`, auth.accessToken, { action: 'approve' }, 'POST', 201);
 assert.equal(catalogApproval.mappingError, undefined);
 assert.equal(catalogApproval.entries, 4);
+await call(`projects/${projectId}/ai/scripts/byteplus`, auth.accessToken, { text: script.replace('Mira Vale__B.png', 'Unknown.png'), idempotencyKey: randomUUID() }, 'POST', 400);
 const staleCatalogDraft = await call(`projects/${projectId}/image-prompts/mcp-drafts`, auth.accessToken, { text: catalogText, idempotencyKey: randomUUID() }, 'POST', 201);
 await call(`projects/${projectId}/image-prompts`, auth.accessToken, { text: catalogText, expectedRevision: 1 }, 'PUT');
 await call(`ai/jobs/${staleCatalogDraft.id}/review`, auth.accessToken, { action: 'approve' }, 'POST', 409);
 let map = await call(`projects/${projectId}/production-map`, auth.accessToken);
 assert.equal(map.episodes[0].scenes[0].references.length, 3);
 assert.equal(map.episodes[0].scenes[0].shots.length, 1);
+assert.deepEqual(map.episodes[0].scenes[0].shots[0].content.referenceFileNames, ['Sân ga__night.png', 'Mira Vale__B.png']);
+const shotPackage = await call(`shots/${map.episodes[0].scenes[0].shots[0].id}/production-prompt?provider=seedance`, auth.accessToken);
+assert.deepEqual(shotPackage.attachments.map(item => item.fileName).sort(), ['Mira Vale__B.png', 'Sân ga__night.png']);
 const reference = map.episodes[0].scenes[0].references.find(ref => ref.code === 'C01');
 assert.equal(reference.fileName, 'Mira Vale__B.png');
 const batch = await call(`projects/${projectId}/imports`, auth.accessToken, { sourceType: 'web', idempotencyKey: randomUUID() }, 'POST', 201);
