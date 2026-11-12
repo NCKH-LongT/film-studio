@@ -53,6 +53,8 @@ try {
   const board = await rpc(token, 'tools/call', { name: 'film_open_studio', arguments: { projectId: project.data.id } });
   assert.equal(board.structuredContent.selected.name, 'MCP Film');
   assert.equal(board.structuredContent.state.projectId, project.data.id);
+  const noCatalog = await rpc(token, 'tools/call', { name: 'film_get_image_prompt_catalog', arguments: { projectId: project.data.id } });
+  assert.deepEqual(JSON.parse(noCatalog.content[0].text), { configured: false });
   const body = { projectId: project.data.id, idempotencyKey: `plan-${nonce}`, plan: { title: 'MCP Film', logline: 'Một người tìm lại ký ức.', synopsis: 'Cô đi qua thành phố cũ và tìm lại ký ức.', episodes: [{ title: 'Mở đầu', scenes: [{ title: 'Bến xe', action: 'Cô xuống xe trong mưa.', dialogue: '' }] }] } };
   const draft = await rpc(token, 'tools/call', { name: 'film_submit_film_plan', arguments: body });
   assert.equal(draft.isError, undefined, JSON.stringify(draft));
@@ -73,6 +75,8 @@ try {
   assert.equal((await http(`projects/${project.data.id}/image-prompts`, token)).data, null);
   assert.equal((await http(`ai/jobs/${catalogJob.jobId}/review`, token, { action: 'approve' }, 'POST')).status, 201);
   assert.equal((await http(`projects/${project.data.id}/image-prompts`, token)).data.revision, 1);
+  const configuredCatalog = await rpc(token, 'tools/call', { name: 'film_get_image_prompt_catalog', arguments: { projectId: project.data.id } });
+  assert.equal(JSON.parse(configuredCatalog.content[0].text).entries.length, 4);
   const asset = await rpc(token, 'tools/call', { name: 'film_push_asset_metadata', arguments: { projectId: project.data.id, logicalId: 'CHAR_MCP_001', type: 'CHARACTER', name: 'Nhân vật', markdown: '# Nhân vật', requiresBinary: true, idempotencyKey: `asset-${nonce}` } });
   const item = JSON.parse(asset.content[0].text);
   assert.equal(item.mediaState, 'PENDING_BINARY');
@@ -86,7 +90,7 @@ try {
   assert.equal(assetReview.status, 201, JSON.stringify(assetReview.data));
   const assets = await http(`projects/${project.data.id}/assets`, token);
   assert.ok(assets.data.some(candidate => candidate.logicalId === 'CHAR_MCP_001' && candidate.masterVersionId));
-  console.log(JSON.stringify({ ok: true, checks: ['MCP Apps resource', 'project board', 'MCP film plan draft and review', 'BytePlus script draft', 'MCP image catalog draft and approval', 'idempotency', 'PENDING_BINARY and real image upload'] }));
+  console.log(JSON.stringify({ ok: true, checks: ['MCP Apps resource', 'project board', 'missing and approved image catalog', 'MCP film plan draft and review', 'BytePlus script draft', 'MCP image catalog draft and approval', 'idempotency', 'PENDING_BINARY and real image upload'] }));
 } finally {
   gateway.kill('SIGTERM');
 }

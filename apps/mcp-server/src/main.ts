@@ -21,7 +21,14 @@ function serverFor(token: string) {
   const authMeta = { securitySchemes: [{ type: 'oauth2', scopes: ['film:read', 'film:draft'] }] };
   async function call(path: string, method = 'GET', body?: unknown) {
     const r = await fetch(`${apiUrl}/v1/${path}`, { method, headers: { authorization: token, 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
-    const data = await r.json(); if (!r.ok) throw new Error(data.message || `API ${r.status}`); return data;
+    const raw = await r.text();
+    let data: any = null;
+    if (raw.trim()) {
+      try { data = JSON.parse(raw); }
+      catch { throw new Error(`Film Studio API returned invalid JSON (HTTP ${r.status})`); }
+    }
+    if (!r.ok) throw new Error(typeof data?.message === 'string' ? data.message : `Film Studio API HTTP ${r.status}`);
+    return data;
   }
   const result = (data: unknown) => ({ content: [{ type: 'text' as const, text: JSON.stringify(data) }] });
   registerAppResource(server, 'film-studio-board', studioUiUri, {}, async () => ({ contents: [{ uri: studioUiUri, mimeType: RESOURCE_MIME_TYPE, text: studioUi }] }));
