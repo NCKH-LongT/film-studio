@@ -104,17 +104,36 @@ export class StudioService {
 
   async listAssets(userId: string, projectId: string) {
     await this.project(userId, projectId);
-    const assets = await this.db.asset.findMany({ where: { projectId }, include: { versions: { orderBy: { versionNo: 'desc' }, include: { links: { include: { scene: { include: { episode: true } }, shot: { include: { scene: { include: { episode: true } } } } } } } } }, orderBy: { createdAt: 'desc' } });
+    const episodeSelect = { number: true, title: true } as const;
+    const assets = await this.db.asset.findMany({
+      where: { projectId }, orderBy: { createdAt: 'desc' },
+      include: { versions: {
+        orderBy: { versionNo: 'desc' },
+        include: { links: { select: {
+          scene: { select: { episode: { select: episodeSelect } } },
+          shot: { select: { scene: { select: { episode: { select: episodeSelect } } } } }
+        } } }
+      } }
+    });
     const versionIds = assets.flatMap(asset => asset.versions.map(version => version.id));
-    const frames = versionIds.length ? await this.db.shotFrame.findMany({ where: { assetVersionId: { in: versionIds } }, include: { shot: { include: { scene: { include: { episode: true } } } } } }) : [];
+    const frames = versionIds.length ? await this.db.shotFrame.findMany({
+      where: { assetVersionId: { in: versionIds } },
+      select: { assetVersionId: true, shot: { select: { scene: { select: { episode: { select: episodeSelect } } } } } }
+    }) : [];
+    const frameEpisodes = new Map<string, { number: number; title: string }[]>();
+    for (const frame of frames) {
+      if (!frame.assetVersionId) continue;
+      const list = frameEpisodes.get(frame.assetVersionId) || [];
+      list.push(frame.shot.scene.episode);
+      frameEpisodes.set(frame.assetVersionId, list);
+    }
     return assets.map(asset => ({ ...asset, versions: asset.versions.map(version => {
       const episodes = new Map<number, { number: number; title: string }>();
       for (const link of version.links) {
         const episode = link.scene?.episode || link.shot?.scene.episode;
         if (episode) episodes.set(episode.number, { number: episode.number, title: episode.title });
       }
-      for (const frame of frames) if (frame.assetVersionId === version.id) {
-        const episode = frame.shot.scene.episode;
+      for (const episode of frameEpisodes.get(version.id) || []) {
         episodes.set(episode.number, { number: episode.number, title: episode.title });
       }
       const { links: _links, ...rest } = version;
@@ -132,6 +151,10 @@ export class StudioService {
     return this.db.importBatch.upsert({ where: { projectId_sourceType_idempotencyKey: { projectId, sourceType, idempotencyKey } }, update: {}, create: { projectId, sourceType, idempotencyKey } });
   }
   async listBatches(userId: string, projectId: string) { await this.project(userId, projectId); return this.db.importBatch.findMany({ where: { projectId }, include: { items: true }, orderBy: { createdAt: 'desc' } }); }
+  async listBatchStatuses(userId: string, projectId: string) {
+    await this.project(userId, projectId);
+    return this.db.importBatch.findMany({ where: { projectId, sourceType: 'drive' }, select: { id: true, status: true } });
+  }
   async importGeneratedImage(userId: string, projectId: string, raw: { catalogCode?: string; variant?: string; prompt?: string; description?: string; idempotencyKey?: string }, file: Express.Multer.File) {
     const project = await this.project(userId, projectId, 'EDITOR');
     if (!file?.buffer || file.size > Number(process.env.MAX_UPLOAD_MB || 50) * 1048576) throw new BadRequestException('Thiếu ảnh hoặc ảnh quá lớn');
@@ -264,7 +287,7 @@ export class StudioService {
     const firebasePath = await this.firebase.uploadImage({ projectId: item.batch.projectId, itemId, logicalId: item.logicalId, type: item.type, fileName: file.originalname || `${item.logicalId}.png`, bytes: b, mime, checksum, catalog: typeof metadata.catalogCode === 'string' ? metadata.catalogCode : undefined, prompt: typeof metadata.prompt === 'string' ? metadata.prompt : undefined, description: typeof metadata.description === 'string' ? metadata.description : undefined });
     return this.db.importItem.update({ where: { id: itemId }, data: { storageKey: key, mediaState: 'READY', error: null, contentSha: sha256(item.contentSha + checksum), normalizedData: { ...metadata, ...(firebasePath ? { firebasePath } : {}) } as Prisma.InputJsonValue } });
   }
-  async reviewItem(userId: string, itemId: string, action: 'approve'|'reject') {
+  async reviewItem(userId: string, itemId: string, action: 'approve'|'reject', supersedeNewer = false) {
     const item = await this.db.importItem.findUnique({ where: { id: itemId }, include: { batch: true } }); if (!item) throw new NotFoundException();
     await this.project(userId, item.batch.projectId, 'REVIEWER');
     if (item.reviewStatus !== 'PENDING') throw new ConflictException('Item already reviewed');
@@ -298,27 +321,38 @@ export class StudioService {
       if (!asset) asset = await tx.asset.create({ data: { projectId: item.batch.projectId, logicalId: groupId, type: type as AssetType, name: groupName }, include: { versions: { orderBy: { versionNo: 'desc' }, take: 1 } } });
       if (asset.type !== type) throw new ConflictException('Asset type conflict');
       const replaceVersionId = (item.batch.sourceType === 'ai' || item.batch.sourceType === 'mcp' && metadata.source === 'chatgpt-work-replacement') && typeof metadata.replaceVersionId === 'string' ? metadata.replaceVersionId : null;
+      const slot = (value: { versionNo: number; metadata: Prisma.JsonValue }) => {
+        const info = value.metadata && typeof value.metadata === 'object' && !Array.isArray(value.metadata) ? value.metadata as Record<string, unknown> : {};
+        return typeof info.fileName === 'string' && info.fileName || typeof info.imageName === 'string' && info.imageName || `${asset.logicalId}-${value.versionNo}.png`;
+      };
+      let replacementSourceIds: string[] = [];
+      let replacementSlot: string | null = null;
+      let hasNewerInSlot = false;
+      let latestInSlotVersionNo = 0;
       if (replaceVersionId) {
-        const original = await tx.assetVersion.findUnique({ where: { id: replaceVersionId }, select: { assetId: true, storageKey: true, versionNo: true, metadata: true } });
+        const original = await tx.assetVersion.findUnique({ where: { id: replaceVersionId }, select: { id: true, assetId: true, storageKey: true, versionNo: true, metadata: true } });
         if (!original?.storageKey || original.assetId !== asset.id) throw new ConflictException('Phiên bản ảnh cần thay không còn thuộc asset này');
         if (replacementItem && metadata.targetAssetId !== asset.id) throw new ConflictException('Asset đích không khớp ảnh được tải lên');
-        const slot = (value: { versionNo: number; metadata: Prisma.JsonValue }) => {
-          const info = value.metadata && typeof value.metadata === 'object' && !Array.isArray(value.metadata) ? value.metadata as Record<string, unknown> : {};
-          return typeof info.fileName === 'string' && info.fileName || typeof info.imageName === 'string' && info.imageName || `${asset.logicalId}-${value.versionNo}.png`;
-        };
-        const newer = await tx.assetVersion.findMany({ where: { assetId: asset.id, versionNo: { gt: original.versionNo } }, select: { versionNo: true, metadata: true } });
-        if (newer.some(version => slot(version) === slot(original))) throw new ConflictException('Ảnh này đã có phiên bản mới hơn; tải lại bộ asset trước khi thay thế');
+        replacementSlot = slot(original);
+        const newer = await tx.assetVersion.findMany({ where: { assetId: asset.id, versionNo: { gt: original.versionNo } }, select: { id: true, versionNo: true, metadata: true } });
+        const newerInSlot = newer.filter(version => slot(version) === replacementSlot);
+        hasNewerInSlot = newerInSlot.length > 0;
+        latestInSlotVersionNo = Math.max(original.versionNo, ...newerInSlot.map(version => version.versionNo));
+        if (hasNewerInSlot && !supersedeNewer) throw new ConflictException('Ảnh này đã có phiên bản mới hơn; chọn duyệt thay ảnh hiện hành nếu muốn dùng bản nháp này');
+        replacementSourceIds = supersedeNewer ? [original.id, ...newerInSlot.map(version => version.id)] : [original.id];
       }
       const last = asset.versions[0];
-      const duplicate = await tx.assetVersion.findFirst({ where: { assetId: asset.id, sha256: item.contentSha }, select: { id: true, versionNo: true } });
-      let approvedVersionId = duplicate?.id;
-      if (!duplicate) {
+      const duplicate = await tx.assetVersion.findFirst({ where: { assetId: asset.id, sha256: item.contentSha }, select: { id: true, versionNo: true, metadata: true } });
+      const createVersion = !duplicate || !!replaceVersionId && (slot(duplicate) !== replacementSlot || supersedeNewer && hasNewerInSlot && duplicate.versionNo < latestInSlotVersionNo);
+      let approvedVersionId = createVersion ? undefined : duplicate?.id;
+      if (createVersion) {
         const v = await tx.assetVersion.create({ data: { assetId: asset.id, versionNo: (last?.versionNo || 0) + 1, metadata: metadata as Prisma.InputJsonValue, markdown: item.markdown, storageKey: item.storageKey, sha256: item.contentSha, sourceKind: item.batch.sourceType, sourceItemId: item.id } });
         approvedVersionId = v.id;
         await tx.asset.update({ where: { id: asset.id }, data: { masterVersionId: v.id, name: groupName } });
       }
-      if (replaceVersionId && approvedVersionId && replaceVersionId !== approvedVersionId) {
-        await this.repointVersion(tx, asset.id, replaceVersionId, approvedVersionId, staleTakeKeys);
+      if (replaceVersionId && approvedVersionId) {
+        for (const sourceId of replacementSourceIds) if (sourceId !== approvedVersionId) await this.repointVersion(tx, asset.id, sourceId, approvedVersionId, staleTakeKeys);
+        if (supersedeNewer && !createVersion) await tx.asset.update({ where: { id: asset.id }, data: { masterVersionId: approvedVersionId } });
       }
       if (approvedVersionId && item.storageKey && typeof metadata.catalogCode === 'string' && typeof metadata.fileName === 'string') {
         const references = await tx.sceneReference.findMany({ where: { design: { projectId: item.batch.projectId, code: metadata.catalogCode }, fileName: metadata.fileName, role: { not: 'voice' } } });
@@ -328,7 +362,7 @@ export class StudioService {
         }
       }
       await tx.importItem.update({ where: { id: itemId }, data: { reviewStatus: 'APPROVED', type, normalizedData: metadata as Prisma.InputJsonValue } });
-      return { assetId: asset.id, versionNo: duplicate?.versionNo || (last?.versionNo || 0) + 1 };
+      return { assetId: asset.id, versionNo: createVersion ? (last?.versionNo || 0) + 1 : duplicate!.versionNo };
     }, { timeout: 30000 });
     await this.cleanupStaleTakes(staleTakeKeys);
     return result;
@@ -397,11 +431,11 @@ export class StudioService {
     for (const item of items) await this.reviewItem(userId, item.id, 'approve');
     return { approved: items.length, remaining: await this.db.importItem.count({ where: { batchId, reviewStatus: 'PENDING', mediaState: 'READY' } }) };
   }
-  async reviewItems(userId: string, projectId: string, raw: { itemIds?: string[]; action?: 'approve' | 'reject' }) {
+  async reviewItems(userId: string, projectId: string, raw: { itemIds?: string[]; action?: 'approve' | 'reject'; supersedeNewer?: boolean }) {
     await this.project(userId, projectId, 'REVIEWER');
     if (!Array.isArray(raw?.itemIds)) throw new BadRequestException('itemIds phải là danh sách');
     const ids = [...new Set(raw.itemIds)];
-    if (!['approve', 'reject'].includes(raw?.action || '') || !ids.length || ids.length > 100 || ids.some(id => typeof id !== 'string' || !id.trim())) throw new BadRequestException('Chọn 1–100 ảnh và hành động approve/reject');
+    if (!['approve', 'reject'].includes(raw?.action || '') || !ids.length || ids.length > 100 || ids.some(id => typeof id !== 'string' || !id.trim()) || (raw.supersedeNewer !== undefined && typeof raw.supersedeNewer !== 'boolean') || (raw.supersedeNewer && raw.action !== 'approve')) throw new BadRequestException('Chọn 1–100 ảnh và hành động approve/reject');
     const items = await this.db.importItem.findMany({ where: { id: { in: ids }, batch: { projectId } }, select: { id: true, reviewStatus: true, mediaState: true } });
     if (items.length !== ids.length) throw new NotFoundException('Có ảnh không thuộc dự án này');
     const succeeded: string[] = [], failed: { id: string; message: string }[] = [];
@@ -411,7 +445,7 @@ export class StudioService {
         failed.push({ id, message: item.reviewStatus !== 'PENDING' ? 'Ảnh đã được xử lý' : 'Thiếu tệp ảnh' });
         continue;
       }
-      try { await this.reviewItem(userId, id, raw.action!); succeeded.push(id); }
+      try { await this.reviewItem(userId, id, raw.action!, raw.supersedeNewer === true); succeeded.push(id); }
       catch (error) { failed.push({ id, message: error instanceof Error ? error.message : 'Không thể xử lý ảnh' }); }
     }
     return { succeeded, failed };

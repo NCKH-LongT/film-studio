@@ -10,7 +10,7 @@ async function request(path, token, body, method = 'GET') {
   const response = await fetch(`${base}/v1/${path}`, { method, headers, body: body === undefined ? undefined : body instanceof FormData ? body : JSON.stringify(body) });
   return { status: response.status, data: await response.json().catch(() => null) };
 }
-const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lD8AAAAASUVORK5CYII=', 'base64');
+const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAEUlEQVQImWP4z8DwH4QZYAwAR8oH+Xm0fdIAAAAASUVORK5CYII=', 'base64');
 const formFor = (fields, fileName) => {
   const form = new FormData();
   for (const [key, value] of Object.entries(fields)) form.set(key, value);
@@ -26,6 +26,9 @@ const project = await request('projects', token, { workspaceId: me.data.membersh
 assert.equal(project.status, 201);
 const projectId = project.data.id;
 const batch = await request(`projects/${projectId}/imports`, token, { sourceType: 'web', idempotencyKey: `album-flow-${Date.now()}` }, 'POST');
+const importStatus = await request(`projects/${projectId}/import-status`, token);
+assert.equal(importStatus.status, 200);
+assert.deepEqual(importStatus.data, []);
 const item = await request(`imports/batches/${batch.data.id}/items`, token, { logicalId: 'CHAR_FLOW_001', name: 'Flow Hero', type: 'CHARACTER', markdown: 'Original fictional hero', metadata: { fileName: 'Flow Hero.png', imageName: 'Flow Hero', variant: 'default' }, requiresBinary: true }, 'POST');
 assert.equal(item.status, 201, JSON.stringify(item.data));
 const uploaded = await request(`imports/items/${item.data.id}/upload`, token, formFor({}, 'Flow Hero.png'), 'POST');
@@ -36,6 +39,10 @@ const first = await request(`projects/${projectId}/assets`, token);
 assert.equal(first.data.length, 1);
 const assetId = first.data[0].id;
 const sourceVersionId = first.data[0].versions[0].id;
+const thumb = await fetch(`${base}/v1/assets/versions/${sourceVersionId}/media?size=thumb`, { headers: { authorization: `Bearer ${token}` } });
+assert.equal(thumb.status, 200);
+assert.match(thumb.headers.get('content-type') || '', /image\/webp/);
+assert.ok((await thumb.arrayBuffer()).byteLength > 0);
 const plan = await request(`projects/${projectId}/assets/${assetId}/regeneration-plan`, token);
 assert.equal(plan.status, 200, JSON.stringify(plan.data));
 assert.equal(plan.data.images.length, 1);
@@ -88,7 +95,14 @@ if (process.env.DATABASE_URL) {
     assert.equal(finalPlan.data.images.length, 2);
   } finally { await db.$disconnect(); }
 }
+const staleAgain = await request(`projects/${projectId}/assets/${assetId}/replacements`, token, formFor({ replaceVersionId: sourceVersionId, prompt: 'Second stale replacement', idempotencyKey: `stale-again-${Date.now()}` }, 'stale-again.png'), 'POST');
+assert.equal(staleAgain.status, 201, JSON.stringify(staleAgain.data));
+const superseded = await request(`projects/${projectId}/imports/review`, token, { itemIds: [stale.data.itemId, staleAgain.data.itemId], action: 'approve', supersedeNewer: true }, 'POST');
+assert.equal(superseded.status, 201, JSON.stringify(superseded.data));
+assert.equal(superseded.data.succeeded.length, 2, JSON.stringify(superseded.data));
+const supersededAssets = await request(`projects/${projectId}/assets`, token);
+assert.equal(supersededAssets.data[0].versions[0].sourceItemId, staleAgain.data.itemId);
 const other = await request('auth/register', null, { email: `album-other-${Date.now()}@example.test`, password: 'safe-test-password', workspaceName: 'Other' }, 'POST');
 const denied = await request(`projects/${projectId}/assets/${assetId}/regeneration-plan`, other.data.accessToken);
 assert.equal(denied.status, 403);
-console.log(JSON.stringify({ ok: true, projectId, assetId, checks: ['album plan', 'PNG replacement', 'review repins asset', 'history preserved', 'stale replacement rejected', 'album batch grouping', 'cross workspace denied'] }));
+console.log(JSON.stringify({ ok: true, projectId, assetId, checks: ['album plan', 'PNG replacement', 'review repins asset', 'history preserved', 'stale replacement rejected then explicitly superseded', 'album batch grouping', 'cross workspace denied'] }));

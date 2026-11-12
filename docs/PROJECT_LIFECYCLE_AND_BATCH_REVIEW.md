@@ -4,6 +4,7 @@
 
 - **Xóa dự án:** chủ workspace mở phim → **Xóa dự án**, nhập chính xác tên phim rồi xác nhận. Dashboard hiển thị **Hoàn tất xóa** nếu lần dọn trước bị ngắt. Đây là thao tác xóa vĩnh viễn trong Film Studio; tệp gốc trong Google Drive không bị sửa.
 - **Duyệt ảnh:** **Review Inbox → Chờ duyệt** xếp ảnh thành **Nhân vật / Bối cảnh / Props / Khác**, rồi gom theo mã asset hoặc bộ ảnh. Có thể duyệt từng ảnh, **Duyệt nhóm**, hoặc **Chọn ảnh sẵn sàng** để duyệt nhiều nhóm. Chọn **Loại asset** để thu hẹp danh sách. Ảnh thiếu file hoặc có lỗi tải không được chọn để duyệt; tải lại file hoặc retry batch Drive trước khi duyệt.
+- **Ảnh nháp cũ:** Nếu duyệt báo “Ảnh này đã có phiên bản mới hơn”, mục lỗi vẫn được chọn. Bấm **Duyệt thay bản hiện hành** và xác nhận để dùng chính ảnh nháp đó thay phiên bản đang dùng cùng tên. Hệ thống chuyển các liên kết cảnh/shot của ảnh cũ sang phiên bản vừa duyệt và đánh dấu đầu ra liên quan cần tạo lại. Chỉ dùng khi ảnh nháp thật sự là ảnh muốn giữ; có thể xóa nháp hoặc tạo lại bộ ảnh theo phiên bản mới nhất nếu không muốn thay. API batch hỗ trợ `supersedeNewer: true` với `action: "approve"`; mặc định vẫn từ chối bản nháp cũ để tránh ghi đè ngoài ý muốn.
 - **Xử lý ảnh lỗi:** bộ lọc **Ảnh lỗi / thiếu file** cho thấy các mục chưa duyệt bị lỗi tải hoặc không có binary; có thể **Xóa lỗi** trong một nhóm hoặc xóa toàn bộ mục lỗi đang hiện. Web hỏi xác nhận và chia tối đa 100 ID mỗi yêu cầu. Batch `FAILED` chưa tạo ảnh vẫn hiện trong bộ lọc này và có nút **Xóa batch lỗi**. Xóa các mục lỗi trong batch Drive không sửa thư mục gốc; nếu cần tải lại, nên dùng **Google Drive → Retry** trước khi xóa mục lỗi.
 - **Xóa ảnh nháp:** EDITOR hoặc OWNER bấm **Xóa nháp** trên item chưa duyệt; tệp MinIO tương ứng cũng bị xóa. Ảnh đã duyệt là `AssetVersion` bất biến nên không xóa riêng bằng nút này.
 - **Duyệt kịch bản:** **Script Studio** cho chọn nhiều tập và duyệt cùng lúc. Mỗi lần duyệt lưu phiên bản tập bất biến chứa toàn bộ cảnh và shot hiện tại. Scene và shot không có trạng thái duyệt độc lập; vì vậy chọn tập là cách duyệt hàng loạt cảnh và shot. Duyệt lại snapshot không đổi không tạo version trùng.
@@ -24,6 +25,8 @@ Review Inbox có các mục con **Chờ duyệt**, **Google Drive**, **Tải t�
 | Xóa cảnh hoặc shot nháp | `DELETE /scenes/:id`, `DELETE /shots/:id` | EDITOR trở lên |
 
 Mỗi batch ảnh nhận tối đa 100 ID, batch tập tối đa 24 ID. API kiểm tra tất cả ID thuộc đúng project trước khi xử lý; kết quả trả `succeeded` và `failed` cho từng ID. Web tự chia danh sách ảnh dài thành các nhóm 100 ID. MCP không có các công cụ xóa hoặc duyệt.
+
+Các lưới ảnh dùng thumbnail WebP 320 px; bấm ảnh để xem bản gốc. Thumbnail ảnh đã duyệt được cache riêng trong trình duyệt 5 phút, ảnh nháp luôn tải mới. Khi đang nhập Drive, web chỉ thăm dò trạng thái batch mỗi 5 giây ở tab đang mở và nạp lại asset một lần khi hoàn tất.
 
 ## Vòng đời xóa
 

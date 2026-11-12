@@ -96,7 +96,7 @@ export function AssetLibrary({ projectId, assets, onAdd, onRegenerate, onOpenAi 
         {members.length ? <div className="asset-grid">{members.map(asset => <article className="asset-card asset-album" key={asset.id}>
           <div className="asset-album-head"><div><small>{asset.type}</small><h3>{asset.name}</h3><p>{currentVersions(asset).length} ảnh hiện hành · {asset.logicalId}</p></div>{onRegenerate && ['CHARACTER', 'PROP', 'LOCATION'].includes(asset.type) && <button className="outline" type="button" disabled={albumBusy} onClick={() => void openAlbum(asset)}>Tạo lại bộ ảnh</button>}</div>
           <div className="asset-thumbnails">{currentVersions(asset).map(version => <button className="asset-thumbnail" key={version.id} onClick={() => setSelected({ asset, version })} aria-label={`Xem ${meta(version, 'imageName') || asset.name}`}>
-            <span className="asset-thumbnail-image">{version.storageKey ? <img src={imageUrl(version)} alt={meta(version, 'imageName') || asset.name} loading="lazy" /> : <span>✦</span>}</span>
+            <span className="asset-thumbnail-image">{version.storageKey ? <img src={`${imageUrl(version)}?size=thumb`} alt={meta(version, 'imageName') || asset.name} loading="lazy" decoding="async" /> : <span>✦</span>}</span>
             <strong>{meta(version, 'imageName') || (asset.versions.length > 1 ? `Bản ${version.versionNo}` : asset.name)}</strong>
             <small>{meta(version, 'sceneHint') || `Version ${version.versionNo}`}</small>
             <small>{usage(version)}</small>

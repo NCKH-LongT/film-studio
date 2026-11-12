@@ -18,7 +18,8 @@ async function proxy(req: NextRequest, ctx: { params: Promise<{ path: string[] }
       upstream = await fetch(target, { method: req.method, headers, body, cache: 'no-store' });
     }
   }
-  const out = new NextResponse(upstream.body, { status: upstream.status, headers: { 'content-type': upstream.headers.get('content-type') || 'application/json' } });
+  const media = req.method === 'GET' && upstream.ok && path.at(-1) === 'media' && (path[0] === 'assets' || path[0] === 'imports');
+  const out = new NextResponse(upstream.body, { status: upstream.status, headers: { 'content-type': upstream.headers.get('content-type') || 'application/json', 'cache-control': media ? upstream.headers.get('cache-control') || 'private, no-store' : 'private, no-store', ...(media ? { vary: 'Cookie' } : {}) } });
   if (newTokens) {
     out.cookies.set('film_access', newTokens.accessToken, { httpOnly: true, sameSite: 'lax', secure: process.env.NODE_ENV === 'production', maxAge: 900, path: '/' });
     out.cookies.set('film_refresh', newTokens.refreshToken, { httpOnly: true, sameSite: 'lax', secure: process.env.NODE_ENV === 'production', maxAge: 30 * 86400, path: '/' });

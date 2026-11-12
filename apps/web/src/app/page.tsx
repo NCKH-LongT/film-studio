@@ -52,11 +52,30 @@ export default function Home() {
     setSelected(project); setBatches(imports); setAssets(library);
   }, []);
   useEffect(() => { if (selected?.id && !selected.deletingAt) void loadProject(selected.id).catch(cause => setError(String(cause))); }, [selected?.id, selected?.deletingAt, loadProject]);
+  const activeDriveBatchIds = batches.filter(batch => batch.sourceType === 'drive' && ['QUEUED', 'PROCESSING'].includes(batch.status)).map(batch => batch.id).join(',');
   useEffect(() => {
-    if (!selected?.id || !batches.some(batch => batch.sourceType === 'drive' && ['QUEUED', 'PROCESSING'].includes(batch.status))) return;
-    const timer = window.setInterval(() => { void loadProject(selected.id).catch(() => undefined); }, 3000);
-    return () => window.clearInterval(timer);
-  }, [selected?.id, batches, loadProject]);
+    if (!selected?.id || !activeDriveBatchIds) return;
+    const projectId = selected.id;
+    let cancelled = false;
+    let timer: number;
+    const poll = async () => {
+      try {
+        if (!document.hidden) {
+          const statuses = await api<{ id: string; status: string }[]>(`projects/${projectId}/import-status`);
+          if (cancelled) return;
+          const stillActive = statuses.some(batch => activeDriveBatchIds.split(',').includes(batch.id) && ['QUEUED', 'PROCESSING'].includes(batch.status));
+          if (!stillActive) {
+            const [project, imports, library] = await Promise.all([api<Project>(`projects/${projectId}`), api<Batch[]>(`projects/${projectId}/imports`), api<Asset[]>(`projects/${projectId}/assets`)]);
+            if (!cancelled) { setSelected(project); setBatches(imports); setAssets(library); }
+            return;
+          }
+        }
+      } catch { /* A later poll can recover from a transient network error. */ }
+      if (!cancelled) timer = window.setTimeout(() => void poll(), 5000);
+    };
+    timer = window.setTimeout(() => void poll(), 5000);
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [selected?.id, activeDriveBatchIds]);
   const run = async (action: () => Promise<void>) => { setBusy(true); setError(''); try { await action(); } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); } finally { setBusy(false); } };
   const authenticate = () => run(async () => {
     const response = await fetch('/api/auth/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email, password }) });
