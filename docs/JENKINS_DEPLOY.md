@@ -18,6 +18,36 @@ Chỉ cần một Secret File `.env`. Nếu có `POSTGRES_PASSWORD` hoặc `FILM
 
 File `.env` local có thể dùng làm mẫu cho Secret File, nhưng hãy đặt `FRONTEND_URL` thành địa chỉ web thật và thay các secret development. Có thể kiểm tra file trước khi deploy bằng `FILM_PROD_ENV_FILE=/path/to/production.env bash scripts/deploy-local.sh --check`; lệnh này chỉ kiểm tra cấu hình trong thư mục tạm, không khởi động container.
 
+### Firebase Admin SDK trên production
+
+Pipeline hiện dùng **một** Jenkins Secret File `filmstudio-prod-env`. API nhận `FIREBASE_STORAGE_BUCKET` và `FIREBASE_SERVICE_ACCOUNT_JSON_BASE64` từ `.env` này rồi khởi tạo Firebase Admin SDK. Jenkins chép `.env` tới `~/film-studio/.env` với quyền `0600`; không cần chép JSON gốc vào image/container hoặc tạo credential thứ hai. Bucket là tên trong Firebase Console → Storage, không có tiền tố `gs://`. Tệp JSON service account phải giữ ngoài Git.
+
+Trên máy có JSON, lấy **bản `.env` production đang dùng trong Jenkins** làm tệp đầu vào (không dùng nhầm `.env` development). Đặt `FIREBASE_STORAGE_BUCKET=...` trong tệp đó, rồi tạo bản mới mà không in khóa ra terminal:
+
+```bash
+python3 - /path/to/current-production.env \
+  /path/to/ai-film-34f74-firebase-adminsdk-fbsvc-a6f4291b97.json \
+  /path/to/production-with-firebase.env <<'PY'
+import base64, json, os, sys
+from pathlib import Path
+source, key, output = map(Path, sys.argv[1:4])
+account = json.loads(key.read_text())
+if account.get('type') != 'service_account' or not account.get('private_key'):
+    raise SystemExit('JSON không phải service account hợp lệ')
+lines = source.read_text().splitlines()
+if not any(line.startswith('FIREBASE_STORAGE_BUCKET=') and line.split('=', 1)[1] for line in lines):
+    raise SystemExit('Cần FIREBASE_STORAGE_BUCKET trong production .env')
+lines = [line for line in lines if not line.startswith('FIREBASE_SERVICE_ACCOUNT_JSON_BASE64=')]
+lines.append('FIREBASE_SERVICE_ACCOUNT_JSON_BASE64=' + base64.b64encode(key.read_bytes()).decode('ascii'))
+fd = os.open(output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+with os.fdopen(fd, 'w') as file:
+    file.write('\n'.join(lines) + '\n')
+print('Đã tạo tệp production mới, quyền 0600:', output)
+PY
+```
+
+Trong Jenkins, cập nhật Secret File credential **cùng ID `filmstudio-prod-env`** bằng `production-with-firebase.env`, chạy Build Now. Stage **Validate production config** kiểm tra cặp bucket/key và định dạng JSON trước khi khởi động container. Sau deploy, kiểm tra mà không in khóa: `docker exec filmstudio-prod-api-1 node -e 'console.log({bucket:process.env.FIREBASE_STORAGE_BUCKET,keyLoaded:!!process.env.FIREBASE_SERVICE_ACCOUNT_JSON_BASE64})'`. Ảnh đã nhập trước khi bật Firebase vẫn ở MinIO; cấu hình credential chỉ tác động đến các lượt tải ảnh mới.
+
 Pipeline ép `ENABLE_PAID_PROVIDERS=false` và `MCP_LOCAL_DEV=false`; gateway MCP OAuth dùng `FRONTEND_URL` làm HTTPS issuer, Redis đang có và tài khoản Film Studio, không cần credential OAuth mới. Việc cung cấp API key trong `.env` không tự bật các cuộc gọi tính phí. Không dùng `.env.example` làm production secret.
 
 ## Điều kiện trên server
