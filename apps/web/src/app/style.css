@@ -128,6 +128,13 @@
 .video-option-grid .video-option-check { display: flex; align-items: center; gap: 8px; min-height: 38px; }
 .video-option-grid .video-option-check input { flex: none; }
 .video-job-status { margin-top: 12px; overflow-wrap: anywhere; }
+.video-rejected-refs { border: 1px solid #804750; background: #38272b; border-radius: 8px; padding: 12px; margin-top: 10px; }
+.video-rejected-refs ul { padding-left: 20px; }
+.video-rejected-refs a, .job-reference-images a { color: #e8c394; }
+.job-reference-images ol { padding-left: 24px; overflow-wrap: anywhere; }
+.job-reference-images li { margin: 8px 0; }
+.job-reference-images li.rejected { color: #efa8a8; }
+.job-reference-images li strong { display: block; font-size: 11px; }
 .catalog-ref-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 10px; margin: 14px 0; }
 .catalog-ref-grid div { border: 1px solid #34393d; border-radius: 8px; padding: 6px; overflow-wrap: anywhere; }
 .catalog-ref-grid img { display: block; width: 100%; height: 100px; object-fit: contain; }

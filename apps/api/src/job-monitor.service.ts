@@ -61,9 +61,18 @@ export class JobMonitorService {
       work = { clips: tracks?.clips?.length || 0, aspectRatio: render?.timelineVersion.aspectRatio, fps: render?.timelineVersion.fps, durationSec: render?.durationSec };
     } else if (kind === 'generation') {
       const generation = await this.db.generationJob.findUnique({ where: { id: jobId }, select: { workflow: true, provider: true, model: true, targetType: true, targetId: true, providerJobId: true, estimatedCost: true, actualCost: true, input: true } });
-      const selected = generation?.input && typeof generation.input === 'object' && !Array.isArray(generation.input) ? (generation.input as Record<string, unknown>).options : null;
+      const input = generation?.input && typeof generation.input === 'object' && !Array.isArray(generation.input) ? generation.input as Record<string, unknown> : {};
+      const selected = input.options;
       const options = selected && typeof selected === 'object' && !Array.isArray(selected) ? selected as Record<string, unknown> : {};
-      work = { workflow: generation?.workflow, provider: generation?.provider, model: generation?.model, targetType: generation?.targetType, targetId: generation?.targetId, ...options, canResume: job.status === 'FAILED' && !!generation?.providerJobId, estimatedCost: generation?.estimatedCost, actualCost: generation?.actualCost };
+      const imageIds = generation?.targetType === 'video' && Array.isArray(input.imageVersionIds) ? input.imageVersionIds.filter((value): value is string => typeof value === 'string') : [];
+      const versions = imageIds.length ? await this.db.assetVersion.findMany({ where: { id: { in: imageIds }, asset: { projectId } }, select: { id: true, metadata: true, asset: { select: { name: true } } } }) : [];
+      const byId = new Map(versions.map(version => [version.id, version]));
+      const referenceImages = imageIds.map((id, index) => {
+        const version = byId.get(id);
+        const metadata = version?.metadata && typeof version.metadata === 'object' && !Array.isArray(version.metadata) ? version.metadata as Record<string, unknown> : {};
+        return { contentIndex: index + 1, assetVersionId: id, fileName: typeof metadata.fileName === 'string' ? metadata.fileName : version?.asset.name || 'Ảnh đã duyệt' };
+      });
+      work = { workflow: generation?.workflow, provider: generation?.provider, model: generation?.model, targetType: generation?.targetType, targetId: generation?.targetId, ...options, referenceImages, canResume: job.status === 'FAILED' && !!generation?.providerJobId, estimatedCost: generation?.estimatedCost, actualCost: generation?.actualCost };
     }
     return { ...job, stage: trace.events.at(-1)?.stage || job.stage || null, progress: trace.events.at(-1)?.progress ?? job.progress ?? (job.status === 'READY' ? 100 : 0), work, ...trace };
   }

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { downloadProviderVideo, generatePaidVideo } from '../apps/media-worker/src/video-providers';
-import { bytePlusVideoCapabilities, paidVideoOptionsSchema, type PaidVideoOptions } from '../packages/schemas/src/video-options';
+import { bytePlusVideoCapabilities, paidVideoOptionsSchema, seedanceRejectedImageIndexes, type PaidVideoOptions } from '../packages/schemas/src/video-options';
 
 const image = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0]);
 const original = { paid: process.env.ENABLE_PAID_PROVIDERS, viggle: process.env.VIGGLE_API_KEY, kling: process.env.KLING_API_KEY, seedance: process.env.SEEDANCE_API_KEY, bytePlus: process.env.BYTEPLUS_API_KEY };
@@ -77,6 +77,11 @@ describe('paid video provider adapters', () => {
     expect(bytePlusVideoCapabilities('dreamina-seedance-2-0-fast-260128')?.resolutions).toEqual(['480p', '720p']);
     expect(bytePlusVideoCapabilities('dreamina-seedance-2-5-260628')?.maxImages).toBe(30);
     expect(bytePlusVideoCapabilities('other-model')).toBeNull();
+  });
+
+  it('maps ModelArk content positions to the submitted reference image order', () => {
+    expect(seedanceRejectedImageIndexes("The input image 'content[1]' 'content[4]' 'content[5]' 'content[7]' may contain real person")).toEqual([1, 4, 5, 7]);
+    expect(seedanceRejectedImageIndexes('Provider HTTP 400: invalid resolution at content[1]')).toEqual([]);
   });
 
   it('uploads all selected Viggle reference images without first or last frame fields', async () => {

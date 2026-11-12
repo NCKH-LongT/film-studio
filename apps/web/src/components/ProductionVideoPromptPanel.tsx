@@ -1,6 +1,6 @@
 'use client';
 import { useCallback, useEffect, useState } from 'react';
-import { bytePlusVideoCapabilities, bytePlusVideoModels, type PaidVideoOptions } from '@film/schemas';
+import { bytePlusVideoCapabilities, bytePlusVideoModels, seedanceRejectedImageIndexes, type PaidVideoOptions } from '@film/schemas';
 
 type Reference = { id: string; code: string; name: string; fileName: string; role: string; assetVersionId: string | null };
 type Asset = { id: string; logicalId: string; name: string; versions: { id: string; versionNo: number; storageKey?: string | null; metadata?: Record<string, unknown> | null }[] };
@@ -8,7 +8,7 @@ type MapScene = { id: string; number: string; references: Reference[] };
 type ProductionMap = { episodes: { scenes: MapScene[] }[] } | null;
 type Package = { provider: string; workflow: string; prompt: string; docs: string; guidance: string; attachments: Reference[]; firstFrameAssetVersionId: string | null; submissionImageIds: string[]; availableImageIds: string[]; maxReferenceImages: number; durationSec: number; aspectRatio: string; providerModel: string; missingPrerequisites: string[]; readyForManualHandoff: boolean; automaticSubmissionAvailable: boolean; providerConfigured: boolean; paidEnabled: boolean };
 type Take = { id: string; status: string; createdAt: string; durationSec?: number | null };
-type Job = { id: string; status: string; stage: string | null; progress: number; error?: string | null; work?: { canResume?: boolean; estimatedCost?: string | null } };
+type Job = { id: string; status: string; stage: string | null; progress: number; error?: string | null; work?: { canResume?: boolean; provider?: string; estimatedCost?: string | null; referenceImages?: { contentIndex: number; assetVersionId: string; fileName: string }[] } };
 
 function initialOptions(provider: PaidVideoOptions['provider'], seconds: number, ratio: string, model = '', hasReferences = false): PaidVideoOptions {
   const duration = Number.isFinite(seconds) ? Math.round(seconds) : 5;
@@ -46,6 +46,8 @@ export function ProductionVideoPromptPanel({ projectId, sceneId, shots, assets, 
   useEffect(() => { setTakes([]); setJob(null); setConfirmed(false); void loadTakes(shotId); }, [shotId, loadTakes]);
   useEffect(() => { if (!shotId) return; const timer = setInterval(() => { void loadTakes(shotId); if (job && ['QUEUED','PROCESSING'].includes(job.status)) void fetch(`/api/studio/projects/${projectId}/monitor/jobs/generation/${job.id}`).then(response => response.ok ? response.json() : null).then(value => { if (value) { setJob(value); if (['FAILED','READY'].includes(value.status)) setStatus(''); } }).catch(() => {}); }, 4000); return () => clearInterval(timer); }, [shotId, projectId, job?.id, job?.status, loadTakes]);
   const scene = map?.episodes.flatMap(episode => episode.scenes).find(item => item.id === sceneId);
+  const rejectedIndexes = job?.work?.provider === 'seedance' && job.error ? seedanceRejectedImageIndexes(job.error) : [];
+  const rejectedImages = job?.work?.referenceImages?.filter(item => rejectedIndexes.includes(item.contentIndex)) || [];
   if (!map && !error) return <div className="script-subsection production-prompt"><h4>Bản đồ ảnh</h4><p className="muted">Lưu bộ prompt ảnh trong AI Studio, rồi tạo bản đồ để gắn ảnh vào cảnh.</p><button className="outline" disabled={busy} onClick={() => void resolve()}>Tạo / kiểm tra bản đồ ảnh</button>{status && <p role="status">{status}</p>}</div>;
   async function generate() {
     if (!shotId) return;
@@ -156,7 +158,13 @@ export function ProductionVideoPromptPanel({ projectId, sceneId, shots, assets, 
       {pack.providerConfigured && !pack.paidEnabled && <p className="muted">Cần bật ENABLE_PAID_PROVIDERS=true trên server để gửi job có phí.</p>}
       {pack.automaticSubmissionAvailable && <div className="video-submit"><label><input type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} /> Tôi xác nhận gửi job có thể phát sinh phí tới {pack.provider}.</label><button className="primary" disabled={busy || !confirmed || !selectedImages.length || !promptDraft.trim()} onClick={() => void submit()}>Tạo video từ ảnh và prompt</button></div>}
     </div>}
-    {job && <div role="status" className="video-job-status">Job {job.id} · {job.status} · {job.stage || 'QUEUED'} · {job.progress || 0}% {job.error && <span className="error">{job.error}</span>}{job.work?.canResume && <button className="outline" disabled={busy} onClick={() => void resume()}>Theo dõi lại task cũ</button>}{job.status === 'FAILED' && !job.work?.canResume && <p>Chưa có task ID để theo dõi. Kiểm tra lịch sử provider trước khi tạo job mới.</p>}</div>}
+    {job && <div role="status" className="video-job-status">Job {job.id} · {job.status} · {job.stage || 'QUEUED'} · {job.progress || 0}% {job.error && <span className="error">{job.error}</span>}
+      {!!rejectedIndexes.length && <div className="video-rejected-refs"><p>ModelArk từ chối ảnh tham chiếu {rejectedIndexes.map(index => `#${index}`).join(', ')} vì có thể chứa người thật. <code>content[n]</code> tương ứng ảnh số n trong lần gửi này.</p>
+        {!!rejectedImages.length && <><ul>{rejectedImages.map(item => <li key={item.contentIndex}><a href={`/api/studio/assets/versions/${item.assetVersionId}/media`} target="_blank" rel="noopener noreferrer">Ảnh #{item.contentIndex}: {item.fileName} ↗</a></li>)}</ul><button className="outline" type="button" onClick={() => { const rejectedIds = new Set(rejectedImages.map(item => item.assetVersionId)); setSelectedImages(previous => previous.filter(id => !rejectedIds.has(id))); setConfirmed(false); setStatus('Đã bỏ ảnh bị từ chối khỏi lựa chọn hiện tại. Kiểm tra lại prompt và ảnh trước khi tạo job mới.'); }}>Bỏ các ảnh này khỏi lần gửi tiếp theo</button></>}
+        <p><a href="https://docs.byteplus.com/en/docs/ModelArk/seedance-portrait-asset-guide" target="_blank" rel="noopener noreferrer">Hướng dẫn ảnh chân dung được ModelArk chấp nhận ↗</a></p>
+      </div>}
+      {job.work?.canResume && <button className="outline" disabled={busy} onClick={() => void resume()}>Theo dõi lại task cũ</button>}{job.status === 'FAILED' && !job.work?.canResume && (rejectedIndexes.length ? <p>ModelArk từ chối trước khi tạo task ID. Kiểm tra ảnh và dùng quy trình ảnh chân dung được ModelArk hỗ trợ trước khi tạo job mới.</p> : <p>Chưa có task ID để theo dõi. Kiểm tra lịch sử provider trước khi tạo job mới.</p>)}
+    </div>}
     {!!takes.length && <div className="video-panel"><h4>Video đã tạo cho shot</h4>{takes.map(take => <div className="take-card" key={take.id}><video controls preload="metadata" src={`/api/studio/takes/${take.id}/media`} /><div><span className={`badge ${take.status.toLowerCase()}`}>{take.status}</span><small>{new Date(take.createdAt).toLocaleString()}{take.durationSec ? ` · ${take.durationSec.toFixed(1)} giây thực tế` : ''}</small>{take.status === 'PENDING' && <div className="review-actions"><button disabled={busy} onClick={() => void review(take.id, 'reject')}>Từ chối</button><button className="primary" disabled={busy} onClick={() => void review(take.id, 'approve')}>Duyệt take</button></div>}</div></div>)}</div>}
     {status && <p role="status">{status}</p>}{error && <p className="error" role="alert">{error}</p>}
   </div>;

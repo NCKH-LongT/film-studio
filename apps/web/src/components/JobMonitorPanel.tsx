@@ -1,10 +1,12 @@
 'use client';
 import { useEffect, useState } from 'react';
+import { seedanceRejectedImageIndexes } from '@film/schemas';
 
 type Kind = 'drive' | 'generation' | 'render' | 'extract';
 type Job = { id: string; kind: Kind; status: string; title: string; detail: string; createdAt: string; updatedAt?: string; stage?: string | null; progress: number; error?: string | null };
 type Event = { at: string; level: 'info' | 'warn' | 'error'; stage: string; message: string; progress?: number };
 type JobDetail = Job & { work: Record<string, unknown>; events: Event[]; expiresInSeconds: number };
+type VideoReference = { contentIndex: number; assetVersionId: string; fileName: string };
 const active = new Set(['QUEUED', 'PROCESSING']);
 const statusLabel: Record<string, string> = { QUEUED: 'Chờ chạy', PROCESSING: 'Đang chạy', READY: 'Hoàn tất', PARTIAL: 'Hoàn tất một phần', FAILED: 'Thất bại', REVIEW: 'Chờ duyệt', APPROVED: 'Đã duyệt', REJECTED: 'Đã từ chối' };
 const kindLabel: Record<Kind, string> = { drive: 'Drive', generation: 'AI / Video', render: 'Render', extract: 'Frame' };
@@ -54,6 +56,8 @@ export function JobMonitorPanel({ projectId }: { projectId: string }) {
   }, [projectId, selected, refreshTick]);
   const shown = filter === 'active' ? jobs.filter(job => active.has(job.status)) : jobs;
   const count = jobs.filter(job => active.has(job.status)).length;
+  const referenceImages = Array.isArray(detail?.work.referenceImages) ? detail.work.referenceImages as VideoReference[] : [];
+  const rejectedIndexes = detail?.work.provider === 'seedance' && detail.error ? seedanceRejectedImageIndexes(detail.error) : [];
   return <section className="job-monitor">
     <div className="section-head"><div><p className="eyebrow">JOB MONITOR</p><h2>Tác vụ nền</h2></div><span>{count} đang chờ hoặc chạy</span></div>
     <p className="muted">Theo dõi tiến độ tự động. Log được giữ tạm trong Redis và tự xóa sau thời hạn cấu hình; trạng thái job vẫn được lưu trong dự án.</p>
@@ -74,7 +78,8 @@ export function JobMonitorPanel({ projectId }: { projectId: string }) {
         <div className="job-detail-heading"><div><p className="eyebrow">{kindLabel[detail.kind]} · {detail.id}</p><h2>{detail.title}</h2></div><span className={`job-status ${detail.status.toLowerCase()}`}>{statusLabel[detail.status] || detail.status}</span></div>
         <p>{detail.detail}</p><p className="muted">Bắt đầu: {time(detail.createdAt)} · Bước: {detail.stage || 'Chưa có'}</p>
         {detail.error && <div role="alert" className="error">{detail.error}</div>}
-        <h3>Công việc</h3><dl className="job-work">{Object.entries(detail.work).map(([key, value]) => <div key={key}><dt>{key}</dt><dd>{value == null ? '—' : String(value)}</dd></div>)}</dl>
+        <h3>Công việc</h3><dl className="job-work">{Object.entries(detail.work).filter(([key]) => key !== 'referenceImages').map(([key, value]) => <div key={key}><dt>{key}</dt><dd>{value == null ? '—' : String(value)}</dd></div>)}</dl>
+        {!!referenceImages.length && <div className="job-reference-images"><h3>Ảnh đã gửi tới provider</h3><p className="muted">Số ảnh tương ứng với <code>content[n]</code> trong lỗi ModelArk. Bấm tên để xem ảnh đã duyệt.</p><ol>{referenceImages.map(item => <li key={item.contentIndex} className={rejectedIndexes.includes(item.contentIndex) ? 'rejected' : ''}><a href={`/api/studio/assets/versions/${item.assetVersionId}/media`} target="_blank" rel="noopener noreferrer">#{item.contentIndex} · {item.fileName} ↗</a>{rejectedIndexes.includes(item.contentIndex) && <strong>ModelArk từ chối: có thể chứa người thật</strong>}</li>)}</ol>{!!rejectedIndexes.length && <p><a href="https://docs.byteplus.com/en/docs/ModelArk/seedance-portrait-asset-guide" target="_blank" rel="noopener noreferrer">Quy trình ảnh chân dung của ModelArk ↗</a></p>}</div>}
         <div className="job-log-title"><h3>Nhật ký ({detail.events.length})</h3><small>{detail.expiresInSeconds > 0 ? `Tự xóa sau khoảng ${Math.ceil(detail.expiresInSeconds / 3600)} giờ` : 'Chưa có log hoặc đã hết hạn'}</small></div>
         <ol className="job-events">{detail.events.map((event, index) => <li key={`${event.at}:${index}`} className={event.level}><time dateTime={event.at}>{time(event.at)}</time><strong>{event.stage}</strong><span>{event.message}</span>{event.progress !== undefined && <em>{event.progress}%</em>}</li>)}</ol>
         {!detail.events.length && <p className="muted">Job này chưa ghi log, hoặc log đã tự hết hạn.</p>}

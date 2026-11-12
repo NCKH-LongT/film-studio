@@ -10,6 +10,12 @@ export const bytePlusVideoModels = [
   { id: 'dreamina-seedance-2-0-mini-260615', label: 'Seedance 2.0 Mini' },
 ] as const;
 
+/** ModelArk places the text prompt at content[0], then images at content[1..n]. */
+export function seedanceRejectedImageIndexes(error: string): number[] {
+  if (!/real person/i.test(error)) return [];
+  return [...new Set([...error.matchAll(/content\[(\d+)\]/g)].map(match => Number(match[1])).filter(index => Number.isSafeInteger(index) && index > 0))];
+}
+
 /** Capabilities of the BytePlus ModelArk reference-image workflow configured on the server. */
 export function bytePlusVideoCapabilities(model: string) {
   const version25 = /^dreamina-seedance-2-5-/.test(model);
