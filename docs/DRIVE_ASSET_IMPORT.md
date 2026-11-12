@@ -50,7 +50,7 @@ node scripts/import-reference-folder.mjs \
   --approve
 ```
 
-Chỉ dùng `--approve` khi đã kiểm tra danh sách ảnh và muốn đưa toàn bộ ảnh hợp lệ thành asset được duyệt; bỏ cờ này để kiểm tra thủ công trong Review Inbox. CLI không gửi mật khẩu tới nơi khác ngoài endpoint đăng nhập Film Studio tại origin đã chọn. Kết quả cuối in số liên kết cảnh mới và số tham chiếu chưa khớp. Nếu còn ảnh lỗi, chạy lại nguyên lệnh; các ảnh đã tải trong cùng batch được bỏ qua.
+CLI hiển thị riêng số **bộ asset**, số **ảnh đã duyệt**, số ảnh chờ duyệt và số ảnh cần tải. Thêm `--verify` thay cho `--approve` để chỉ kiểm tra, không tải hay duyệt. Chỉ dùng `--approve` khi đã kiểm tra danh sách ảnh và muốn đưa toàn bộ ảnh hợp lệ thành asset được duyệt; bỏ cờ này để kiểm tra thủ công trong Review Inbox. CLI không gửi mật khẩu tới nơi khác ngoài endpoint đăng nhập Film Studio tại origin đã chọn. Kết quả cuối in số liên kết cảnh mới và số tham chiếu chưa khớp. Nếu còn ảnh lỗi, chạy lại nguyên lệnh; ảnh đã duyệt hoặc đã tải chờ duyệt được bỏ qua, kể cả khi nằm trong batch khác.
 
 1. Vào project → **Review Inbox → Google Drive** và dán URL dạng `https://drive.google.com/drive/folders/FOLDER_ID` (có thể kèm `resourcekey`). Với cấu trúc bộ ảnh ngay dưới gốc, chọn thêm tệp prompt ảnh C/P/B/F trong cùng form; nếu đã lưu catalog trong AI Studio thì không cần chọn lại.
 2. Bấm **Tải bộ ảnh**. Job chạy qua Redis; màn hình tự cập nhật trạng thái `QUEUED`, `PROCESSING`, `READY`, `PARTIAL` hoặc `FAILED`.

@@ -86,6 +86,7 @@ export default function Home() {
   const canReview = role === 'OWNER' || role === 'EDITOR' || role === 'REVIEWER';
   const canEdit = role === 'OWNER' || role === 'EDITOR';
   const pendingCount = batches.flatMap(batch => batch.items).filter(item => item.reviewStatus === 'PENDING').length;
+  const approvedImageCount = assets.reduce((sum, asset) => sum + asset.versions.filter(version => !!version.storageKey).length, 0);
 
   if (!user) return <main className="auth-shell"><section className="auth-card">
     <div className="brand-mark">F</div><p className="eyebrow">AI FILM STUDIO</p><h1>Every film begins somewhere.</h1>
@@ -111,10 +112,10 @@ export default function Home() {
         </> : <>
           <div className="project-heading"><div><p className="eyebrow">FILM PROJECT</p><h1>{selected.name}</h1><p className="muted">{selected.genre || 'Chưa chọn thể loại'} · {selected.targetDurationMin} phút · {selected.language.toUpperCase()} · {selected.aspectRatio} · {selected.episodes?.length || 0} tập</p></div><div className="heading-actions"><button className="outline" onClick={() => void loadProject(selected.id)}>Tải lại</button>{role === 'OWNER' && <button className="danger-outline" onClick={() => setDeleteTarget(selected)}>Xóa dự án</button>}</div></div>
           <div className="tabs" role="group" aria-label="Chức năng dự án">
-            {([['overview', 'Tổng quan'], ['imports', `Review Inbox (${pendingCount})`], ['assets', `Asset Library (${assets.length})`], ['script', 'Script Studio'], ['ai', 'AI Studio'], ['timeline', 'Timeline'], ['jobs', 'Tác vụ']] as [MainTab, string][]).map(([key, label]) => <button key={key} type="button" aria-pressed={tab === key} className={tab === key ? 'active' : ''} onClick={() => setTab(key)}>{label}</button>)}
+            {([['overview', 'Tổng quan'], ['imports', `Review Inbox (${pendingCount})`], ['assets', `Asset Library (${approvedImageCount} ảnh)`], ['script', 'Script Studio'], ['ai', 'AI Studio'], ['timeline', 'Timeline'], ['jobs', 'Tác vụ']] as [MainTab, string][]).map(([key, label]) => <button key={key} type="button" aria-pressed={tab === key} className={tab === key ? 'active' : ''} onClick={() => setTab(key)}>{label}</button>)}
           </div>
           {tab === 'overview' && <>
-            <div className="stats"><div><span>ASSETS</span><strong>{assets.length}</strong><small>Ảnh đã duyệt</small></div><div><span>IMPORT BATCHES</span><strong>{batches.length}</strong><small>Lượt nhập</small></div><div><span>PENDING REVIEW</span><strong>{pendingCount}</strong><small>Chờ quyết định</small></div></div>
+            <div className="stats"><div><span>ẢNH ĐÃ DUYỆT</span><strong>{approvedImageCount}</strong><small>{assets.length} bộ asset</small></div><div><span>IMPORT BATCHES</span><strong>{batches.length}</strong><small>Lượt nhập</small></div><div><span>PENDING REVIEW</span><strong>{pendingCount}</strong><small>Chờ quyết định</small></div></div>
             <div className="panel"><p className="eyebrow">NEXT STEP</p><h2>Tiếp tục sản xuất</h2><p>Nhập ảnh, duyệt bản nháp và kiểm tra các cảnh còn thiếu asset.</p><div className="inline-form"><button className="primary" onClick={() => setTab('imports')}>Mở Review Inbox →</button><button className="outline" onClick={() => setTab('script')}>Mở Script Studio →</button></div></div>
             <div className="panel"><h2>Brief phim</h2><p>{selected.synopsis || 'Thêm nội dung chính để AI có ngữ cảnh viết phim.'}</p><div className="brief-summary"><span>Thể loại: {selected.genre || 'Chưa đặt'}</span><span>Độ dài: {selected.targetDurationMin} phút</span><span>Khán giả: {selected.audience || 'Chưa đặt'}</span><span>Phong cách: {selected.visualStyle || 'Chưa đặt'}</span></div>{canEdit && <details><summary>Chỉnh cấu hình phim</summary><ProjectBriefForm key={selected.id} initial={selected} submitLabel="Lưu cấu hình" onSubmit={updateProject} /></details>}</div>
             {role === 'OWNER' && <BridgePanel workspaceId={selected.workspaceId} projectId={selected.id} />}

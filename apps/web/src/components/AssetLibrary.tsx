@@ -25,13 +25,13 @@ export function AssetLibrary({ assets, onAdd }: { assets: Asset[]; onAdd: () => 
     return () => window.removeEventListener('keydown', onKey);
   }, [selected]);
   return <>
-    <div className="section-head"><div><p className="eyebrow">APPROVED REFERENCES</p><h2>Asset Library</h2></div><button className="primary" onClick={onAdd}>+ Thêm assets</button></div>
+    <div className="section-head"><div><p className="eyebrow">APPROVED REFERENCES</p><h2>Asset Library</h2><p className="muted">{assets.length} bộ asset · {assets.reduce((sum, asset) => sum + asset.versions.filter(version => !!version.storageKey).length, 0)} ảnh đã duyệt</p></div><button className="primary" onClick={onAdd}>+ Thêm assets</button></div>
     {!assets.length && <div className="empty">Chưa có asset được duyệt. Hãy nhập ảnh và duyệt trong Review Inbox.</div>}
     {sections.map(section => {
       const members = assets.filter(asset => section.type === 'OTHER' ? !['CHARACTER', 'LOCATION', 'PROP'].includes(asset.type) : asset.type === section.type);
       if (section.type === 'OTHER' && !members.length) return null;
       return <section className="asset-section" key={section.type} aria-label={section.title}>
-        <div className="section-head"><h3>{section.title}</h3><span>{members.length} bộ asset</span></div>
+        <div className="section-head"><h3>{section.title}</h3><span>{members.length} bộ · {members.reduce((sum, asset) => sum + asset.versions.filter(version => !!version.storageKey).length, 0)} ảnh</span></div>
         {members.length ? <div className="asset-grid">{members.map(asset => <article className="asset-card asset-album" key={asset.id}>
           <div className="asset-album-head"><div><small>{asset.type}</small><h3>{asset.name}</h3><p>{asset.versions.filter(version => version.storageKey).length} ảnh · {asset.logicalId}</p></div></div>
           <div className="asset-thumbnails">{asset.versions.map(version => <button className="asset-thumbnail" key={version.id} onClick={() => setSelected({ asset, version })} aria-label={`Xem ${meta(version, 'imageName') || asset.name}`}>

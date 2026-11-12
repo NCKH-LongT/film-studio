@@ -10,8 +10,11 @@ const folder = resolve(option('--folder'));
 const projectId = option('--project');
 const origin = (option('--origin') || 'https://ai-film.tiemnet.fun').replace(/\/$/, '');
 const approve = process.argv.includes('--approve');
-if (!option('--folder') || !projectId || !/^https:\/\//.test(origin)) {
-  console.error('Usage: node scripts/import-reference-folder.mjs --folder "/path/to/images" --project PROJECT_ID [--origin https://host] [--approve]');
+const verifyOnly = process.argv.includes('--verify');
+let targetOrigin;
+try { targetOrigin = new URL(origin); } catch { /* Show usage below. */ }
+if (!option('--folder') || !projectId || !targetOrigin || !((targetOrigin.protocol === 'https:') || (targetOrigin.protocol === 'http:' && ['127.0.0.1', 'localhost'].includes(targetOrigin.hostname))) || targetOrigin.pathname !== '/' || targetOrigin.search || targetOrigin.hash) {
+  console.error('Usage: node scripts/import-reference-folder.mjs --folder "/path/to/images" --project PROJECT_ID [--origin https://host] [--verify | --approve]');
   process.exit(2);
 }
 if (!process.stdin.isTTY) { console.error('Cần terminal tương tác để nhập tài khoản mà không ghi mật khẩu vào lệnh.'); process.exit(2); }
@@ -69,6 +72,10 @@ function parseName(fileName, groupName) {
   const base = fileName.replace(/\.(png|jpe?g|webp)$/i, '');
   return base === groupName || base.startsWith(`${groupName}__`) && base.slice(groupName.length + 2).split('__').every(part => /^[A-Za-z0-9][A-Za-z0-9-]{0,50}$/.test(part));
 }
+const imageKey = (code, fileName) => `${code}:${fileName}`;
+function approvedKeys(assets) {
+  return new Set(assets.flatMap(asset => asset.versions || []).filter(version => version.storageKey).map(version => imageKey(version.metadata?.catalogCode, version.metadata?.fileName)));
+}
 
 try {
   const paths = await filesUnder(folder);
@@ -96,13 +103,24 @@ try {
   console.log(`Dự án: ${project.name} (${project.id}); catalog: ${catalog.entries.length} mã; ảnh hợp lệ: ${items.length}; duyệt sau nhập: ${approve ? 'có' : 'không'}`);
   const signature = await Promise.all(items.map(async item => `${item.relativePath}:${(await stat(item.path)).size}`));
   const batchKey = `drive-local-${createHash('sha256').update(signature.join('\n')).digest('hex')}`;
-  const batches = await request(`studio/projects/${encodeURIComponent(projectId)}/imports`);
-  const existing = batches.find(batch => batch.idempotencyKey === batchKey && batch.sourceType === 'web');
-  const ready = new Set((existing?.items || []).filter(item => item.mediaState === 'READY' && item.storageKey).map(item => item.normalizedData?.relativePath));
+  const [batches, assets] = await Promise.all([
+    request(`studio/projects/${encodeURIComponent(projectId)}/imports`),
+    request(`studio/projects/${encodeURIComponent(projectId)}/assets`),
+  ]);
+  const approved = approvedKeys(assets);
+  const ready = new Set(batches.flatMap(batch => batch.items).filter(item => item.reviewStatus === 'PENDING' && item.mediaState === 'READY' && item.storageKey).map(item => imageKey(item.normalizedData?.catalogCode, item.normalizedData?.fileName)));
+  const missingApproved = items.filter(item => !approved.has(imageKey(item.entry.code, basename(item.path))));
+  const needsUpload = missingApproved.filter(item => !ready.has(imageKey(item.entry.code, basename(item.path))));
+  console.log(`Trên server: ${assets.length} bộ asset, ${assets.flatMap(asset => asset.versions).filter(version => version.storageKey).length} ảnh đã duyệt; trong ${items.length} ảnh local: ${items.length - missingApproved.length} đã duyệt, ${missingApproved.length - needsUpload.length} chờ duyệt, ${needsUpload.length} cần tải.`);
+  if (verifyOnly) {
+    for (const item of needsUpload) console.log(`Thiếu: ${item.relativePath}`);
+    process.exit(0);
+  }
   let done = 0;
   const failures = [];
   for (const item of items) {
-    if (ready.has(item.relativePath)) { done++; continue; }
+    const key = imageKey(item.entry.code, basename(item.path));
+    if (approved.has(key) || ready.has(key)) { done++; continue; }
     try {
       const bytes = await readFile(item.path);
       const form = new FormData();
@@ -121,15 +139,18 @@ try {
   }
   if (approve && !failures.length) {
     const current = await request(`studio/projects/${encodeURIComponent(projectId)}/imports`);
-    const batch = current.find(value => value.idempotencyKey === batchKey && value.sourceType === 'web');
-    if (!batch) throw new Error('Không thấy batch sau khi tải ảnh');
-    const pending = batch.items.filter(value => value.reviewStatus === 'PENDING' && value.mediaState === 'READY').map(value => value.id);
+    const expected = new Set(items.map(item => imageKey(item.entry.code, basename(item.path))));
+    const pending = current.flatMap(batch => batch.items).filter(value => value.reviewStatus === 'PENDING' && value.mediaState === 'READY' && expected.has(imageKey(value.normalizedData?.catalogCode, value.normalizedData?.fileName))).map(value => value.id);
     for (let i = 0; i < pending.length; i += 100) {
       const result = await request(`studio/projects/${encodeURIComponent(projectId)}/imports/review`, 'POST', { itemIds: pending.slice(i, i + 100), action: 'approve' });
       if (result.failed?.length) throw new Error(`Duyệt thất bại: ${JSON.stringify(result.failed.slice(0, 10))}`);
       console.log(`Đã duyệt ${Math.min(i + 100, pending.length)}/${pending.length} ảnh chờ`);
     }
     const mapping = await request(`studio/projects/${encodeURIComponent(projectId)}/production-map/resolve`, 'POST');
-    console.log(`Hoàn tất: ${done} ảnh; liên kết mới ${mapping.linked}; tham chiếu chưa khớp ${mapping.unresolved}.`);
+    const finalAssets = await request(`studio/projects/${encodeURIComponent(projectId)}/assets`);
+    const finalApproved = approvedKeys(finalAssets);
+    const remaining = items.filter(item => !finalApproved.has(imageKey(item.entry.code, basename(item.path))));
+    console.log(`Hoàn tất: ${items.length - remaining.length}/${items.length} ảnh local đã duyệt trong ${finalAssets.length} bộ asset; liên kết mới ${mapping.linked}; tham chiếu chưa khớp ${mapping.unresolved}.`);
+    if (remaining.length) { console.error(`Còn ${remaining.length} ảnh chưa duyệt:\n${remaining.map(item => item.relativePath).join('\n')}`); process.exitCode = 1; }
   } else console.log(`Đã đưa ${done} ảnh vào Review Inbox; duyệt trên Web để gắn vào cảnh/shot.`);
 } catch (error) { console.error(error.message); process.exitCode = 1; }
