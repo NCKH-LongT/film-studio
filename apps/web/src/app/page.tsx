@@ -1,24 +1,23 @@
 'use client';
 import { useCallback, useEffect, useState } from 'react';
 import { ScriptStudio } from '../components/ScriptStudio';
-import { ZipImporter } from '../components/ZipImporter';
 import { BridgePanel } from '../components/BridgePanel';
 import { TimelineStudio } from '../components/TimelineStudio';
 import { ProjectBriefForm, emptyBrief, type ProjectBrief } from '../components/ProjectBriefForm';
 import { AiStudioPanel } from '../components/AiStudioPanel';
-import { DriveImporter } from '../components/DriveImporter';
 import { AssetLibrary, type Asset } from '../components/AssetLibrary';
+import { ReviewInboxPanel, type Batch } from '../components/ReviewInboxPanel';
+import { ProjectDeleteDialog } from '../components/ProjectDeleteDialog';
 
-type Project = ProjectBrief & { id: string; workspaceId: string; _count?: { assets: number; imports: number; jobs: number }; episodes?: { id: string; number: number; title: string }[] };
-type Membership = { workspaceId: string; role: string; workspace: { id: string; name: string } };
+type Project = ProjectBrief & { id: string; workspaceId: string; deletingAt?: string | null; episodes?: { id: string; number: number; title: string }[] };
+type Membership = { workspaceId: string; role: 'OWNER' | 'EDITOR' | 'REVIEWER' | 'VIEWER'; workspace: { id: string; name: string } };
 type User = { id: string; email: string; memberships: Membership[] };
-type ImportItem = { id: string; logicalId: string; name: string; type: string; markdown?: string; normalizedData?: Record<string, unknown>; mediaState: string; reviewStatus: string; storageKey?: string; error?: string | null };
-type Batch = { id: string; sourceType: string; status: string; createdAt: string; sourceUrl?: string | null; error?: string | null; items: ImportItem[] };
+type MainTab = 'overview' | 'imports' | 'assets' | 'script' | 'ai' | 'timeline';
 
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`/api/studio/${path}`, { ...init, headers: { ...(init?.body instanceof FormData ? {} : { 'content-type': 'application/json' }), ...init?.headers } });
-  if (!res.ok) { const x = await res.json().catch(() => ({})); throw new Error(x.message || x.error || `HTTP ${res.status}`); }
-  return res.json();
+  const response = await fetch(`/api/studio/${path}`, { ...init, headers: { ...(init?.body instanceof FormData ? {} : { 'content-type': 'application/json' }), ...init?.headers } });
+  if (!response.ok) { const data = await response.json().catch(() => ({})); throw new Error(data.message || data.error || `HTTP ${response.status}`); }
+  return response.json() as Promise<T>;
 }
 
 export default function Home() {
@@ -27,36 +26,106 @@ export default function Home() {
   const [selected, setSelected] = useState<Project | null>(null);
   const [batches, setBatches] = useState<Batch[]>([]);
   const [assets, setAssets] = useState<Asset[]>([]);
-  const [tab, setTab] = useState<'overview'|'imports'|'assets'|'script'|'timeline'|'ai'>('overview');
+  const [tab, setTab] = useState<MainTab>('overview');
+  const [deleteTarget, setDeleteTarget] = useState<Project | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const [authMode, setAuthMode] = useState<'login'|'register'>('login');
-  const [email, setEmail] = useState(''); const [password, setPassword] = useState(''); const [workspaceName, setWorkspaceName] = useState('My Studio');
-  const [logicalId, setLogicalId] = useState(''); const [assetName, setAssetName] = useState(''); const [assetType, setAssetType] = useState('CHARACTER');
-  const [markdown, setMarkdown] = useState<File | null>(null); const [image, setImage] = useState<File | null>(null);
-
-  const reload = useCallback(async () => { try { const me = await api<User>('auth/me'); if (!me) return; setUser(me); setProjects(await api<Project[]>('projects')); } catch { setUser(null); } }, []);
+  const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [workspaceName, setWorkspaceName] = useState('My Studio');
+  const reload = useCallback(async () => {
+    try {
+      const me = await api<User>('auth/me');
+      setUser(me);
+      setProjects(await api<Project[]>('projects'));
+    } catch { setUser(null); }
+  }, []);
   useEffect(() => { void reload(); }, [reload]);
-  const loadProject = useCallback(async (id: string) => { const [p, i, a] = await Promise.all([api<Project>(`projects/${id}`), api<Batch[]>(`projects/${id}/imports`), api<Asset[]>(`projects/${id}/assets`)]); setSelected(p); setBatches(i); setAssets(a); }, []);
-  useEffect(() => { if (selected?.id) void loadProject(selected.id); }, [selected?.id, loadProject]);
-  useEffect(() => { if (!selected?.id || !batches.some(batch => batch.sourceType === 'drive' && ['QUEUED', 'PROCESSING'].includes(batch.status))) return; const timer = window.setInterval(() => { void loadProject(selected.id).catch(() => undefined); }, 3000); return () => window.clearInterval(timer); }, [selected?.id, batches, loadProject]);
-  const run = async (fn: () => Promise<void>) => { setError(''); setBusy(true); try { await fn(); } catch (e) { setError(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); } };
-  const authenticate = () => run(async () => { const r = await fetch(`/api/auth/${authMode}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email, password, workspaceName }) }); if (!r.ok) { const x = await r.json(); throw new Error(x.message || x.error || 'Login failed'); } await reload(); });
-  const createProject = async (brief: ProjectBrief) => { if (!user?.memberships[0]) throw new Error('Workspace missing'); const p = await api<Project>('projects', { method: 'POST', body: JSON.stringify({ workspaceId: user.memberships[0].workspaceId, ...brief }) }); await reload(); await loadProject(p.id); setSelected(p); };
-  const updateProject = async (brief: ProjectBrief) => { if (!selected) return; await api<Project>(`projects/${selected.id}`, { method: 'PATCH', body: JSON.stringify(brief) }); await loadProject(selected.id); };
-  const importFiles = () => run(async () => {
-    if (!selected) return; if (!logicalId || !assetName || (!markdown && !image)) throw new Error('Enter ID, name and select a file');
-    const batch = await api<Batch>(`projects/${selected.id}/imports`, { method: 'POST', body: JSON.stringify({ sourceType: 'web', idempotencyKey: crypto.randomUUID() }) });
-    const md = markdown ? await markdown.text() : undefined;
-    const item = await api<ImportItem>(`imports/batches/${batch.id}/items`, { method: 'POST', body: JSON.stringify({ logicalId, name: assetName, type: assetType, markdown: md, path: markdown?.name, requiresBinary: !!image }) });
-    if (image) { const form = new FormData(); form.append('file', image); await api(`imports/items/${item.id}/upload`, { method: 'POST', body: form }); }
-    setLogicalId(''); setAssetName(''); setMarkdown(null); setImage(null); await loadProject(selected.id); setTab('imports');
+  const loadProject = useCallback(async (id: string) => {
+    const [project, imports, library] = await Promise.all([
+      api<Project>(`projects/${id}`),
+      api<Batch[]>(`projects/${id}/imports`),
+      api<Asset[]>(`projects/${id}/assets`)
+    ]);
+    setSelected(project); setBatches(imports); setAssets(library);
+  }, []);
+  useEffect(() => { if (selected?.id && !selected.deletingAt) void loadProject(selected.id).catch(cause => setError(String(cause))); }, [selected?.id, selected?.deletingAt, loadProject]);
+  useEffect(() => {
+    if (!selected?.id || !batches.some(batch => batch.sourceType === 'drive' && ['QUEUED', 'PROCESSING'].includes(batch.status))) return;
+    const timer = window.setInterval(() => { void loadProject(selected.id).catch(() => undefined); }, 3000);
+    return () => window.clearInterval(timer);
+  }, [selected?.id, batches, loadProject]);
+  const run = async (action: () => Promise<void>) => { setBusy(true); setError(''); try { await action(); } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); } finally { setBusy(false); } };
+  const authenticate = () => run(async () => {
+    const response = await fetch(`/api/auth/${authMode}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email, password, workspaceName }) });
+    if (!response.ok) { const data = await response.json(); throw new Error(data.message || data.error || 'Đăng nhập thất bại'); }
+    await reload();
   });
-  const review = (id: string, action: 'approve'|'reject') => run(async () => { await api(`imports/items/${id}/review`, { method: 'POST', body: JSON.stringify({ action }) }); if (selected) await loadProject(selected.id); });
-  const uploadPending = (id: string, file: File) => run(async () => { const form = new FormData(); form.append('file', file); await api(`imports/items/${id}/upload`, { method: 'POST', body: form }); if (selected) await loadProject(selected.id); });
+  const createProject = async (brief: ProjectBrief) => {
+    if (!user?.memberships[0]) throw new Error('Chưa có workspace');
+    const project = await api<Project>('projects', { method: 'POST', body: JSON.stringify({ workspaceId: user.memberships[0].workspaceId, ...brief }) });
+    await reload(); await loadProject(project.id); setTab('overview');
+  };
+  const updateProject = async (brief: ProjectBrief) => {
+    if (!selected) return;
+    await api(`projects/${selected.id}`, { method: 'PATCH', body: JSON.stringify(brief) });
+    await loadProject(selected.id);
+  };
+  const deleteProject = async (confirmation: string) => {
+    if (!deleteTarget) return;
+    await api(`projects/${deleteTarget.id}`, { method: 'DELETE', body: JSON.stringify({ confirmation }) });
+    setDeleteTarget(null);
+    if (selected?.id === deleteTarget.id) setSelected(null);
+    setBatches([]); setAssets([]); setTab('overview');
+    await reload();
+  };
   const logout = () => run(async () => { await fetch('/api/auth/logout', { method: 'POST' }); setUser(null); setSelected(null); setProjects([]); });
+  const role = user?.memberships.find(member => member.workspaceId === selected?.workspaceId)?.role;
+  const canReview = role === 'OWNER' || role === 'EDITOR' || role === 'REVIEWER';
+  const canEdit = role === 'OWNER' || role === 'EDITOR';
+  const pendingCount = batches.flatMap(batch => batch.items).filter(item => item.reviewStatus === 'PENDING').length;
 
-  if (!user) return <main className="auth-shell"><section className="auth-card"><div className="brand-mark">F</div><p className="eyebrow">AI FILM STUDIO</p><h1>Every film begins somewhere.</h1><p className="muted">A home for your ideas, references and production decisions.</p><div className="segmented"><button className={authMode==='login'?'active':''} onClick={() => setAuthMode('login')}>Sign in</button><button className={authMode==='register'?'active':''} onClick={() => setAuthMode('register')}>Create studio</button></div><form onSubmit={e => { e.preventDefault(); void authenticate(); }}><label>Email<input type="email" value={email} onChange={e=>setEmail(e.target.value)} required /></label><label>Password<input type="password" value={password} onChange={e=>setPassword(e.target.value)} minLength={10} required /></label>{authMode==='register'&&<label>Studio name<input value={workspaceName} onChange={e=>setWorkspaceName(e.target.value)} required /></label>}<button className="primary wide" disabled={busy}>{busy?'Working…':authMode==='login'?'Sign in':'Create account'}</button></form>{error&&<p className="error" role="alert">{error}</p>}</section></main>;
+  if (!user) return <main className="auth-shell"><section className="auth-card">
+    <div className="brand-mark">F</div><p className="eyebrow">AI FILM STUDIO</p><h1>Every film begins somewhere.</h1>
+    <p className="muted">A home for your ideas, references and production decisions.</p>
+    <div className="segmented"><button className={authMode === 'login' ? 'active' : ''} onClick={() => setAuthMode('login')}>Sign in</button><button className={authMode === 'register' ? 'active' : ''} onClick={() => setAuthMode('register')}>Create studio</button></div>
+    <form onSubmit={event => { event.preventDefault(); void authenticate(); }}><label>Email<input type="email" value={email} onChange={event => setEmail(event.target.value)} required /></label><label>Password<input type="password" value={password} onChange={event => setPassword(event.target.value)} minLength={10} required /></label>{authMode === 'register' && <label>Studio name<input value={workspaceName} onChange={event => setWorkspaceName(event.target.value)} required /></label>}<button className="primary wide" disabled={busy}>{busy ? 'Working…' : authMode === 'login' ? 'Sign in' : 'Create account'}</button></form>
+    {error && <p className="error" role="alert">{error}</p>}
+  </section></main>;
 
-  return <div className="app-shell"><aside className="sidebar"><div className="logo"><span className="brand-mark">F</span><span>Film Studio<small>PRODUCTION WORKSPACE</small></span></div><div className="nav-label">WORKSPACE</div><button className={`nav ${!selected?'active':''}`} onClick={()=>setSelected(null)}>▦ &nbsp; Dashboard</button><div className="nav-label">PROJECTS</div>{projects.map(p=><button key={p.id} className={`nav ${selected?.id===p.id?'active':''}`} onClick={()=>{setSelected(p);setTab('overview');}}><span className="project-dot"/> {p.name}</button>)}<div className="sidebar-bottom"><span>{user.email}</span><button onClick={()=>void logout()}>Sign out</button></div></aside><main className="main"><header className="topbar"><div className="crumb">Workspace <span>/</span> {selected?.name || 'Dashboard'}</div><div className="top-actions"><span className="status-dot"/> Local pilot</div></header><div className="content">{error&&<div className="error-banner" role="alert">{error}<button onClick={()=>setError('')}>Dismiss</button></div>}{!selected?<><div className="hero"><p className="eyebrow">YOUR STUDIO</p><h1>Bring your story to life.</h1><p>Keep scripts, visual assets and approvals in one place.</p></div><div className="section-head"><div><p className="eyebrow">OVERVIEW</p><h2>Projects</h2></div><span>{projects.length} total</span></div><div className="project-grid">{projects.map(p=><button className="project-card" key={p.id} onClick={()=>setSelected(p)}><div className="project-art">✦</div><strong>{p.name}</strong><span>{p.language.toUpperCase()} · {p.aspectRatio}</span><span className="card-link">Open project →</span></button>)}<div className="new-card project-create"><span className="plus">＋</span><strong>Tạo phim mới</strong><ProjectBriefForm initial={emptyBrief} submitLabel="Tạo phim" onSubmit={createProject} /></div></div></>:<><div className="project-heading"><div><p className="eyebrow">FILM PROJECT</p><h1>{selected.name}</h1><p className="muted">{selected.genre || 'Chưa chọn thể loại'} · {selected.targetDurationMin} phút · {selected.language.toUpperCase()} · {selected.aspectRatio} · {selected.episodes?.length||0} episodes</p></div><button className="outline" onClick={()=>void loadProject(selected.id)}>Refresh</button></div><div className="tabs"><button className={tab==='overview'?'active':''} onClick={()=>setTab('overview')}>Overview</button><button className={tab==='imports'?'active':''} onClick={()=>setTab('imports')}>Review Inbox <span>{batches.flatMap(b=>b.items).filter(i=>i.reviewStatus==='PENDING').length}</span></button><button className={tab==='assets'?'active':''} onClick={()=>setTab('assets')}>Asset Library <span>{assets.length}</span></button><button className={tab==='script'?'active':''} onClick={()=>setTab('script')}>Script Studio</button><button className={tab==='ai'?'active':''} onClick={()=>setTab('ai')}>AI Studio</button><button className={tab==='timeline'?'active':''} onClick={()=>setTab('timeline')}>Timeline</button></div>{tab==='overview'&&<><div className="stats"><div><span>ASSETS</span><strong>{assets.length}</strong><small>Approved library</small></div><div><span>IMPORT BATCHES</span><strong>{batches.length}</strong><small>All sources</small></div><div><span>PENDING REVIEW</span><strong>{batches.flatMap(b=>b.items).filter(i=>i.reviewStatus==='PENDING').length}</strong><small>Needs your decision</small></div></div><div className="panel"><p className="eyebrow">NEXT STEP</p><h2>Import your first asset</h2><p>Choose Markdown and an image. Every import waits in Review Inbox before joining your library.</p><button className="primary" onClick={()=>setTab('imports')}>Open Review Inbox →</button></div><div className="panel"><h2>Brief phim</h2><p>{selected.synopsis || 'Thêm nội dung chính để AI có ngữ cảnh viết phim.'}</p><div className="brief-summary"><span>Thể loại: {selected.genre || 'Chưa đặt'}</span><span>Độ dài: {selected.targetDurationMin} phút</span><span>Khán giả: {selected.audience || 'Chưa đặt'}</span><span>Phong cách: {selected.visualStyle || 'Chưa đặt'}</span></div><details><summary>Chỉnh cấu hình phim</summary><ProjectBriefForm key={selected.id} initial={selected} submitLabel="Lưu cấu hình" onSubmit={updateProject} /></details></div><BridgePanel workspaceId={selected.workspaceId} projectId={selected.id} /></>}{tab==='imports'&&<><DriveImporter projectId={selected.id} batches={batches} onImported={() => loadProject(selected.id)} /><ZipImporter projectId={selected.id} onImported={() => loadProject(selected.id)} /><div className="section-head"><div><p className="eyebrow">INTAKE</p><h2>Review Inbox</h2></div></div><div className="panel import-form"><h3>Import an asset</h3><p className="muted">Add a Markdown, JSON or YAML description, a reference image, or both.</p><div className="form-grid"><label>Stable asset ID<input value={logicalId} onChange={e=>setLogicalId(e.target.value)} placeholder="CHAR_LIA_001" /></label><label>Name<input value={assetName} onChange={e=>setAssetName(e.target.value)} placeholder="Lia" /></label><label>Type<select value={assetType} onChange={e=>setAssetType(e.target.value)}><option>CHARACTER</option><option>PROP</option><option>LOCATION</option><option>COSTUME</option></select></label><label>Asset document<input type="file" accept=".md,.markdown,.json,.yaml,.yml,text/markdown,application/json" onChange={e=>setMarkdown(e.target.files?.[0]||null)} /></label><label>Image<input type="file" accept="image/png,image/jpeg,image/webp" onChange={e=>setImage(e.target.files?.[0]||null)} /></label></div><button className="primary" disabled={busy} onClick={()=>void importFiles()}>{busy?'Uploading…':'Add to review'}</button></div>{batches.length===0?<div className="empty">No imports yet. Your first batch will appear here.</div>:batches.map(b=><section key={b.id} className="batch"><div className="batch-head"><strong>{b.sourceType.toUpperCase()} IMPORT</strong><span>{new Date(b.createdAt).toLocaleString()}</span></div>{b.items.map(i=><article key={i.id} className="review-item"><div className="review-icon">{i.storageKey?<img alt="Candidate asset" src={`/api/studio/imports/items/${i.id}/media`}/>: '≡'}</div><div className="review-details"><strong>{i.name}</strong><small>{i.logicalId} · {i.type} · {i.mediaState}</small>{i.error&&<p className="error" role="alert">{i.error}</p>}{i.markdown&&<details><summary>Read Markdown</summary><pre>{i.markdown}</pre></details>}{i.normalizedData&&Object.keys(i.normalizedData).length>0&&<details><summary>Metadata</summary><pre>{JSON.stringify(i.normalizedData,null,2)}</pre></details>}</div><span className={`badge ${i.reviewStatus.toLowerCase()}`}>{i.reviewStatus}</span>{i.reviewStatus==='PENDING'&&<div className="review-actions">{i.mediaState==='PENDING_BINARY'&&<label className="outline">Tải ảnh còn thiếu<input type="file" accept="image/png,image/jpeg,image/webp" className="file-input-hidden" disabled={busy} onChange={event=>{const file=event.target.files?.[0];if(file)void uploadPending(i.id,file);event.target.value='';}} /></label>}<button onClick={()=>void review(i.id,'reject')}>Reject</button><button className="primary" disabled={busy||i.mediaState==='PENDING_BINARY'} onClick={()=>void review(i.id,'approve')}>Approve</button></div>}</article>)}</section>)}</>}{tab==='script'&&<ScriptStudio projectId={selected.id} assets={assets} />}{tab==='ai'&&<AiStudioPanel projectId={selected.id} brief={selected} onPlanApplied={async()=>{await loadProject(selected.id);setTab('script');}} onImageReadyForReview={async()=>{await loadProject(selected.id);setTab('imports');}} />}{tab==='timeline'&&<TimelineStudio projectId={selected.id} />}{tab==='assets'&&<AssetLibrary assets={assets} onAdd={() => setTab('imports')} />}</>}</div></main></div>;
+  return <div className="app-shell">
+    <aside className="sidebar"><div className="logo"><span className="brand-mark">F</span><span>Film Studio<small>PRODUCTION WORKSPACE</small></span></div>
+      <div className="nav-label">WORKSPACE</div><button className={`nav ${!selected ? 'active' : ''}`} onClick={() => setSelected(null)}>▦ &nbsp; Dashboard</button>
+      <div className="nav-label">PROJECTS</div>{projects.map(project => <button key={project.id} className={`nav ${selected?.id === project.id ? 'active' : ''}`} onClick={() => { if (project.deletingAt) { setDeleteTarget(project); return; } setSelected(project); setTab('overview'); }}><span className="project-dot" /> {project.name}{project.deletingAt ? ' · đang xóa' : ''}</button>)}
+      <div className="sidebar-bottom"><span>{user.email}</span><button onClick={() => void logout()}>Sign out</button></div>
+    </aside>
+    <main className="main"><header className="topbar"><div className="crumb">Workspace <span>/</span> {selected?.name || 'Dashboard'}</div><div className="top-actions"><span className="status-dot" /> Local pilot</div></header>
+      <div className="content">
+        {error && <div className="error-banner" role="alert">{error}<button onClick={() => setError('')}>Đóng</button></div>}
+        {!selected ? <>
+          <div className="hero"><p className="eyebrow">YOUR STUDIO</p><h1>Bring your story to life.</h1><p>Keep scripts, visual assets and approvals in one place.</p></div>
+          <div className="section-head"><div><p className="eyebrow">OVERVIEW</p><h2>Projects</h2></div><span>{projects.length} dự án</span></div>
+          <div className="project-grid">{projects.map(project => <div className="project-card" key={project.id}><button className="project-card-open" disabled={!!project.deletingAt} onClick={() => { setSelected(project); setTab('overview'); }}><div className="project-art">✦</div><strong>{project.name}</strong><span>{project.language.toUpperCase()} · {project.aspectRatio}</span><span className="card-link">{project.deletingAt ? 'Đang dọn dữ liệu' : 'Mở dự án →'}</span></button>{project.deletingAt && user.memberships.find(member => member.workspaceId === project.workspaceId)?.role === 'OWNER' && <button className="outline" onClick={() => setDeleteTarget(project)}>Hoàn tất xóa</button>}</div>)}<div className="new-card project-create"><span className="plus">＋</span><strong>Tạo phim mới</strong><ProjectBriefForm initial={emptyBrief} submitLabel="Tạo phim" onSubmit={createProject} /></div></div>
+        </> : <>
+          <div className="project-heading"><div><p className="eyebrow">FILM PROJECT</p><h1>{selected.name}</h1><p className="muted">{selected.genre || 'Chưa chọn thể loại'} · {selected.targetDurationMin} phút · {selected.language.toUpperCase()} · {selected.aspectRatio} · {selected.episodes?.length || 0} tập</p></div><div className="heading-actions"><button className="outline" onClick={() => void loadProject(selected.id)}>Tải lại</button>{role === 'OWNER' && <button className="danger-outline" onClick={() => setDeleteTarget(selected)}>Xóa dự án</button>}</div></div>
+          <div className="tabs" role="group" aria-label="Chức năng dự án">
+            {([['overview', 'Tổng quan'], ['imports', `Review Inbox (${pendingCount})`], ['assets', `Asset Library (${assets.length})`], ['script', 'Script Studio'], ['ai', 'AI Studio'], ['timeline', 'Timeline']] as [MainTab, string][]).map(([key, label]) => <button key={key} type="button" aria-pressed={tab === key} className={tab === key ? 'active' : ''} onClick={() => setTab(key)}>{label}</button>)}
+          </div>
+          {tab === 'overview' && <>
+            <div className="stats"><div><span>ASSETS</span><strong>{assets.length}</strong><small>Ảnh đã duyệt</small></div><div><span>IMPORT BATCHES</span><strong>{batches.length}</strong><small>Lượt nhập</small></div><div><span>PENDING REVIEW</span><strong>{pendingCount}</strong><small>Chờ quyết định</small></div></div>
+            <div className="panel"><p className="eyebrow">NEXT STEP</p><h2>Tiếp tục sản xuất</h2><p>Nhập ảnh, duyệt bản nháp và kiểm tra các cảnh còn thiếu asset.</p><div className="inline-form"><button className="primary" onClick={() => setTab('imports')}>Mở Review Inbox →</button><button className="outline" onClick={() => setTab('script')}>Mở Script Studio →</button></div></div>
+            <div className="panel"><h2>Brief phim</h2><p>{selected.synopsis || 'Thêm nội dung chính để AI có ngữ cảnh viết phim.'}</p><div className="brief-summary"><span>Thể loại: {selected.genre || 'Chưa đặt'}</span><span>Độ dài: {selected.targetDurationMin} phút</span><span>Khán giả: {selected.audience || 'Chưa đặt'}</span><span>Phong cách: {selected.visualStyle || 'Chưa đặt'}</span></div>{canEdit && <details><summary>Chỉnh cấu hình phim</summary><ProjectBriefForm key={selected.id} initial={selected} submitLabel="Lưu cấu hình" onSubmit={updateProject} /></details>}</div>
+            {role === 'OWNER' && <BridgePanel workspaceId={selected.workspaceId} projectId={selected.id} />}
+          </>}
+          {tab === 'imports' && <ReviewInboxPanel key={selected.id} projectId={selected.id} batches={batches} canReview={canReview} canEdit={canEdit} onChanged={() => loadProject(selected.id)} />}
+          {tab === 'assets' && <AssetLibrary assets={assets} onAdd={() => setTab('imports')} />}
+          {tab === 'script' && <ScriptStudio projectId={selected.id} assets={assets} canReview={canReview} canEdit={canEdit} />}
+          {tab === 'ai' && <AiStudioPanel projectId={selected.id} brief={selected} onPlanApplied={async () => { await loadProject(selected.id); setTab('script'); }} onImageReadyForReview={async () => { await loadProject(selected.id); setTab('imports'); }} />}
+          {tab === 'timeline' && <TimelineStudio projectId={selected.id} />}
+        </>}
+      </div>
+    </main>
+    {deleteTarget && <ProjectDeleteDialog name={deleteTarget.name} deleting={!!deleteTarget.deletingAt} onCancel={() => setDeleteTarget(null)} onDelete={deleteProject} />}
+  </div>;
 }

@@ -1,13 +1,14 @@
-import { BadRequestException, Body, Controller, Get, Headers, Inject, Param, Patch, Post, Put, Res, UploadedFile, UseInterceptors } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Delete, Get, Headers, Inject, Param, Patch, Post, Put, Res, UploadedFile, UseInterceptors } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import type { Request, Response } from 'express';
 import { Readable } from 'node:stream';
 import { StudioService } from './studio.service';
 import { DriveImportService } from './drive-import.service';
+import { ProjectDeletionService } from './project-deletion.service';
 
 @Controller()
 export class StudioController {
-  constructor(@Inject(StudioService) private studio: StudioService, @Inject(DriveImportService) private drive: DriveImportService) {}
+  constructor(@Inject(StudioService) private studio: StudioService, @Inject(DriveImportService) private drive: DriveImportService, @Inject(ProjectDeletionService) private deletion: ProjectDeletionService) {}
   private user(auth?: string) { return this.studio.actor(auth).sub; }
 
   @Get('health') health() { return { ok: true, service: 'film-studio-api' }; }
@@ -24,6 +25,7 @@ export class StudioController {
   @Post('projects') createProject(@Headers('authorization') a: string, @Body() b: { workspaceId: string; name: string; language?: string; aspectRatio?: string }) { return this.studio.createProject(this.user(a), b.workspaceId, b); }
   @Patch('projects/:id') updateProject(@Headers('authorization') a: string, @Param('id') id: string, @Body() b: unknown) { return this.studio.updateProject(this.user(a), id, b); }
   @Get('projects/:id') project(@Headers('authorization') a: string, @Param('id') id: string) { return this.studio.getProject(this.user(a), id); }
+  @Delete('projects/:id') deleteProject(@Headers('authorization') a: string, @Param('id') id: string, @Body() b: { confirmation?: string }) { return this.deletion.deleteProject(this.user(a), id, b?.confirmation || ''); }
   @Put('projects/:id/bible') bible(@Headers('authorization') a: string, @Param('id') id: string, @Body() b: unknown) { return this.studio.updateBible(this.user(a), id, b); }
   @Get('projects/:id/assets') assets(@Headers('authorization') a: string, @Param('id') id: string) { return this.studio.listAssets(this.user(a), id); }
   @Post('projects/:id/assets') createAsset(@Headers('authorization') a: string, @Param('id') id: string, @Body() b: unknown) { return this.studio.createAsset(this.user(a), id, b); }
@@ -47,5 +49,7 @@ export class StudioController {
     (object.Body as Readable).pipe(res);
   }
   @Post('imports/items/:id/review') review(@Headers('authorization') a: string, @Param('id') id: string, @Body() b: { action: 'approve'|'reject' }) { if (!['approve','reject'].includes(b.action)) throw new BadRequestException(); return this.studio.reviewItem(this.user(a), id, b.action); }
+  @Post('projects/:id/imports/review') reviewItems(@Headers('authorization') a: string, @Param('id') id: string, @Body() b: { itemIds: string[]; action: 'approve'|'reject' }) { return this.studio.reviewItems(this.user(a), id, b); }
+  @Delete('imports/items/:id') deleteImportItem(@Headers('authorization') a: string, @Param('id') id: string) { return this.studio.deleteImportItem(this.user(a), id); }
   @Post('imports/batches/:id/review-ready') reviewReady(@Headers('authorization') a: string, @Param('id') id: string) { return this.studio.reviewReadyBatch(this.user(a), id); }
 }

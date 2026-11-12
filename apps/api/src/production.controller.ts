@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Headers, Inject, Param, Post, Put, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Headers, Inject, Param, Post, Put, Query } from '@nestjs/common';
 import { StudioService } from './studio.service';
 import { ProductionService } from './production.service';
 
@@ -13,6 +13,9 @@ export class ProductionController {
   @Post('scenes/:id/shots') createShot(@Headers('authorization') a: string, @Param('id') id: string, @Body() b: unknown) { return this.production.createShot(this.user(a), id, b); }
   @Post('scenes/:id/assets') linkAsset(@Headers('authorization') a: string, @Param('id') id: string, @Body() b: { assetVersionId: string; role: string }) { return this.production.linkAsset(this.user(a), id, b); }
   @Post('episodes/:id/approve') approveEpisode(@Headers('authorization') a: string, @Param('id') id: string) { return this.production.approveEpisode(this.user(a), id); }
+  @Post('projects/:id/episodes/approve') approveEpisodes(@Headers('authorization') a: string, @Param('id') id: string, @Body() b: { episodeIds: string[] }) { return this.production.approveEpisodes(this.user(a), id, b); }
+  @Delete('scenes/:id') deleteScene(@Headers('authorization') a: string, @Param('id') id: string) { return this.production.deleteScene(this.user(a), id); }
+  @Delete('shots/:id') deleteShot(@Headers('authorization') a: string, @Param('id') id: string) { return this.production.deleteShot(this.user(a), id); }
   @Get('projects/:id/state') projectState(@Headers('authorization') a: string, @Param('id') id: string) { return this.production.projectState(this.user(a), id); }
   @Get('projects/:id/work-packet') workPacket(@Headers('authorization') a: string, @Param('id') id: string, @Query('sceneId') sceneId: string) { return this.production.workPacket(this.user(a), id, sceneId); }
   @Post('projects/:id/work-sessions') startSession(@Headers('authorization') a: string, @Param('id') id: string, @Body() b: { sceneId: string }) { return this.production.startSession(this.user(a), id, b.sceneId); }

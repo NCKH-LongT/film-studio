@@ -18,6 +18,7 @@ export function AiStudioPanel({ projectId, brief, onPlanApplied, onImageReadyFor
   const [scriptText, setScriptText] = useState(''), [scriptStatus, setScriptStatus] = useState('');
   const [imagePrompt, setImagePrompt] = useState(''), [imageId, setImageId] = useState(''), [imageName, setImageName] = useState(''), [imageType, setImageType] = useState('CHARACTER');
   const [catalogRefreshKey, setCatalogRefreshKey] = useState(0);
+  const [view, setView] = useState<'work' | 'production' | 'catalog' | 'byteplus' | 'mock' | 'drafts'>('drafts');
   const load = useCallback(async () => { try { const all = await call<Job[]>(`projects/${projectId}/jobs`); setJobs(all.filter(job => ['film_plan','asset_image','image_prompt_catalog'].includes(job.workflow))); } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); } }, [projectId]);
   useEffect(() => { void load(); const timer = setInterval(() => void load(), 3000); return () => clearInterval(timer); }, [load]);
   useEffect(() => { setEpisodeCount(1); setEpisodeMinutes(brief.targetDurationMin); setDialogueLanguage(brief.language); setScriptText(''); setScriptStatus(''); }, [projectId]);
@@ -55,18 +56,19 @@ export function AiStudioPanel({ projectId, brief, onPlanApplied, onImageReadyFor
     finally { setBusy(false); }
   }
   return <div className="ai-studio">
-    <div className="panel"><p className="eyebrow">MCP STUDIO</p><h2>Sáng tác trong ChatGPT/Work</h2><p>Kết nối Film Studio MCP trong ChatGPT/Work, gọi <code>film_open_studio</code> để mở giao diện dự án ngay trong hội thoại. Kịch bản BytePlus gửi bằng <code>film_submit_byteplus_script</code>; bộ prompt ảnh C/P/B/F gửi bằng <code>film_submit_image_prompt_catalog</code>. Cả hai chờ bạn duyệt trong AI Studio. Sau đó dùng <code>film_queue_drive_import</code> để tải ảnh thật từ Drive vào Review Inbox.</p><div className="inline-form"><a className="outline" href="https://chatgpt.com/" target="_blank" rel="noopener noreferrer">Mở ChatGPT ↗</a></div><p className="muted">Gateway local chỉ dùng để phát triển. ChatGPT/Work cần kết nối MCP qua HTTPS/OAuth hoặc tunnel được tài khoản hỗ trợ.</p></div>
-    <ProductionIntakePanel projectId={projectId} onImported={onPlanApplied} />
-    <ImagePromptCatalogPanel key={`${projectId}-${catalogRefreshKey}`} projectId={projectId} onDraftReady={onImageReadyForReview} />
-    <section className="panel ai-form"><p className="eyebrow">KỊCH BẢN</p><h3>Mẫu BytePlus từ tài liệu tham chiếu</h3><p>Điền lựa chọn sản xuất, sao chép prompt sang ChatGPT, rồi gửi văn bản trả về làm bản nháp. MCP đã kết nối có thể gửi trực tiếp. Hệ thống kiểm tra số cảnh, heading, nhân vật, hành động và thoại trước khi cho duyệt.</p>
+    <div className="subtabs" role="group" aria-label="Chức năng AI Studio">{([['drafts',`Chờ duyệt (${jobs.filter(job => job.status === 'READY').length})`],['production','Nhập 2 tệp'],['catalog','Prompt ảnh'],['byteplus','Kịch bản BytePlus'],['work','ChatGPT/Work'],['mock','Mock']] as const).map(([key, label]) => <button key={key} type="button" aria-pressed={view === key} className={view === key ? 'active' : ''} onClick={() => setView(key)}>{label}</button>)}</div>
+    {view === 'work' && <div className="panel"><p className="eyebrow">MCP STUDIO</p><h2>Sáng tác trong ChatGPT/Work</h2><p>Kết nối Film Studio MCP trong ChatGPT/Work, gọi <code>film_open_studio</code> để mở giao diện dự án ngay trong hội thoại. Kịch bản BytePlus gửi bằng <code>film_submit_byteplus_script</code>; bộ prompt ảnh C/P/B/F gửi bằng <code>film_submit_image_prompt_catalog</code>. Cả hai chờ bạn duyệt trong AI Studio. Sau đó dùng <code>film_queue_drive_import</code> để tải ảnh thật từ Drive vào Review Inbox.</p><div className="inline-form"><a className="outline" href="https://chatgpt.com/" target="_blank" rel="noopener noreferrer">Mở ChatGPT ↗</a><a className="outline" href="/templates/image-generation-work-sample.md" download>Tải prompt tạo ảnh</a><a className="outline" href="/templates/script-audit-work-sample.md" download>Tải prompt kiểm tra kịch bản</a></div><p className="muted">Trong Work có thể gọi <code>film_get_prompt_template</code> để lấy cùng nội dung mẫu. Quyền ghi Drive phụ thuộc kết nối Google Drive.</p></div>}
+    {view === 'production' && <ProductionIntakePanel projectId={projectId} onImported={onPlanApplied} />}
+    {view === 'catalog' && <ImagePromptCatalogPanel key={`${projectId}-${catalogRefreshKey}`} projectId={projectId} onDraftReady={onImageReadyForReview} />}
+    {view === 'byteplus' && <section className="panel ai-form"><p className="eyebrow">KỊCH BẢN</p><h3>Mẫu BytePlus từ tài liệu tham chiếu</h3><p>Điền lựa chọn sản xuất, sao chép prompt sang ChatGPT, rồi gửi văn bản trả về làm bản nháp. MCP đã kết nối có thể gửi trực tiếp. Hệ thống kiểm tra số cảnh, heading, nhân vật, hành động và thoại trước khi cho duyệt.</p>
       <div className="brief-two"><label>Số tập<input type="number" min={1} max={24} value={episodeCount} onChange={event => setEpisodeCount(Number(event.target.value))} /></label><label>Phút mỗi tập<input type="number" min={1} max={600} value={episodeMinutes} onChange={event => setEpisodeMinutes(Number(event.target.value))} /></label></div>
       <label>Ngôn ngữ lời thoại<input value={dialogueLanguage} maxLength={40} onChange={event => setDialogueLanguage(event.target.value)} /></label>
       <button className="outline" type="button" disabled={busy || episodeCount < 1 || episodeCount > 24 || episodeMinutes < 1 || !dialogueLanguage.trim()} onClick={() => void copyByteplusPrompt()}>Sao chép prompt kịch bản</button>
       <a className="outline template-download" href="/templates/byteplus-script-sample.txt" download>Tải kịch bản BytePlus mẫu</a>
       <label>Dán kịch bản ChatGPT trả về<textarea value={scriptText} maxLength={100000} rows={10} onChange={event => setScriptText(event.target.value)} placeholder={'《Tên phim》\nOutline: ...\nCharacter Bios: ...\nEpisode 1\nScene 1-1 Day EXT. Riverside Plaza\nCharacters: Jack, Emily\n△ Hành động...\nJack (Happy): Lời thoại...'} /></label>
       <button className="primary" type="button" disabled={busy || !scriptText.trim()} onClick={() => void submitByteplus()}>Kiểm tra và gửi bản nháp</button>{scriptStatus && <p role="status">{scriptStatus}</p>}
-    </section>
-    <div className="ai-grid">
+    </section>}
+    {view === 'mock' && <div className="ai-grid">
       <section className="panel ai-form"><h3>Kiểm tra luồng bằng Mock</h3><p>Brief: {brief.genre || 'Chưa chọn thể loại'} · {brief.targetDurationMin} phút · {brief.aspectRatio}. Mock tạo dữ liệu mẫu, không gọi mô hình AI.</p>
         <label>Prompt<textarea value={planPrompt} maxLength={2000} rows={4} onChange={event => setPlanPrompt(event.target.value)} /></label>
         <button className="primary" disabled={busy || !planPrompt.trim()} onClick={() => void submit('plans')}>Tạo bản nháp mẫu</button>
@@ -77,8 +79,9 @@ export function AiStudioPanel({ projectId, brief, onPlanApplied, onImageReadyFor
         <label>Loại<select value={imageType} onChange={event => setImageType(event.target.value)}><option>CHARACTER</option><option>PROP</option><option>LOCATION</option><option>COSTUME</option><option>IMAGE</option></select></label>
         <button className="primary" disabled={busy || !imagePrompt.trim() || !imageId.trim() || !imageName.trim()} onClick={() => void submit('images')}>Tạo ảnh mẫu</button>
       </section>
-    </div>
+    </div>}
     {error && <div className="error" role="alert">{error}</div>}
+    {view === 'drafts' && <>
     <div className="section-head"><h2>Bản nháp gần đây</h2></div>
     {jobs.length === 0 && <div className="empty">Chưa có bản nháp AI Studio.</div>}
     {jobs.map(job => <article className="panel ai-job" key={job.id}><div className="batch-head"><strong>{job.workflow === 'film_plan' ? 'Cốt truyện' : job.workflow === 'image_prompt_catalog' ? 'Bộ prompt ảnh' : 'Hình asset'} · {job.provider === 'mock' ? 'Mock' : job.model}</strong><span>{job.status}</span></div>
@@ -89,5 +92,6 @@ export function AiStudioPanel({ projectId, brief, onPlanApplied, onImageReadyFor
       {job.status === 'READY' && <div className="review-actions"><button disabled={busy} onClick={() => void review(job, 'reject')}>Từ chối</button><button className="primary" disabled={busy} onClick={() => void review(job, 'approve')}>{job.workflow === 'film_plan' ? 'Duyệt và tạo cảnh' : job.workflow === 'image_prompt_catalog' ? 'Duyệt bộ prompt ảnh' : 'Đưa vào Review Inbox'}</button></div>}
       {job.status === 'REVIEW' && <p>Ảnh đang chờ duyệt trong Review Inbox.</p>}
     </article>)}
+    </>}
   </div>;
 }

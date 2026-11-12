@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { AssetType, Prisma, Role } from '@prisma/client';
-import { CreateBucketCommand, GetObjectCommand, HeadBucketCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { CreateBucketCommand, DeleteObjectCommand, GetObjectCommand, HeadBucketCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { assetInput, exportManifest, parseAssetDocument, parseImagePromptCatalog, parseReferenceFileName, projectInput, projectUpdateInput, safeRelativePath, sha256 } from '@film/schemas';
 import { compare, hash } from 'bcryptjs';
 import jwt from 'jsonwebtoken';
@@ -63,6 +63,7 @@ export class StudioService {
     const project = await this.db.project.findUnique({ where: { id: projectId } });
     if (!project) throw new NotFoundException('Project not found');
     await this.member(userId, project.workspaceId, min);
+    if (project.deletingAt) throw new ConflictException('Dự án đang xóa; hãy thử lại thao tác xóa từ Dashboard');
     return project;
   }
   async me(userId: string) { return this.db.user.findUnique({ where: { id: userId }, select: { id: true, email: true, memberships: { include: { workspace: true } } } }); }
@@ -230,6 +231,37 @@ export class StudioService {
     const items = await this.db.importItem.findMany({ where: { batchId, reviewStatus: 'PENDING', mediaState: 'READY' }, orderBy: { id: 'asc' }, take: 25, select: { id: true } });
     for (const item of items) await this.reviewItem(userId, item.id, 'approve');
     return { approved: items.length, remaining: await this.db.importItem.count({ where: { batchId, reviewStatus: 'PENDING', mediaState: 'READY' } }) };
+  }
+  async reviewItems(userId: string, projectId: string, raw: { itemIds?: string[]; action?: 'approve' | 'reject' }) {
+    await this.project(userId, projectId, 'REVIEWER');
+    if (!Array.isArray(raw?.itemIds)) throw new BadRequestException('itemIds phải là danh sách');
+    const ids = [...new Set(raw.itemIds)];
+    if (!['approve', 'reject'].includes(raw?.action || '') || !ids.length || ids.length > 100 || ids.some(id => typeof id !== 'string' || !id.trim())) throw new BadRequestException('Chọn 1–100 ảnh và hành động approve/reject');
+    const items = await this.db.importItem.findMany({ where: { id: { in: ids }, batch: { projectId } }, select: { id: true, reviewStatus: true, mediaState: true } });
+    if (items.length !== ids.length) throw new NotFoundException('Có ảnh không thuộc dự án này');
+    const succeeded: string[] = [], failed: { id: string; message: string }[] = [];
+    for (const id of ids) {
+      const item = items.find(value => value.id === id)!;
+      if (item.reviewStatus !== 'PENDING' || (raw.action === 'approve' && item.mediaState === 'PENDING_BINARY')) {
+        failed.push({ id, message: item.reviewStatus !== 'PENDING' ? 'Ảnh đã được xử lý' : 'Thiếu tệp ảnh' });
+        continue;
+      }
+      try { await this.reviewItem(userId, id, raw.action!); succeeded.push(id); }
+      catch (error) { failed.push({ id, message: error instanceof Error ? error.message : 'Không thể xử lý ảnh' }); }
+    }
+    return { succeeded, failed };
+  }
+  async deleteImportItem(userId: string, itemId: string) {
+    const item = await this.db.importItem.findUnique({ where: { id: itemId }, include: { batch: true } });
+    if (!item) throw new NotFoundException();
+    await this.project(userId, item.batch.projectId, 'EDITOR');
+    if (item.reviewStatus === 'APPROVED') throw new ConflictException('Ảnh đã duyệt là phiên bản bất biến; không thể xóa riêng');
+    if (item.storageKey) {
+      if (!item.storageKey.startsWith(`imports/${item.batch.projectId}/${item.id}/`)) throw new ConflictException('Đường dẫn ảnh không thuộc mục nhập này');
+      await this.s3.send(new DeleteObjectCommand({ Bucket: this.bucket, Key: item.storageKey }));
+    }
+    await this.db.importItem.delete({ where: { id: itemId } });
+    return { deleted: true };
   }
   async object(userId: string, versionId: string) {
     const version = await this.db.assetVersion.findUnique({ where: { id: versionId }, include: { asset: true } }); if (!version?.storageKey) throw new NotFoundException();

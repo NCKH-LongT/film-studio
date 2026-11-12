@@ -93,6 +93,7 @@ model Project {
   language String @default("vi")
   aspectRatio String @default("16:9")
   bible Json?
+  deletingAt DateTime?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   workspace Workspace @relation(fields: [workspaceId], references: [id])

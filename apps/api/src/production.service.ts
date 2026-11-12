@@ -1,5 +1,6 @@
 import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { isDeepStrictEqual } from 'node:util';
 import { sceneInput, shotInput, sha256 } from '@film/schemas';
 import { Db } from './db';
 import { StudioService } from './studio.service';
@@ -30,10 +31,56 @@ export class ProductionService {
   async approveEpisode(userId: string, episodeId: string) {
     const episode = await this.episode(userId, episodeId, 'REVIEWER');
     const scenes = await this.db.scene.findMany({ where: { episodeId }, orderBy: { order: 'asc' }, include: { shots: { orderBy: { order: 'asc' } }, links: true } });
+    if (!scenes.length) throw new BadRequestException('Tập cần ít nhất một cảnh trước khi duyệt');
     const data = { schemaVersion: '1.0', episodeId, scenes };
     const markdown = scenes.map(s => `## ${s.title}\n${String((s.content as any)?.action || '')}`).join('\n\n');
     const latest = await this.db.scriptVersion.findFirst({ where: { episodeId }, orderBy: { versionNo: 'desc' } });
+    if (latest?.status === 'APPROVED' && isDeepStrictEqual(latest.structuredJson, JSON.parse(JSON.stringify(data)))) return latest;
     return this.db.scriptVersion.create({ data: { episodeId, versionNo: (latest?.versionNo || 0) + 1, markdown, structuredJson: data as Prisma.InputJsonValue, status: 'APPROVED', parentVersionId: latest?.id } });
+  }
+  async approveEpisodes(userId: string, projectId: string, raw: { episodeIds?: string[] }) {
+    await this.studio.project(userId, projectId, 'REVIEWER');
+    if (!Array.isArray(raw?.episodeIds)) throw new BadRequestException('episodeIds phải là danh sách');
+    const ids = [...new Set(raw.episodeIds)];
+    if (!ids.length || ids.length > 24 || ids.some(id => typeof id !== 'string' || !id.trim())) throw new BadRequestException('Chọn 1–24 tập để duyệt');
+    const found = await this.db.episode.findMany({ where: { projectId, id: { in: ids } }, select: { id: true } });
+    if (found.length !== ids.length) throw new NotFoundException('Có tập không thuộc dự án này');
+    const succeeded: string[] = [], failed: { id: string; message: string }[] = [];
+    for (const id of ids) {
+      try { await this.approveEpisode(userId, id); succeeded.push(id); }
+      catch (error) { failed.push({ id, message: error instanceof Error ? error.message : 'Không thể duyệt tập' }); }
+    }
+    return { succeeded, failed };
+  }
+  async deleteShot(userId: string, shotId: string) {
+    const shot = await this.shot(userId, shotId, 'EDITOR');
+    const episodeId = shot.scene.episodeId;
+    if (await this.db.scriptVersion.count({ where: { episodeId } })) throw new ConflictException('Tập đã duyệt; không thể xóa shot khỏi phiên bản đã phát hành');
+    if (await this.db.videoTake.count({ where: { shotId } }) || await this.db.generationJob.count({ where: { targetId: shotId, projectId: shot.scene.episode.projectId } })) throw new ConflictException('Shot có job hoặc video; hãy xử lý chúng trước khi xóa');
+    await this.db.$transaction(async tx => {
+      await tx.frameDependency.deleteMany({ where: { OR: [{ fromShotId: shotId }, { toShotId: shotId }] } });
+      await tx.shotFrame.deleteMany({ where: { shotId } });
+      await tx.storyAssetLink.deleteMany({ where: { shotId } });
+      await tx.shot.delete({ where: { id: shotId } });
+    });
+    return { deleted: true };
+  }
+  async deleteScene(userId: string, sceneId: string) {
+    const scene = await this.scene(userId, sceneId, 'EDITOR');
+    const projectId = scene.episode.projectId;
+    if (await this.db.scriptVersion.count({ where: { episodeId: scene.episodeId } })) throw new ConflictException('Tập đã duyệt; không thể xóa cảnh khỏi phiên bản đã phát hành');
+    if (await this.db.videoTake.count({ where: { shot: { sceneId } } }) || await this.db.generationJob.count({ where: { projectId, OR: [{ targetId: sceneId }, { targetId: { in: (await this.db.shot.findMany({ where: { sceneId }, select: { id: true } })).map(shot => shot.id) } }] } })) throw new ConflictException('Cảnh có job hoặc video; hãy xử lý chúng trước khi xóa');
+    await this.db.$transaction(async tx => {
+      await tx.scriptChangeProposal.deleteMany({ where: { workSession: { projectId, scope: { path: ['sceneId'], equals: sceneId } } } });
+      await tx.workSession.deleteMany({ where: { projectId, scope: { path: ['sceneId'], equals: sceneId } } });
+      await tx.frameDependency.deleteMany({ where: { OR: [{ fromShot: { sceneId } }, { toShot: { sceneId } }] } });
+      await tx.shotFrame.deleteMany({ where: { shot: { sceneId } } });
+      await tx.storyAssetLink.deleteMany({ where: { OR: [{ sceneId }, { shot: { sceneId } }] } });
+      await tx.shot.deleteMany({ where: { sceneId } });
+      await tx.sceneReference.deleteMany({ where: { sceneId } });
+      await tx.scene.delete({ where: { id: sceneId } });
+    });
+    return { deleted: true };
   }
   async projectState(userId: string, projectId: string) {
     const project = await this.studio.project(userId, projectId);

@@ -49,6 +49,8 @@ Luồng chính: Web/Bridge/MCP → API service → PostgreSQL (trạng thái, re
 4. **Timeline:** chỉ lấy take đã duyệt. Lưu timeline tạo `TimelineVersion`, render là `RenderJob`, kết quả MP4/SRT được phục vụ qua API có kiểm tra quyền. Xem `timeline.service.ts`, `render-worker`.
 5. **Quyền và media:** mỗi đường Web/Bridge/MCP phải đi qua cùng service kiểm tra workspace/project. Media lấy qua endpoint có Bearer token hoặc proxy cookie; không đưa S3 key hoặc secret vào URL công khai. MCP local không có tool duyệt, xóa hay xuất bản.
 
+Xóa project và duyệt hàng loạt dùng `ProjectDeletionService`, `StudioService.reviewItems`, `ProductionService.approveEpisodes`; giao diện tại `ProjectDeleteDialog`, `ReviewInboxPanel`, `ScriptStudio`. Duyệt script tạo snapshot theo tập bao gồm cảnh và shot. Xem [vòng đời project và API](PROJECT_LIFECYCLE_AND_BATCH_REVIEW.md). MCP `film_get_prompt_template` chỉ đọc các mẫu trong `apps/web/public/templates` để Work có thể dùng đúng định dạng nguồn.
+
 Các model quan trọng: `User`, `Workspace`, `WorkspaceMember`, `Project`, `ImportBatch`, `ImportItem`, `Asset`, `AssetVersion`, `Episode`, `Scene`, `Shot`, `ScriptVersion`, `StoryAssetLink`, `WorkSession`, `ScriptChangeProposal`, `ShotFrame`, `FrameDependency`, `GenerationJob`, `VideoTake`, `TimelineVersion`, `RenderJob` và `AuditLog`.
 
 ## API và schema
@@ -87,6 +89,7 @@ pnpm test:frames
 pnpm test:video
 pnpm test:render
 pnpm test:recovery
+API_URL=http://127.0.0.1:43181 node --env-file=.env tests/project-lifecycle.mjs
 ```
 
 `test:render` kiểm tra MP4 khoảng 60 giây bằng `ffprobe`; các bài tích hợp tạo user/project dùng thử trong DB local. `node scripts/capture-ui.mjs` kiểm tra autosave và asset mention trên browser rồi ghi ảnh vào [`docs/screenshots`](screenshots). `node examples/make-sample-import.mjs /tmp/film-sample` tạo gói nhập mẫu.

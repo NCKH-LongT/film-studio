@@ -43,6 +43,12 @@ try {
   assert.ok(tools.some(tool => tool.name === 'film_submit_byteplus_script'));
   assert.ok(tools.some(tool => tool.name === 'film_queue_drive_import'));
   assert.ok(tools.some(tool => tool.name === 'film_submit_image_prompt_catalog'));
+  assert.ok(tools.some(tool => tool.name === 'film_get_prompt_template'));
+  const template = await rpc(token, 'tools/call', { name: 'film_get_prompt_template', arguments: { kind: 'script-audit-work' } });
+  const templateData = JSON.parse(template.content[0].text);
+  assert.equal(templateData.fileName, 'script-audit-work-sample.md');
+  assert.match(templateData.text, /Shot n-m-xx/);
+  assert.match(templateData.downloadUrl, /\/templates\/script-audit-work-sample\.md$/);
   const blockedDrive = await rpc(token, 'tools/call', { name: 'film_queue_drive_import', arguments: { projectId: project.data.id, folderUrl: 'https://example.com/drive/folders/abcdefghijk123' } });
   assert.equal(blockedDrive.isError, true);
   const uri = tools.find(tool => tool.name === 'film_open_studio')._meta.ui.resourceUri;

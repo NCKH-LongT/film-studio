@@ -14,7 +14,7 @@ async function call<T>(path: string, method = 'GET', body?: unknown): Promise<T>
   return data;
 }
 
-export function ScriptStudio({ projectId, assets }: { projectId: string; assets: Asset[] }) {
+export function ScriptStudio({ projectId, assets, canReview, canEdit }: { projectId: string; assets: Asset[]; canReview: boolean; canEdit: boolean }) {
   const [episodes, setEpisodes] = useState<Episode[]>([]);
   const [episodeId, setEpisodeId] = useState('');
   const [sceneId, setSceneId] = useState('');
@@ -28,6 +28,8 @@ export function ScriptStudio({ projectId, assets }: { projectId: string; assets:
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [saved, setSaved] = useState('');
+  const [view, setView] = useState<'editor' | 'shots' | 'video' | 'generation'>('editor');
+  const [selectedEpisodeIds, setSelectedEpisodeIds] = useState<string[]>([]);
   const load = useCallback(async () => setEpisodes(await call<Episode[]>(`projects/${projectId}/episodes`)), [projectId]);
   useEffect(() => { void load().catch(e => setError(String(e))); }, [load]);
   const episode = episodes.find(e => e.id === episodeId) || episodes[0];
@@ -46,7 +48,7 @@ export function ScriptStudio({ projectId, assets }: { projectId: string; assets:
     finally { setBusy(false); }
   };
   const saveScene = async () => {
-    if (!scene || !dirty) return true;
+    if (!scene || !dirty || !canEdit) return true;
     if (busy) return false;
     setBusy(true); setError(''); setSaved('Saving…');
     try {
@@ -62,7 +64,7 @@ export function ScriptStudio({ projectId, assets }: { projectId: string; assets:
     } finally { setBusy(false); }
   };
   useEffect(() => {
-    if (!dirty || busy || !scene) return;
+    if (!dirty || busy || !scene || !canEdit) return;
     const timer = setTimeout(() => { void saveScene(); }, 1500);
     return () => clearTimeout(timer);
   }, [dirty, busy, scene?.id, scene?.revision, action, dialogue]);
@@ -71,19 +73,19 @@ export function ScriptStudio({ projectId, assets }: { projectId: string; assets:
   const chooseEpisode = async (id: string) => { if (await saveScene()) { setEpisodeId(id); setSceneId(''); } };
   const chooseScene = async (id: string) => { if (await saveScene()) setSceneId(id); };
   const createEpisode = () => run(async () => {
-    const number = episodes.length + 1;
+    const number = Math.max(0, ...episodes.map(item => item.number)) + 1;
     const created = await call<Episode>(`projects/${projectId}/episodes`, 'POST', { number, title: episodeTitle || `Episode ${number}` });
     setEpisodeId(created.id); setEpisodeTitle('');
   });
   const createScene = () => run(async () => {
     if (!episode) return;
-    const number = episode.scenes.length + 1;
+    const number = Math.max(0, ...episode.scenes.map(item => item.order)) + 1;
     const created = await call<Scene>(`episodes/${episode.id}/scenes`, 'POST', { stableId: `EP${String(episode.number).padStart(2, '0')}-SC${String(number).padStart(2, '0')}`, order: number, title: sceneTitle || `Scene ${number}`, content: { action: '', dialogue: '' } });
     setSceneId(created.id); setSceneTitle('');
   });
   const addShot = () => run(async () => {
     if (!scene) return;
-    const number = scene.shots.length + 1;
+    const number = Math.max(0, ...scene.shots.map(item => item.order)) + 1;
     await call(`scenes/${scene.id}/shots`, 'POST', { stableId: `${scene.stableId}-SH${String(number).padStart(2, '0')}`, order: number, content: { description: action.slice(0, 200), durationSec: 5 } });
   });
   const linkAsset = () => run(async () => {
@@ -103,6 +105,19 @@ export function ScriptStudio({ projectId, assets }: { projectId: string; assets:
     finally { setBusy(false); }
   };
   const approve = () => run(async () => { if (episode) await call(`episodes/${episode.id}/approve`, 'POST'); });
+  const approveSelected = () => run(async () => {
+    const result = await call<{ succeeded: string[]; failed: { id: string; message: string }[] }>(`projects/${projectId}/episodes/approve`, 'POST', { episodeIds: selectedEpisodeIds });
+    setSelectedEpisodeIds([]);
+    setSaved(`Đã duyệt ${result.succeeded.length} tập${result.failed.length ? `; ${result.failed.length} tập lỗi: ${result.failed.map(item => item.message).join('; ')}` : '.'}`);
+  });
+  const deleteScene = () => {
+    if (!scene || !window.confirm(`Xóa cảnh "${scene.title}" và các shot nháp bên trong?`)) return;
+    void run(async () => { await call(`scenes/${scene.id}`, 'DELETE'); setSceneId(''); setSaved('Đã xóa cảnh.'); });
+  };
+  const deleteShot = (shotId: string) => {
+    if (!window.confirm('Xóa shot nháp này?')) return;
+    void run(async () => { await call(`shots/${shotId}`, 'DELETE'); setSaved('Đã xóa shot.'); });
+  };
   const copyWorkPrompt = async () => {
     if (!scene) return;
     await navigator.clipboard.writeText(`Use Film Studio app. Read projectId=${projectId}, sceneId=${scene.id}, expectedRevision=${scene.revision}. Continue this scene, preserve pinned asset versions, and submit a draft patch for review.`);
@@ -113,31 +128,36 @@ export function ScriptStudio({ projectId, assets }: { projectId: string; assets:
   return <div className="script-layout">
     <aside className="script-tree">
       <h3>Episodes</h3>
-      {episodes.map(item => <div key={item.id}>
+      {episodes.map(item => <div key={item.id} className="episode-choice">
+        {canReview && <input type="checkbox" checked={selectedEpisodeIds.includes(item.id)} onChange={() => setSelectedEpisodeIds(current => current.includes(item.id) ? current.filter(id => id !== item.id) : [...current, item.id])} aria-label={`Chọn tập ${item.number} để duyệt`} />}
         <button className={`tree-episode ${episode?.id === item.id ? 'active' : ''}`} disabled={busy} onClick={() => void chooseEpisode(item.id)}>EP{String(item.number).padStart(2, '0')} · {item.title}</button>
         {episode?.id === item.id && item.scenes.map(candidate => <button key={candidate.id} className={`tree-scene ${scene?.id === candidate.id ? 'active' : ''}`} disabled={busy} onClick={() => void chooseScene(candidate.id)}>{candidate.title}<small>{candidate.shots.length} shots</small></button>)}
       </div>)}
-      <div className="tree-form"><input placeholder="New episode title" value={episodeTitle} onChange={event => setEpisodeTitle(event.target.value)} /><button className="outline" disabled={busy} onClick={() => void createEpisode()}>＋ Episode</button></div>
+      {canReview && <div className="tree-form"><button className="outline" disabled={busy || !selectedEpisodeIds.length} onClick={() => void approveSelected()}>Duyệt {selectedEpisodeIds.length} tập đã chọn</button><small>Duyệt toàn bộ cảnh và shot trong từng phiên bản tập.</small></div>}
+      {canEdit && <div className="tree-form"><input placeholder="New episode title" value={episodeTitle} onChange={event => setEpisodeTitle(event.target.value)} /><button className="outline" disabled={busy} onClick={() => void createEpisode()}>＋ Episode</button></div>}
     </aside>
     <section className="script-main">
       {error && <div className="error-banner" role="alert">{error}<button onClick={() => setError('')}>Dismiss</button></div>}
       {!episode ? <div className="empty">Create an episode to begin writing.</div> : <>
-        <div className="script-toolbar"><div><p className="eyebrow">EPISODE {String(episode.number).padStart(2, '0')}</p><h2>{episode.title}</h2><small>{episode.versions[0] ? `Approved v${episode.versions[0].versionNo}` : 'No approved version'} · {episode.scenes.length} scenes</small></div><button className="outline" disabled={busy || dirty || !episode.scenes.length} onClick={() => void approve()}>Approve script version</button></div>
+        <div className="script-toolbar"><div><p className="eyebrow">EPISODE {String(episode.number).padStart(2, '0')}</p><h2>{episode.title}</h2><small>{episode.versions[0] ? `Approved v${episode.versions[0].versionNo}` : 'No approved version'} · {episode.scenes.length} scenes</small></div>{canReview && <button className="outline" disabled={busy || dirty || !episode.scenes.length} onClick={() => void approve()}>Duyệt phiên bản tập</button>}</div>
         {!scene ? <div className="empty">Add a scene to this episode.</div> : <>
-          <h3>{scene.title}</h3><p className="muted">{scene.stableId} · revision {scene.revision}{scene.content?.sourceSceneNumber ? ` · nguồn cảnh ${scene.content.sourceSceneNumber}` : ''}</p>
+          <div className="section-head"><div><h3>{scene.title}</h3><p className="muted">{scene.stableId} · revision {scene.revision}{scene.content?.sourceSceneNumber ? ` · nguồn cảnh ${scene.content.sourceSceneNumber}` : ''}</p></div>{canEdit && !episode.versions.length && <button className="danger-outline" disabled={busy} onClick={deleteScene}>Xóa cảnh nháp</button>}</div>
           {scene.content?.heading && <div className="script-source"><strong>{scene.content.heading}</strong><span>Nhân vật: {scene.content.characters?.join(', ') || 'Chưa khai báo'}</span></div>}
-          <label className="editor-label">Action<textarea rows={9} value={action} disabled={busy} onChange={event => editAction(event.target.value)} placeholder="What happens in this scene?" /></label>
-          <label className="editor-label">Dialogue<textarea rows={5} value={dialogue} disabled={busy} onChange={event => editDialogue(event.target.value)} placeholder="Character: Dialogue" /></label>
-          <div className="editor-actions"><span role="status">{saved}</span><button className="outline" onClick={() => void copyWorkPrompt()}>Copy Work prompt</button><button className="primary" disabled={busy || !dirty} onClick={() => void saveScene()}>{busy ? 'Saving…' : 'Save scene'}</button></div>
+          <div className="subtabs" role="group" aria-label="Chi tiết cảnh">{([['editor','Kịch bản & asset'],['shots',`Shot (${scene.shots.length})`],['video','Prompt video'],['generation','AI & góp ý']] as const).map(([key, label]) => <button key={key} type="button" aria-pressed={view === key} className={view === key ? 'active' : ''} onClick={() => setView(key)}>{label}</button>)}</div>
+          {view === 'editor' && <>
+          <label className="editor-label">Action<textarea rows={9} value={action} disabled={busy || !canEdit} onChange={event => editAction(event.target.value)} placeholder="What happens in this scene?" /></label>
+          <label className="editor-label">Dialogue<textarea rows={5} value={dialogue} disabled={busy || !canEdit} onChange={event => editDialogue(event.target.value)} placeholder="Character: Dialogue" /></label>
+          <div className="editor-actions"><span role="status">{saved}</span><button className="outline" onClick={() => void copyWorkPrompt()}>Copy Work prompt</button>{canEdit && <button className="primary" disabled={busy || !dirty} onClick={() => void saveScene()}>{busy ? 'Saving…' : 'Save scene'}</button>}</div>
           <div className="script-subsection"><h4>Referenced assets</h4><div className="chips">{scene.links.map(link => <span key={link.id} className="chip">@{link.asset.logicalId} · v{link.assetVersion.versionNo}</span>)}</div>
-            <div className="inline-form"><input aria-label="Find asset to mention" placeholder="Search asset ID or name" value={mentionQuery} onChange={event => setMentionQuery(event.target.value)} />{mentionMatches.map(asset => <button key={asset.id} className="outline" disabled={busy} onClick={() => void mentionAsset(asset)}>@{asset.logicalId}</button>)}</div>
-            <div className="inline-form"><select value={assetVersionId} onChange={event => setAssetVersionId(event.target.value)}><option value="">Choose approved asset</option>{assets.flatMap(asset => asset.versions.map(version => <option key={version.id} value={version.id}>{asset.name} · {typeof version.metadata?.imageName === 'string' ? version.metadata.imageName : `v${version.versionNo}`}</option>))}</select><button className="outline" disabled={busy || !assetVersionId} onClick={() => void linkAsset()}>Attach</button></div>
+            {canEdit && <><div className="inline-form"><input aria-label="Find asset to mention" placeholder="Search asset ID or name" value={mentionQuery} onChange={event => setMentionQuery(event.target.value)} />{mentionMatches.map(asset => <button key={asset.id} className="outline" disabled={busy} onClick={() => void mentionAsset(asset)}>@{asset.logicalId}</button>)}</div>
+            <div className="inline-form"><select value={assetVersionId} onChange={event => setAssetVersionId(event.target.value)}><option value="">Choose approved asset</option>{assets.flatMap(asset => asset.versions.map(version => <option key={version.id} value={version.id}>{asset.name} · {typeof version.metadata?.imageName === 'string' ? version.metadata.imageName : `v${version.versionNo}`}</option>))}</select><button className="outline" disabled={busy || !assetVersionId} onClick={() => void linkAsset()}>Attach</button></div></>}
           </div>
-          <div className="script-subsection"><div className="section-head"><h4>Shots</h4><button className="outline" disabled={busy} onClick={() => void addShot()}>＋ Add shot</button></div>{scene.shots.map((shot, index) => <ShotPanel key={shot.id} shot={shot} previousShotId={scene.shots[index - 1]?.id} assets={assets} pinnedVersions={scene.links.map(link => link.assetVersion)} />)}</div>
-          <ProductionVideoPromptPanel projectId={projectId} sceneId={scene.id} shots={scene.shots} assets={assets} onLinked={load} />
-          <GenerationPanel projectId={projectId} sceneId={scene.id} onApproved={load} />
+          </>}
+          {view === 'shots' && <div className="script-subsection"><div className="section-head"><h4>Shots</h4>{canEdit && <button className="outline" disabled={busy} onClick={() => void addShot()}>＋ Add shot</button>}</div>{scene.shots.map((shot, index) => <ShotPanel key={shot.id} shot={shot} previousShotId={scene.shots[index - 1]?.id} assets={assets} pinnedVersions={scene.links.map(link => link.assetVersion)} readOnly={!canEdit} onDelete={canEdit && !episode.versions.length ? () => deleteShot(shot.id) : undefined} />)}</div>}
+          {view === 'video' && <ProductionVideoPromptPanel projectId={projectId} sceneId={scene.id} shots={scene.shots} assets={assets} onLinked={load} />}
+          {view === 'generation' && <GenerationPanel projectId={projectId} sceneId={scene.id} onApproved={load} />}
         </>}
-        <div className="inline-form new-scene"><input placeholder="New scene title" value={sceneTitle} onChange={event => setSceneTitle(event.target.value)} /><button className="outline" disabled={busy} onClick={() => void createScene()}>＋ Add scene</button></div>
+        {canEdit && <div className="inline-form new-scene"><input placeholder="New scene title" value={sceneTitle} onChange={event => setSceneTitle(event.target.value)} /><button className="outline" disabled={busy} onClick={() => void createScene()}>＋ Add scene</button></div>}
       </>}
     </section>
   </div>;

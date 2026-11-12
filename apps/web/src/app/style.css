@@ -19,6 +19,60 @@
 .drive-import-form label { flex: 1; min-width: 0; }
 .drive-import-form .drive-prompt-field { flex: 1; min-width: 0; }
 .template-download { justify-self: start; margin-top: 8px; }
+.subtabs { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 22px; border-bottom: 1px solid #3a4043; padding-bottom: 10px; }
+.subtabs button { border: 1px solid #4b5255; border-radius: 8px; background: #1c2225; color: #c5ccce; padding: 9px 13px; min-height: 42px; }
+.subtabs button.active, .subtabs button[aria-pressed="true"] { background: #3c3327; color: #f2d3a4; border-color: #ad8654; }
+.subtabs button span { color: #d9ad72; }
+.review-toolbar, .heading-actions, .dialog-actions { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
+.review-toolbar { margin: 0 0 18px; }
+.review-toolbar label { display: grid; gap: 4px; font-size: 12px; }
+.review-toolbar select { min-width: 140px; }
+.review-item > input[type="checkbox"] { flex: 0 0 auto; width: 18px; height: 18px; }
+.episode-choice { display: grid; grid-template-columns: 22px minmax(0,1fr); align-items: start; }
+.episode-choice > input { margin: 11px 0 0 4px; }
+.episode-choice > button, .episode-choice > .tree-scene { grid-column: 2; }
+.episode-choice:not(:has(> input)) { display: block; }
+.danger, .danger-outline { border: 1px solid #a95d59; border-radius: 7px; padding: 10px 15px; color: #f6d4d0; }
+.danger { background: #8b3431; }
+.danger-outline { background: transparent; }
+.danger:hover, .danger-outline:hover { border-color: #e99b93; }
+.project-delete-backdrop { position: fixed; inset: 0; z-index: 60; background: #000b; display: grid; place-items: center; padding: 20px; }
+.project-delete-dialog { width: min(100%, 560px); max-height: min(90vh, 700px); overflow: auto; }
+.project-delete-dialog label { display: grid; gap: 7px; margin: 20px 0; }
+.project-delete-dialog input { width: 100%; }
+.dialog-actions { justify-content: flex-end; }
+.project-card-open { display: flex; flex-direction: column; width: 100%; border: 0; padding: 0 0 18px; background: transparent; color: inherit; text-align: left; cursor: pointer; }
+.project-card-open:disabled { cursor: not-allowed; opacity: .65; }
+.project-card-open .project-art { width: 100%; }
+.project-card > .outline { margin: 0 16px; align-self: flex-start; }
+@media (max-width: 900px) {
+  .app-shell { flex-direction: column; }
+  .sidebar { width: 100%; padding: 12px 16px; border-right: 0; border-bottom: 1px solid #2a2e33; flex-direction: row; align-items: center; gap: 8px; overflow-x: auto; }
+  .sidebar .logo { padding: 0 12px 0 0; white-space: nowrap; }
+  .sidebar .nav-label { display: none; }
+  .sidebar .nav { width: auto; white-space: nowrap; flex: 0 0 auto; }
+  .sidebar-bottom { margin: 0 0 0 auto; border: 0; padding: 0; white-space: nowrap; }
+  .content { padding: 24px; }
+  .tabs { gap: 10px; flex-wrap: wrap; }
+}
+@media (max-width: 620px) {
+  .sidebar .nav { display: flex; font-size: 12px; padding: 9px 10px; }
+  .sidebar-bottom { display: flex; align-items: center; }
+  .sidebar-bottom button { font-size: 12px; }
+  .sidebar .logo > span:nth-child(2) { display: none; }
+  .topbar { height: auto; min-height: 52px; padding: 12px 18px; gap: 10px; }
+  .content { padding: 18px 14px; }
+  .hero { padding: 28px 22px; }
+  .project-heading, .section-head { align-items: flex-start; gap: 12px; flex-wrap: wrap; }
+  .subtabs { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 12px; scroll-snap-type: x proximity; }
+  .subtabs button { flex: 0 0 auto; scroll-snap-align: start; }
+  .review-item { flex-wrap: wrap; align-items: flex-start; }
+  .review-item .review-details { flex: 1 1 170px; min-width: 0; }
+  .review-actions { width: 100%; justify-content: flex-start; flex-wrap: wrap; }
+  .review-toolbar > button { flex: 1 1 auto; }
+  .script-toolbar { flex-wrap: wrap; }
+  .dialog-actions button { flex: 1 1 auto; }
+}
 .drive-import-form input { width: 100%; }
 .drive-import-status { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; border-top: 1px solid #34393d; margin-top: 16px; padding-top: 12px; }
 .drive-import-status p { width: 100%; color: #f97066; margin: 0; }

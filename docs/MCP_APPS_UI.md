@@ -22,6 +22,7 @@ ChatGPT/Work (hội thoại + MCP Apps host)
 - `film_get_image_prompt_catalog` và `film_compose_image_prompt` đọc [bộ prompt ảnh C/P/B/F](IMAGE_PROMPT_CATALOG.md), ghép prompt theo mã/biến thể/cảnh và trả tên file tham chiếu đã có hoặc đang thiếu. Tool chỉ đọc; ChatGPT/Work cần được cung cấp ảnh thật đúng `REF` trước khi tạo cảnh.
 - `film_submit_image_prompt_catalog` nhận toàn bộ tệp prompt C/P/B/F làm **bản nháp**. Người dùng xem nội dung và duyệt trong AI Studio; sau khi duyệt, danh mục được lưu vào dự án và dùng để nhận diện thư mục ảnh phẳng trên Drive. MCP không tự duyệt.
 - `film_queue_drive_import` nhận `projectId` và link thư mục Drive công khai. Server dùng `GOOGLE_DRIVE_API_KEY` để tải ảnh thật vào Review Inbox; card MCP Apps cũng có ô dán link này. Dùng `film_get_import_status` để xem batch, rồi người dùng duyệt ảnh trên web. Tool không cấp quyền duyệt ảnh cho MCP.
+- `film_get_prompt_template` là công cụ chỉ đọc để Work lấy toàn bộ nội dung UTF-8, tên tệp và URL tải mẫu. Các giá trị `kind`: `production-script` (cặp kịch bản/shot), `byteplus-script` (kịch bản BytePlus), `image-prompt-catalog` (catalog C/P/B/F), `image-generation-work` (hướng dẫn tạo ảnh, đặt tên, sắp xếp Drive), `script-audit-work` (kiểm tra kịch bản từ đầu đến cuối). Ví dụ: “Gọi `film_get_prompt_template` với `kind=image-generation-work`, làm theo mẫu và báo các ảnh còn thiếu.” Người dùng cũng tải hai prompt Work ở **AI Studio → ChatGPT/Work** trên web. Tool không tự tạo ảnh hoặc ghi file vào Drive.
 
 ### Khi ChatGPT/Work nói rằng chỉ có thể gửi metadata
 
