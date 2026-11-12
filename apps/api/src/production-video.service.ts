@@ -1,12 +1,13 @@
 import { BadRequestException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { Db } from './db';
 import { StudioService } from './studio.service';
+import { bytePlusVideoCapabilities } from '@film/schemas';
 
 type Provider = 'viggle' | 'kling' | 'seedance';
 const guides: Record<Provider, { workflow: string; guidance: string; docs: string }> = {
   viggle: { workflow: 'Reference to Video / First Frame', guidance: 'Chế độ ảnh tham chiếu gửi tối đa 4 ảnh nhân vật, props và bối cảnh; chế độ first frame chỉ gửi ảnh đầu và ảnh cuối nếu có.', docs: 'https://docs.viggle.ai/v1/api-reference/videos/create-from-reference-video' },
   kling: { workflow: 'Image to Video', guidance: 'Supply an approved first frame for the image-to-video task. Additional character/prop/background files are continuity references for preparation; use a separately verified multi-reference workflow if the selected model supports it.', docs: 'https://kling.ai/document-api/apiReference/model/imageToVideo' },
-  seedance: { workflow: 'Reference to Video', guidance: 'Attach the approved images as reference_image inputs. The supported count and media roles depend on the selected Seedance model; verify them before paid submission.', docs: 'https://docs.byteplus.com/en/docs/modelark/create-video-generation-task-api' },
+  seedance: { workflow: 'BytePlus ModelArk · Reference to Video', guidance: 'Gửi ảnh đã duyệt lên BytePlus ModelArk theo thứ tự, nhận MP4 về Film Studio để xem và duyệt take.', docs: 'https://docs.byteplus.com/en/docs/ModelArk/create-video-generation-task-api' },
 };
 
 @Injectable()
@@ -41,10 +42,11 @@ export class ProductionVideoService {
     const imageIds = [...new Set(attachments.map(item => item.assetVersionId).filter((id): id is string => !!id))];
     const primaryImageId = firstFrame?.assetVersionId || imageIds[0] || null;
     if (!primaryImageId) missingPrerequisites.push('ảnh đầu hoặc first frame đã duyệt cho shot');
-    const seedance25 = /^dreamina-seedance-2-5-/.test(process.env.SEEDANCE_MODEL || '');
-    const maxSeedanceImages = seedance25 ? 30 : 9;
+    const bytePlusModel = process.env.BYTEPLUS_MODEL || process.env.SEEDANCE_MODEL || '';
+    const bytePlusCapabilities = bytePlusVideoCapabilities(bytePlusModel);
+    const maxSeedanceImages = bytePlusCapabilities?.maxImages || 9;
     const requestedDuration = typeof shotContent.durationSec === 'number' && Number.isFinite(shotContent.durationSec) ? shotContent.durationSec : 5;
-    const durationSec = overrides?.durationSec ?? Math.max(provider === 'viggle' ? 5 : provider === 'seedance' ? 4 : 3, Math.min(provider === 'seedance' && seedance25 ? 30 : 15, Math.round(requestedDuration)));
+    const durationSec = overrides?.durationSec ?? Math.max(provider === 'viggle' ? 5 : provider === 'seedance' ? 4 : 3, Math.min(provider === 'seedance' ? bytePlusCapabilities?.maxDurationSec || 15 : 15, Math.round(requestedDuration)));
     const aspectRatio = overrides?.aspectRatio || project.aspectRatio;
     const shotBeat = String(shotContent.description || content.action || '').split(/[.;\n]/).map(part => part.trim()).find(Boolean) || 'A subtle natural movement in the established scene';
     const prompt = [
@@ -54,10 +56,10 @@ export class ProductionVideoService {
       `Pace: normal human movement and natural physics. No time-lapse, montage, fast-forward, speed ramp, or sudden camera cut. Begin settled, let the single action unfold, and hold the final pose briefly.`,
       `Preserve the identity, clothing, props and set layout shown in the supplied images. Add voice, captions and readable text in post-production.`,
     ].join('\n\n').slice(0, 1700);
-    const configured = provider === 'kling' ? !!process.env.KLING_API_KEY : provider === 'viggle' ? !!process.env.VIGGLE_API_KEY : !!process.env.SEEDANCE_API_KEY && /^dreamina-seedance-2[-.]/.test(process.env.SEEDANCE_MODEL || '');
+    const configured = provider === 'kling' ? !!process.env.KLING_API_KEY : provider === 'viggle' ? !!process.env.VIGGLE_API_KEY : !!(process.env.BYTEPLUS_API_KEY || process.env.SEEDANCE_API_KEY) && !!bytePlusCapabilities;
     const paidEnabled = process.env.ENABLE_PAID_PROVIDERS === 'true';
     const balancedImageIds = [...new Set(['character', 'prop', 'background', 'effect'].flatMap(role => attachments.filter(item => item.role === role && item.assetVersionId).slice(0, 1).map(item => item.assetVersionId!)).concat(imageIds))];
     const submissionImageIds = provider === 'kling' ? primaryImageId ? [primaryImageId] : [] : provider === 'viggle' ? balancedImageIds.length ? balancedImageIds.slice(0, 4) : primaryImageId ? [primaryImageId] : [] : balancedImageIds.length ? balancedImageIds.slice(0, maxSeedanceImages) : primaryImageId ? [primaryImageId] : [];
-    return { provider, ...guides[provider], projectId: project.id, sceneId: shot.sceneId, shotId, scriptVersionId: approvedScript?.id || null, durationSec, aspectRatio, providerModel: provider === 'seedance' ? process.env.SEEDANCE_MODEL || '' : provider === 'kling' ? 'kling-3.0' : 'viggle-h3', prompt, attachments, firstFrameAssetVersionId: firstFrame?.assetVersionId || null, lastFrameAssetVersionId: lastFrame?.assetVersionId || null, submissionImageIds, availableImageIds: [...new Set([...imageIds, ...(firstFrame ? [firstFrame.assetVersionId] : [])])], maxReferenceImages: provider === 'viggle' ? 4 : provider === 'seedance' ? maxSeedanceImages : 1, missingPrerequisites: [...new Set(missingPrerequisites)], readyForManualHandoff: !missingPrerequisites.length, automaticSubmissionAvailable: configured && paidEnabled && !missingPrerequisites.length, providerConfigured: configured, paidEnabled };
+    return { provider, ...guides[provider], projectId: project.id, sceneId: shot.sceneId, shotId, scriptVersionId: approvedScript?.id || null, durationSec, aspectRatio, providerModel: provider === 'seedance' ? bytePlusModel : provider === 'kling' ? 'kling-3.0' : 'viggle-h3', prompt, attachments, firstFrameAssetVersionId: firstFrame?.assetVersionId || null, lastFrameAssetVersionId: lastFrame?.assetVersionId || null, submissionImageIds, availableImageIds: [...new Set([...imageIds, ...(firstFrame ? [firstFrame.assetVersionId] : [])])], maxReferenceImages: provider === 'viggle' ? 4 : provider === 'seedance' ? maxSeedanceImages : 1, missingPrerequisites: [...new Set(missingPrerequisites)], readyForManualHandoff: !missingPrerequisites.length, automaticSubmissionAvailable: configured && paidEnabled && !missingPrerequisites.length, providerConfigured: configured, paidEnabled };
   }
 }

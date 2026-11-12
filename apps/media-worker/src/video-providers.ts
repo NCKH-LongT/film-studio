@@ -1,5 +1,5 @@
 import { lookup } from 'node:dns/promises';
-import { paidVideoOptionsSchema, type PaidVideoOptions } from '@film/schemas';
+import { bytePlusVideoCapabilities, paidVideoOptionsSchema, type PaidVideoOptions } from '@film/schemas';
 
 export type PaidProvider = 'viggle' | 'kling' | 'seedance';
 export type ProviderInput = { provider: PaidProvider; model: string; prompt: string; durationSec: number; aspectRatio: string; options?: PaidVideoOptions; jobId: string; images: Buffer[]; lastFrame?: Buffer | null; existingTaskId?: string | null; onSubmitted: (id: string) => Promise<void>; onProgress: (message: string, progress: number) => Promise<void> };
@@ -20,7 +20,7 @@ async function jsonRequest(url: string, key: string, init: RequestInit = {}) {
 }
 
 function keyFor(provider: PaidProvider) {
-  const key = provider === 'viggle' ? process.env.VIGGLE_API_KEY : provider === 'kling' ? process.env.KLING_API_KEY : process.env.SEEDANCE_API_KEY;
+  const key = provider === 'viggle' ? process.env.VIGGLE_API_KEY : provider === 'kling' ? process.env.KLING_API_KEY : process.env.BYTEPLUS_API_KEY || process.env.SEEDANCE_API_KEY;
   if (process.env.ENABLE_PAID_PROVIDERS !== 'true' || !key) throw new Error('Provider trả phí chưa được bật hoặc thiếu API key');
   return key;
 }
@@ -76,11 +76,12 @@ export async function generatePaidVideo(input: ProviderInput): Promise<{ url: st
       if (response.code !== 0) throw new Error(`Kling: ${String(response.message || response.code).slice(0, 200)}`);
       taskId = String(response.data?.id || '');
     } else {
-      if (!/^dreamina-seedance-2[-.]/.test(input.model)) throw new Error('SEEDANCE_MODEL phải là model Dreamina Seedance 2.0/2.5 hỗ trợ reference_image');
-      const maxImages = /^dreamina-seedance-2-5-/.test(input.model) ? 30 : 9;
-      if (input.images.length > maxImages) throw new Error(`Tối đa ${maxImages} ảnh tham chiếu cho model Seedance này`);
+      const capabilities = bytePlusVideoCapabilities(input.model);
+      if (!capabilities) throw new Error('BYTEPLUS_MODEL phải là model Dreamina Seedance 2.0/2.5 hỗ trợ reference_image');
+      if (input.images.length > capabilities.maxImages) throw new Error(`Tối đa ${capabilities.maxImages} ảnh tham chiếu cho model BytePlus này`);
+      if (options.durationSec > capabilities.maxDurationSec || !capabilities.resolutions.some(resolution => resolution === options.resolution) || options.seed !== undefined && !capabilities.supportsSeed) throw new Error('Thông số không được model BytePlus hỗ trợ');
       const content = [{ type: 'text', text: input.prompt.slice(0, 4000) }, ...input.images.map(image => ({ type: 'image_url', image_url: { url: `data:${imageMime(image)};base64,${image.toString('base64')}` }, role: 'reference_image' }))];
-      const response = await jsonRequest('https://ark.ap-southeast.bytepluses.com/api/v3/contents/generations/tasks', key, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model: input.model, content, duration: options.durationSec, resolution: options.resolution, ratio: options.aspectRatio, generate_audio: options.generateAudio, watermark: options.watermark, ...(options.seed !== undefined ? { seed: options.seed } : {}) }) });
+      const response = await jsonRequest('https://ark.ap-southeast.bytepluses.com/api/v3/contents/generations/tasks', key, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model: input.model, content, duration: options.durationSec, resolution: options.resolution, ratio: options.aspectRatio, generate_audio: options.generateAudio, watermark: options.watermark, ...(capabilities.supportsTaskType ? { omni_reference_task_type: 'reference' } : {}), ...(options.seed !== undefined ? { seed: options.seed } : {}) }) });
       taskId = String(response.id || '');
     }
     if (!taskId) throw new Error('Provider không trả task ID');
@@ -96,7 +97,7 @@ export async function generatePaidVideo(input: ProviderInput): Promise<{ url: st
     if (input.provider === 'kling' && response.code !== 0) throw new Error(`Kling: ${String(response.message || response.code).slice(0, 200)}`);
     const result = input.provider === 'kling' ? response.data?.[0] : response;
     const status = String(result?.status || '');
-    if (['failed', 'cancelled', 'canceled'].includes(status)) throw new Error(`${input.provider} thất bại: ${String(result?.error?.message || result?.message || status).slice(0, 250)}`);
+    if (['failed', 'cancelled', 'canceled', 'expired'].includes(status)) throw new Error(`${input.provider} thất bại: ${String(result?.error?.message || result?.message || status).slice(0, 250)}`);
     if (['ready', 'succeeded'].includes(status)) {
       const url = input.provider === 'viggle' ? result.video_url : input.provider === 'kling' ? result.outputs?.find((item: any) => item.type === 'video')?.url : result.content?.video_url;
       if (!url) throw new Error('Provider báo hoàn tất nhưng thiếu URL video');

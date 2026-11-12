@@ -1,15 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { downloadProviderVideo, generatePaidVideo } from '../apps/media-worker/src/video-providers';
-import { paidVideoOptionsSchema, type PaidVideoOptions } from '../packages/schemas/src/video-options';
+import { bytePlusVideoCapabilities, paidVideoOptionsSchema, type PaidVideoOptions } from '../packages/schemas/src/video-options';
 
 const image = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0]);
-const original = { paid: process.env.ENABLE_PAID_PROVIDERS, viggle: process.env.VIGGLE_API_KEY, kling: process.env.KLING_API_KEY, seedance: process.env.SEEDANCE_API_KEY };
+const original = { paid: process.env.ENABLE_PAID_PROVIDERS, viggle: process.env.VIGGLE_API_KEY, kling: process.env.KLING_API_KEY, seedance: process.env.SEEDANCE_API_KEY, bytePlus: process.env.BYTEPLUS_API_KEY };
 afterEach(() => {
   vi.useRealTimers(); vi.unstubAllGlobals();
-  process.env.ENABLE_PAID_PROVIDERS = original.paid;
-  process.env.VIGGLE_API_KEY = original.viggle;
-  process.env.KLING_API_KEY = original.kling;
-  process.env.SEEDANCE_API_KEY = original.seedance;
+  for (const [key, value] of Object.entries({ ENABLE_PAID_PROVIDERS: original.paid, VIGGLE_API_KEY: original.viggle, KLING_API_KEY: original.kling, SEEDANCE_API_KEY: original.seedance, BYTEPLUS_API_KEY: original.bytePlus })) {
+    if (value === undefined) delete process.env[key]; else process.env[key] = value;
+  }
 });
 
 describe('paid video provider adapters', () => {
@@ -20,7 +19,7 @@ describe('paid video provider adapters', () => {
   ] as const)('submits %s with the approved image and polls the task', async (provider, model, endpoint, created, finished) => {
     vi.useFakeTimers();
     process.env.ENABLE_PAID_PROVIDERS = 'true';
-    process.env.VIGGLE_API_KEY = 'test-key'; process.env.KLING_API_KEY = 'test-key'; process.env.SEEDANCE_API_KEY = 'test-key';
+    process.env.VIGGLE_API_KEY = 'test-key'; process.env.KLING_API_KEY = 'test-key'; process.env.SEEDANCE_API_KEY = 'test-key'; process.env.BYTEPLUS_API_KEY = '';
     const fetchMock = vi.fn().mockResolvedValueOnce({ ok: true, json: async () => created }).mockResolvedValueOnce({ ok: true, json: async () => finished });
     vi.stubGlobal('fetch', fetchMock);
     const submitted = vi.fn().mockResolvedValue(undefined);
@@ -55,6 +54,29 @@ describe('paid video provider adapters', () => {
       expect(request.content[1].role).toBe('reference_image');
       expect(request).toMatchObject({ duration: 12, resolution: '480p', ratio: '9:16', generate_audio: false, watermark: true });
     }
+  });
+
+  it('uses BytePlus ModelArk credentials and Seedance 2.5 reference task settings', async () => {
+    vi.useFakeTimers();
+    process.env.ENABLE_PAID_PROVIDERS = 'true'; process.env.BYTEPLUS_API_KEY = 'byteplus-test-key'; process.env.SEEDANCE_API_KEY = '';
+    const second = Buffer.concat([image, Buffer.from('second')]);
+    const fetchMock = vi.fn().mockResolvedValueOnce({ ok: true, json: async () => ({ id: 'bp-task' }) }).mockResolvedValueOnce({ ok: true, json: async () => ({ status: 'succeeded', content: { video_url: 'https://example.com/byteplus.mp4' } }) });
+    vi.stubGlobal('fetch', fetchMock);
+    const result = generatePaidVideo({ provider: 'seedance', model: 'dreamina-seedance-2-5-260628', prompt: '[Image 1] character, [Image 2] background', durationSec: 8, aspectRatio: '9:16', options: { provider: 'seedance', durationSec: 8, resolution: '1080p', aspectRatio: '9:16', generateAudio: false, watermark: false, seed: 23 }, jobId: 'bp-job', images: [image, second], onSubmitted: async () => {}, onProgress: async () => {} });
+    await vi.advanceTimersByTimeAsync(5000);
+    await expect(result).resolves.toMatchObject({ providerJobId: 'bp-task', url: 'https://example.com/byteplus.mp4' });
+    expect(fetchMock.mock.calls[0][1].headers.Authorization).toBe('Bearer byteplus-test-key');
+    const request = JSON.parse(fetchMock.mock.calls[0][1].body);
+    expect(request).toMatchObject({ model: 'dreamina-seedance-2-5-260628', duration: 8, resolution: '1080p', ratio: '9:16', generate_audio: false, omni_reference_task_type: 'reference', seed: 23 });
+    expect(request.content.slice(1)).toHaveLength(2);
+    expect(request.content[1].role).toBe('reference_image');
+    expect(request.content[2].image_url.url).toContain(second.toString('base64'));
+  });
+
+  it('keeps BytePlus fast and mini resolution limits', () => {
+    expect(bytePlusVideoCapabilities('dreamina-seedance-2-0-fast-260128')?.resolutions).toEqual(['480p', '720p']);
+    expect(bytePlusVideoCapabilities('dreamina-seedance-2-5-260628')?.maxImages).toBe(30);
+    expect(bytePlusVideoCapabilities('other-model')).toBeNull();
   });
 
   it('uploads all selected Viggle reference images without first or last frame fields', async () => {

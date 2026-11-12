@@ -1,6 +1,6 @@
 # Hướng dẫn sử dụng — AI Film Studio local pilot
 
-Đây là hướng dẫn cho bản chạy trên máy local. Các tính năng còn thiếu và kết quả kiểm thử được ghi trong [Implementation Status](IMPLEMENTATION_STATUS.md). Video tạo trong giao diện là **mock** để thử luồng sản xuất; chưa kết nối Kling/Viggle thật.
+Đây là hướng dẫn cho bản chạy trên máy local. Các tính năng còn thiếu và kết quả kiểm thử được ghi trong [Implementation Status](IMPLEMENTATION_STATUS.md). Video có thể chạy bằng **mock** để thử luồng sản xuất; các adapter Viggle, Kling và BytePlus ModelArk có thể gửi job thật khi server có API key và người dùng xác nhận phí. Xem [cấu hình provider video](VIDEO_PROVIDER_GENERATION.md).
 
 ## Khởi động
 
@@ -57,7 +57,7 @@ Khi job `READY`, xem logline, synopsis và danh sách cảnh. Bấm **Duyệt v�
 
 Với bộ prompt ảnh theo mã C/P/B/F và cảnh như tài liệu Martin, vào **AI Studio → Prompt ảnh** để nạp tệp `.txt`/`.md`. Bấm **Tải bộ prompt ảnh mẫu** cạnh ô chọn tệp để xem các mục bắt buộc và cách đặt mã; link mẫu cũng có ở **Review Inbox → Google Drive**. Chọn mã ảnh/biến thể hoặc cảnh, bấm **Ghép prompt**, rồi sao chép sang ChatGPT/Work. Giao diện báo ảnh `REF` nào đã có bản duyệt và ảnh nào thiếu. Ảnh thật tải về bằng Drive hoặc **Tạo item chờ ảnh** → Review Inbox; xem [tên file và hướng dẫn đầy đủ](IMAGE_PROMPT_CATALOG.md).
 
-Nếu có **cả kịch bản và bộ prompt ảnh**, tạo project mới rồi vào **AI Studio → Nhập 2 tệp**. Tải cặp tệp mẫu ngay cạnh hai ô chọn tệp, thay tên phim, tập, cảnh, nhân vật và mã ảnh đồng bộ trong cả hai tệp. Chọn hai tệp `.txt`/`.md`, kiểm tra thống kê, sau đó tạo bản đồ sản xuất. Script Studio hiện tập/cảnh/shot nháp và các mã ảnh cần cho từng cảnh. Khi ảnh thật đã được duyệt trong Review Inbox, hệ thống ghim đúng phiên bản; tại cảnh, bấm **Gắn lại ảnh đã duyệt** nếu cần. Chọn shot và Viggle/Kling/Seedance để nhận gói prompt cùng ảnh tham chiếu; gói này dành cho chuẩn bị thủ công, chưa gửi job trả phí. Xem [hướng dẫn chi tiết](PRODUCTION_TWO_FILE_IMPORT.md).
+Nếu có **cả kịch bản và bộ prompt ảnh**, tạo project mới rồi vào **AI Studio → Nhập 2 tệp**. Tải cặp tệp mẫu ngay cạnh hai ô chọn tệp, thay tên phim, tập, cảnh, nhân vật và mã ảnh đồng bộ trong cả hai tệp. Chọn hai tệp `.txt`/`.md`, kiểm tra thống kê, sau đó tạo bản đồ sản xuất. Script Studio hiện tập/cảnh/shot nháp và các mã ảnh cần cho từng cảnh. Khi ảnh thật đã được duyệt trong Review Inbox, hệ thống ghim đúng phiên bản; tại cảnh, bấm **Gắn lại ảnh đã duyệt** nếu cần. Chọn shot và **BytePlus · Seedance**, Kling hoặc Viggle để xem ảnh tham chiếu, sửa prompt, chọn thông số và gửi job khi provider đã được cấu hình. Video hoàn tất xuất hiện để preview và duyệt take. Xem [hướng dẫn chi tiết](PRODUCTION_TWO_FILE_IMPORT.md).
 
 Hai form tạo mẫu dùng Mock để thử quy trình trên máy local; chúng không gọi OpenAI API. Để ChatGPT/Work tạo nội dung, kết nối MCP theo hướng dẫn trên và gửi bản nháp về dự án.
 

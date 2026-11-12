@@ -1,6 +1,6 @@
 # Tạo video từ Script Studio
 
-Trong **Script Studio → chọn cảnh → Prompt video**, chọn shot và Viggle, Kling hoặc Seedance, rồi bấm **Tạo gói prompt**. Film Studio lấy kịch bản đã duyệt, prompt của shot và các phiên bản ảnh đã ghim vào cảnh. Bảng hiển thị ảnh được dùng, ảnh còn thiếu và trạng thái kết nối provider. Chọn thông số video cho job hiện tại, xác nhận chi phí rồi bấm **Tạo video từ ảnh và prompt**. Job xuất hiện trong tab Jobs cùng thông số đã chọn; video hoàn tất xuất hiện ngay bên dưới để preview và duyệt take.
+Trong **Script Studio → chọn cảnh → Prompt video**, chọn shot và Viggle, Kling hoặc **BytePlus · Seedance**, rồi bấm **Tạo gói prompt**. Film Studio lấy kịch bản đã duyệt, prompt của shot và các phiên bản ảnh đã ghim vào cảnh. Bảng hiển thị ảnh được dùng, ảnh còn thiếu và trạng thái kết nối provider. Chọn thông số video cho job hiện tại, xác nhận chi phí rồi bấm **Tạo video từ ảnh và prompt**. Job xuất hiện trong tab Jobs cùng thông số đã chọn; video hoàn tất xuất hiện ngay bên dưới để preview và duyệt take.
 
 ## Cấu hình
 
@@ -10,19 +10,19 @@ Giữ API key trong Jenkins Secret File `.env` trên server, tuyệt đối khô
 ENABLE_PAID_PROVIDERS=true
 VIGGLE_API_KEY=
 KLING_API_KEY=
-SEEDANCE_API_KEY=
-SEEDANCE_MODEL=dreamina-seedance-2-5-260628
+BYTEPLUS_API_KEY=
+BYTEPLUS_MODEL=dreamina-seedance-2-5-260628
 ```
 
-Chỉ cần điền key của provider muốn dùng. `SEEDANCE_MODEL` phải là model Dreamina Seedance 2.0 hoặc 2.5 đã bật trong tài khoản BytePlus và hỗ trợ `reference_image`; ID có thể thay đổi theo tài khoản. Deploy lại API và `media-worker` để nhận cấu hình mới. Mặc định `ENABLE_PAID_PROVIDERS=false`, nên gói prompt vẫn xem và sao chép được nhưng không có nút gửi job tính phí.
+Chỉ cần điền key của provider muốn dùng. `BYTEPLUS_MODEL` phải là ID model Dreamina Seedance 2.0 hoặc 2.5 đã bật trong tài khoản BytePlus ModelArk và hỗ trợ `reference_image`; ID mẫu ở trên chỉ là ví dụ, có thể khác trong tài khoản của bạn. `SEEDANCE_API_KEY` và `SEEDANCE_MODEL` cũ vẫn được hỗ trợ nếu `BYTEPLUS_*` để trống. Deploy lại API và `media-worker` để nhận cấu hình mới. Mặc định `ENABLE_PAID_PROVIDERS=false`, nên gói prompt vẫn xem và sao chép được nhưng không có nút gửi job tính phí.
 
 Các key hiện là **cấu hình chung của server**, không phải key riêng do từng người dùng nhập trên web. Chỉ thành viên có quyền Editor trong project mới gửi hoặc tiếp tục job. Mỗi lần gửi mới cần xác nhận phí ở giao diện. Để cấp quyền theo từng người dùng cần thêm kho credential mã hóa và hạn mức riêng.
 
 ## Cách gửi ảnh
 
-- **Viggle H3:** gửi ảnh đã duyệt đầu tiên làm first frame bằng multipart; nếu shot có last frame đã ghim thì gửi thêm. Chọn `quality` low/high, 5–15 giây, độ phân giải 480p/768p/1080p/2k/4k, tỷ lệ khung hình, seed tùy chọn, enhance và watermark. Viggle luôn tạo âm thanh gốc; enhance làm tăng 1 credit.
+- **Viggle H3:** chọn gửi tối đa bốn ảnh tham chiếu hoặc một first frame và last frame (nếu có); hai chế độ không được trộn. Chọn `quality` low/high, 5–15 giây, độ phân giải 480p/768p/1080p/2k/4k, tỷ lệ khung hình, seed tùy chọn, enhance và watermark. Viggle luôn tạo âm thanh gốc; enhance làm tăng 1 credit.
 - **Kling 3.0:** gửi first frame (hoặc ảnh đã duyệt đầu tiên) dưới dạng Base64, cùng last frame nếu có. Chọn 3–15 giây, 720p/1080p/4k, âm thanh native/off và cho phép chia nhiều góc máy. Tỷ lệ khung hình lấy từ ảnh đầu. Ảnh nhân vật/props/bối cảnh khác được dùng để soạn prompt nhưng API image-to-video này chỉ nhận first/last frame; cần workflow Omni riêng nếu muốn gửi nhiều ảnh tham chiếu độc lập.
-- **Seedance 2.0/2.5:** gửi ảnh đã ghim làm `reference_image` qua BytePlus ModelArk, cùng prompt của shot. Chọn 480p/720p, tỷ lệ khung hình, âm thanh và watermark; Seedance 2.5 còn cho chọn seed. Seedance 2.0 nhận tối đa 9 ảnh và 4–15 giây; Seedance 2.5 nhận tối đa 30 ảnh và 4–30 giây. Reference mode không trộn với strict first/last frame mode trong cùng request; `camera_fixed` không hỗ trợ reference image nên không có trong form.
+- **BytePlus · Seedance 2.0/2.5:** gửi ảnh đã ghim làm `reference_image` qua ModelArk, cùng prompt của shot. Chọn độ phân giải theo model (480p/720p; thêm 1080p cho 2.5 và 2.0 chuẩn, 4k cho 2.0 chuẩn), tỷ lệ khung hình, âm thanh và watermark; Seedance 2.5 còn cho chọn seed. Seedance 2.0 nhận tối đa 9 ảnh và 4–15 giây; Seedance 2.5 nhận tối đa 30 ảnh và 4–30 giây. Với 2.5, request đặt `omni_reference_task_type=reference` để xác định đúng luồng. Reference mode không trộn với strict first/last frame mode trong cùng request; `camera_fixed` không hỗ trợ reference image nên không có trong form.
 
 API tạo task bất đồng bộ; worker lưu task ID, theo dõi trạng thái, tải MP4 về MinIO, kiểm tra bằng `ffprobe`, rồi tạo take chờ duyệt. Nếu job thất bại **sau khi đã lưu task ID**, nút **Theo dõi lại task cũ** chỉ truy vấn task đó, không gửi yêu cầu tạo mới. Nếu không có task ID, kiểm tra lịch sử bên provider trước khi tạo job mới để tránh tính phí hai lần. Video trả về được lưu trong MinIO, còn URL tạm của provider không dùng để preview.
 

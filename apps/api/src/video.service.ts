@@ -6,7 +6,7 @@ import { Db } from './db';
 import { StudioService } from './studio.service';
 import { ProductionVideoService } from './production-video.service';
 import { jobTelemetry } from '@film/job-telemetry';
-import { paidVideoOptionsSchema } from '@film/schemas';
+import { bytePlusVideoCapabilities, paidVideoOptionsSchema } from '@film/schemas';
 
 @Injectable()
 export class VideoService {
@@ -23,8 +23,10 @@ export class VideoService {
     const parsedOptions = paid ? paidVideoOptionsSchema.safeParse(b.options) : null;
     if(paid && (!parsedOptions?.success || parsedOptions.data.provider!==b.provider))throw new BadRequestException('Tùy chọn video không hợp lệ hoặc không khớp provider');
     const options = parsedOptions?.success ? parsedOptions.data : null;
-    if(options?.provider==='seedance' && !/dreamina-seedance-2-5-/.test(process.env.SEEDANCE_MODEL||'') && (options.durationSec<4||options.durationSec>15))throw new BadRequestException('Seedance 2.0 chỉ hỗ trợ 4–15 giây cho ảnh tham chiếu');
-    if(options?.provider==='seedance' && options.seed!==undefined && !/dreamina-seedance-2-5-/.test(process.env.SEEDANCE_MODEL||''))throw new BadRequestException('Seed chỉ hỗ trợ Seedance 2.5 trong luồng này');
+    const bytePlusModel = process.env.BYTEPLUS_MODEL || process.env.SEEDANCE_MODEL || '';
+    const bytePlusCapabilities = bytePlusVideoCapabilities(bytePlusModel);
+    if(options?.provider==='seedance' && (!bytePlusCapabilities || options.durationSec>bytePlusCapabilities.maxDurationSec || !bytePlusCapabilities.resolutions.some(resolution=>resolution===options.resolution)))throw new BadRequestException('Model BytePlus không hỗ trợ thời lượng hoặc độ phân giải đã chọn');
+    if(options?.provider==='seedance' && options.seed!==undefined && !bytePlusCapabilities?.supportsSeed)throw new BadRequestException('Seed chỉ hỗ trợ Seedance 2.5 trong luồng này');
     const pack = paid ? await this.production.compose(userId,shotId,b.provider,{durationSec:options!.durationSec,aspectRatio:'aspectRatio' in options! ? options.aspectRatio : undefined}) : null;
     if(pack && (!pack.providerConfigured || pack.missingPrerequisites.length))throw new BadRequestException(!pack.providerConfigured ? 'Provider API key/model chưa cấu hình' : `Thiếu điều kiện: ${pack.missingPrerequisites.join(', ')}`);
     const selectedImages = pack ? b.imageVersionIds ?? pack.submissionImageIds : [];
@@ -40,7 +42,7 @@ export class VideoService {
     const first=await this.db.shotFrame.findUnique({where:{shotId_role:{shotId,role:'first'}}});if(!paid&&(!first||first.status!=='READY'))throw new BadRequestException('First frame required');
     const last=await this.db.shotFrame.findUnique({where:{shotId_role:{shotId,role:'last'}}});
     const projectId=shot.scene.episode.projectId;
-    const model=pack ? (b.provider==='seedance'?process.env.SEEDANCE_MODEL! : b.provider==='kling'?'kling-3.0':'viggle-h3') : b.model!;
+    const model=pack ? pack.providerModel : b.model!;
     const mappedImages = pack ? selectedImages.map((id,index) => { const ref=pack.attachments.find(item=>item.assetVersionId===id);return `[Image ${index+1}] ${ref ? `${ref.role} ${ref.name}, ${ref.variant}, file ${ref.fileName}`.slice(0, 150) : 'approved first frame'}`; }).join('\n') : '';
     const paidPrompt = pack ? `Uploaded images in order:\n${mappedImages}\n\n${b.prompt!.trim()}`.slice(0,b.provider==='kling'?2500:4000) : '';
     const lastFrameVersionId = pack && (options?.provider==='kling'||options?.provider==='viggle'&&options.imageMode==='first_frame') && selectedImages[0]===pack.firstFrameAssetVersionId ? pack.lastFrameAssetVersionId : null;

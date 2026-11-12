@@ -6,7 +6,7 @@ Trong **Script Studio → Bản đồ ảnh và prompt video**, chọn shot và 
 | --- | --- | --- |
 | Viggle | Chế độ **Ảnh tham chiếu** gửi từng tệp PNG/JPEG/WebP bằng `reference_image`; chế độ **Ảnh đầu/cuối** gửi `first_frame_image` và `last_frame_image` nếu shot có frame cuối | Tối đa 4 ảnh tham chiếu hoặc 1 ảnh đầu + 1 ảnh cuối; hai chế độ không được trộn |
 | Kling 3.0 image-to-video | Ảnh chọn là `first_frame`; `last_frame` chỉ được gửi khi dùng đúng first frame đã gắn với shot | 1 ảnh đầu; ảnh nhân vật/props/bối cảnh khác cần được ghép vào first frame trước, hoặc cần tích hợp thêm Kling Element/Omni riêng |
-| Seedance 2.0/2.5 | Các ảnh chọn được gửi với `role: reference_image` theo thứ tự; prompt ghi vai trò từng ảnh | Tối đa 9 / 30 ảnh tùy model cấu hình |
+| BytePlus · Seedance 2.0/2.5 | Các ảnh chọn được gửi với `role: reference_image` theo thứ tự; prompt ghi vai trò từng ảnh | Tối đa 9 / 30 ảnh tùy model cấu hình |
 
 Chọn ít ảnh thật sự liên quan đến shot, ưu tiên một ảnh nhân vật, một đạo cụ và một bối cảnh nếu có. Ảnh thiếu trong bản đồ phải nhập, duyệt và gắn trước khi tạo video.
 

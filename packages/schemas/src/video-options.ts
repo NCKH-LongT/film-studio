@@ -2,6 +2,21 @@ import { z } from 'zod';
 
 const aspectRatio = z.enum(['16:9', '9:16', '1:1', '4:3', '3:4', '21:9']);
 
+/** Capabilities of the BytePlus ModelArk reference-image workflow configured on the server. */
+export function bytePlusVideoCapabilities(model: string) {
+  const version25 = /^dreamina-seedance-2-5-/.test(model);
+  const version20 = /^dreamina-seedance-2-0-/.test(model);
+  if (!version25 && !version20) return null;
+  const fastOrMini = /^dreamina-seedance-2-0-(?:fast|mini)-/.test(model);
+  return {
+    maxImages: version25 ? 30 : 9,
+    maxDurationSec: version25 ? 30 : 15,
+    resolutions: fastOrMini ? ['480p', '720p'] as const : version20 ? ['480p', '720p', '1080p', '4k'] as const : ['480p', '720p', '1080p'] as const,
+    supportsSeed: version25,
+    supportsTaskType: version25,
+  };
+}
+
 export const paidVideoOptionsSchema = z.discriminatedUnion('provider', [
   z.object({
     provider: z.literal('viggle'),
@@ -24,7 +39,7 @@ export const paidVideoOptionsSchema = z.discriminatedUnion('provider', [
   z.object({
     provider: z.literal('seedance'),
     durationSec: z.number().int().min(4).max(30),
-    resolution: z.enum(['480p', '720p']),
+    resolution: z.enum(['480p', '720p', '1080p', '4k']),
     aspectRatio,
     generateAudio: z.boolean(),
     watermark: z.boolean(),
