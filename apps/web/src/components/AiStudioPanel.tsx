@@ -4,7 +4,7 @@ import type { ProjectBrief } from './ProjectBriefForm';
 import { ImagePromptCatalogPanel } from './ImagePromptCatalogPanel';
 import { ProductionIntakePanel } from './ProductionIntakePanel';
 import { TemplateDownloadIcon } from './TemplateDownloadIcon';
-import { groupAiStudioJobs } from './ai-studio-job-groups';
+import { groupAiStudioJobs, visibleAiStudioJobs } from './ai-studio-job-groups';
 import { currentVersions, type Asset } from './AssetLibrary';
 
 type Plan = { title: string; logline: string; synopsis: string; sourceFormat?: string; characterBios?: string; rawScript?: string; episodes: { title: string; scenes: { title: string; action: string; dialogue: string; heading?: string; characters?: string[]; sourceSceneNumber?: string; shots?: { sourceShotNumber: string; imagePrompt: string; motionPrompt: string; referenceFileNames: string[] }[] }[] }[] };
@@ -38,7 +38,7 @@ export function AiStudioPanel({ projectId, brief, assets, canEdit, canReview, im
   const visibleGroups = draftFilter === 'ALL' ? groupedJobs : groupedJobs.filter(section => section.key === draftFilter);
   const activeAlbumCodes = new Set(jobs.filter(job => job.workflow === 'asset_album' && ['QUEUED', 'PROCESSING'].includes(job.status)).map(job => job.input.images?.[0]?.logicalId).filter((code): code is string => !!code));
   const batchAssetSections = [{ type: 'CHARACTER', title: 'Nhân vật' }, { type: 'PROP', title: 'Props' }, { type: 'LOCATION', title: 'Bối cảnh' }].map(section => ({ ...section, assets: assets.filter(asset => asset.type === section.type && currentVersions(asset).length > 0).sort((a, b) => a.name.localeCompare(b.name, 'vi')) }));
-  const load = useCallback(async () => { try { const [all, albums] = await Promise.all([call<Job[]>(`projects/${projectId}/jobs`), call<Job[]>(`projects/${projectId}/ai/albums`)]); const seen = new Map([...all, ...albums].map(job => [job.id, job])); setJobs([...seen.values()].filter(job => ['film_plan','asset_image','image_prompt_catalog','asset_album'].includes(job.workflow)).sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))); } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); } }, [projectId]);
+  const load = useCallback(async () => { try { const [all, albums] = await Promise.all([call<Job[]>(`projects/${projectId}/jobs`), call<Job[]>(`projects/${projectId}/ai/albums`)]); const seen = new Map([...all, ...albums].map(job => [job.id, job])); setJobs(visibleAiStudioJobs([...seen.values()]).sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))); } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); } }, [projectId]);
   useEffect(() => { void load(); const timer = setInterval(() => void load(), 3000); return () => clearInterval(timer); }, [load]);
   useEffect(() => { setSelectedAssets([]); setBatchPlans([]); setConfirmBatchCost(false); }, [projectId]);
   useEffect(() => { setEpisodeCount(1); setEpisodeMinutes(brief.targetDurationMin); setDialogueLanguage(brief.language); setScriptText(''); setScriptStatus(''); }, [projectId]);
@@ -98,7 +98,7 @@ export function AiStudioPanel({ projectId, brief, assets, canEdit, canReview, im
   }
   async function sendAlbumToInbox(job: Job) {
     setBusy(true); setError(''); setAlbumStatus('');
-    try { const outcome = await call<{ moved: number }>(`ai/albums/${job.id}/send-to-inbox`, 'POST'); setAlbumStatus(`Bộ ${job.id}: đã chuyển ${outcome.moved} ảnh mới vào Review Inbox.`); await load(); }
+    try { const outcome = await call<{ moved: number }>(`ai/albums/${job.id}/send-to-inbox`, 'POST'); setAlbumStatus(`Bộ ${job.id}: đã chuyển ${outcome.moved} ảnh mới vào Review Inbox.`); await load(); if (outcome.moved) await onImageReadyForReview(); }
     catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
     finally { setBusy(false); }
   }

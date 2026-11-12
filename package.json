@@ -26,6 +26,7 @@
     "test:recovery": "node tests/recovery.mjs",
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate deploy",
+    "db:bootstrap-admin": "node apps/api/dist/bootstrap-admin.js",
     "db:dev": "prisma migrate dev",
     "check": "pnpm typecheck && pnpm test && pnpm build"
   },

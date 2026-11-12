@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
-import { AssetType, Prisma, Role } from '@prisma/client';
+import { AssetType, Prisma, Role, SystemRole } from '@prisma/client';
 import { CreateBucketCommand, DeleteObjectCommand, GetObjectCommand, HeadBucketCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { assetInput, exportManifest, parseAssetDocument, parseImagePromptCatalog, parseReferenceFileName, referenceFileName, projectInput, projectUpdateInput, safeRelativePath, sha256 } from '@film/schemas';
 import { compare, hash } from 'bcryptjs';
@@ -12,6 +12,7 @@ import { FirebaseStorageService } from './firebase-storage.service';
 
 type Actor = { sub: string; email: string };
 const rank: Record<Role, number> = { VIEWER: 0, REVIEWER: 1, EDITOR: 2, OWNER: 3 };
+const primaryAdminEmail = 'truonglongkt2021@gmail.com';
 
 @Injectable()
 export class StudioService {
@@ -20,13 +21,40 @@ export class StudioService {
   constructor(@Inject(Db) private db: Db, @Inject(FirebaseStorageService) private firebase: FirebaseStorageService) {}
 
   private secret() { const s = process.env.JWT_SECRET; if (!s || s.length < 32) throw new Error('JWT_SECRET must have at least 32 characters'); return s; }
-  async register(email: string, password: string, name: string) {
-    email = email.trim().toLowerCase();
-    if (!/^\S+@\S+\.\S+$/.test(email) || password.length < 10 || !name.trim()) throw new BadRequestException('Valid email, 10-character password and workspace name required');
-    const existing = await this.db.user.findUnique({ where: { email } });
-    if (existing) throw new ConflictException('Email already registered');
-    const user = await this.db.user.create({ data: { email, passwordHash: await hash(password, 12), memberships: { create: { role: 'OWNER', workspace: { create: { name: name.trim() } } } } }, include: { memberships: true } });
-    return this.tokens(user.id, user.email);
+  private async requireAdmin(userId: string) {
+    const actor = await this.db.user.findUnique({ where: { id: userId }, select: { role: true } });
+    if (actor?.role !== 'ADMIN') throw new ForbiddenException('Chỉ admin được quản lý tài khoản');
+  }
+  async listUsers(userId: string) {
+    await this.requireAdmin(userId);
+    return this.db.user.findMany({ select: { id: true, email: true, role: true, createdAt: true, memberships: { select: { workspaceId: true, role: true, workspace: { select: { name: true } } } } }, orderBy: { createdAt: 'desc' } });
+  }
+  async createUser(userId: string, raw: { email?: string; password?: string; role?: SystemRole; workspaceId?: string; workspaceName?: string }) {
+    await this.requireAdmin(userId);
+    const email = typeof raw?.email === 'string' ? raw.email.trim().toLowerCase() : '';
+    const password = typeof raw?.password === 'string' ? raw.password : '';
+    const role = raw?.role || 'USER';
+    if (email.length > 254 || !/^\S+@\S+\.\S+$/.test(email) || password.length < 10 || password.length > 200 || !['ADMIN', 'USER'].includes(role)) throw new BadRequestException('Cần email hợp lệ, mật khẩu 10–200 ký tự và role ADMIN/USER');
+    if (email === primaryAdminEmail && role !== 'ADMIN') throw new BadRequestException('Tài khoản quản trị chính phải có role ADMIN');
+    if (await this.db.user.findUnique({ where: { email }, select: { id: true } })) throw new ConflictException('Email đã tồn tại');
+    const workspaceId = typeof raw.workspaceId === 'string' ? raw.workspaceId.trim() : '';
+    const workspaceName = typeof raw.workspaceName === 'string' ? raw.workspaceName.trim() : '';
+    if (workspaceId) await this.member(userId, workspaceId, 'OWNER');
+    else if (!workspaceName || workspaceName.length > 120) throw new BadRequestException('Cần tên workspace mới');
+    try {
+      return await this.db.user.create({ data: { email, role, passwordHash: await hash(password, 12), memberships: { create: workspaceId ? { workspaceId, role: 'EDITOR' } : { role: 'OWNER', workspace: { create: { name: workspaceName! } } } } }, select: { id: true, email: true, role: true, createdAt: true, memberships: { select: { workspaceId: true, role: true, workspace: { select: { name: true } } } } } });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') throw new ConflictException('Email đã tồn tại');
+      throw error;
+    }
+  }
+  async setUserRole(userId: string, targetId: string, role: SystemRole) {
+    await this.requireAdmin(userId);
+    if (!['ADMIN', 'USER'].includes(role)) throw new BadRequestException('Role không hợp lệ');
+    const target = await this.db.user.findUnique({ where: { id: targetId }, select: { email: true } });
+    if (!target) throw new NotFoundException('Không tìm thấy tài khoản');
+    if (role === 'USER' && (targetId === userId || target.email.toLowerCase() === primaryAdminEmail)) throw new BadRequestException('Không thể hạ quyền tài khoản admin đang dùng hoặc tài khoản quản trị chính');
+    return this.db.user.update({ where: { id: targetId }, data: { role }, select: { id: true, email: true, role: true } });
   }
   async login(email: string, password: string) {
     const user = await this.db.user.findUnique({ where: { email: email.trim().toLowerCase() } });
@@ -67,7 +95,7 @@ export class StudioService {
     if (project.deletingAt) throw new ConflictException('Dự án đang xóa; hãy thử lại thao tác xóa từ Dashboard');
     return project;
   }
-  async me(userId: string) { return this.db.user.findUnique({ where: { id: userId }, select: { id: true, email: true, memberships: { include: { workspace: true } } } }); }
+  async me(userId: string) { return this.db.user.findUnique({ where: { id: userId }, select: { id: true, email: true, role: true, memberships: { include: { workspace: true } } } }); }
   async listProjects(userId: string) { return this.db.project.findMany({ where: { workspace: { members: { some: { userId } } } }, orderBy: { updatedAt: 'desc' } }); }
   async createProject(userId: string, workspaceId: string, raw: unknown) { await this.member(userId, workspaceId, 'EDITOR'); const input = projectInput.parse(raw); return this.db.project.create({ data: { workspaceId, ...input } }); }
   async updateProject(userId: string, id: string, raw: unknown) { await this.project(userId, id, 'EDITOR'); const input = projectUpdateInput.parse(raw); return this.db.project.update({ where: { id }, data: input }); }

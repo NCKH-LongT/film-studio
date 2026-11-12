@@ -180,6 +180,8 @@ export class AiStudioService {
     const ready = await this.db.generationJob.findMany({ where: { projectId: album.projectId, workflow: 'asset_image', provider: 'byteplus', status: 'READY', input: { path: ['albumJobId'], equals: albumId } }, orderBy: { createdAt: 'asc' } });
     const results = [];
     for (const child of ready) results.push(await this.sendImageToInbox(userId, child));
+    const remaining = await this.db.generationJob.count({ where: { projectId: album.projectId, workflow: 'asset_image', provider: 'byteplus', status: 'READY', input: { path: ['albumJobId'], equals: albumId } } });
+    if (!remaining && album.status === 'READY' && (results.length || Number((album.result as { completed?: number } | null)?.completed || 0) > 0)) await this.db.generationJob.updateMany({ where: { id: albumId, status: 'READY' }, data: { status: 'REVIEW' } });
     return { albumId, moved: results.length, importItemIds: results.map(item => item.importItemId) };
   }
   async imageObject(userId: string, id: string) {

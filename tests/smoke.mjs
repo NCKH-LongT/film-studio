@@ -1,3 +1,4 @@
+import './test-account-fixture.mjs';
 import assert from 'node:assert/strict';
 const base = process.env.API_URL || 'http://localhost:43181';
 async function request(path, token, body, method = 'GET') {

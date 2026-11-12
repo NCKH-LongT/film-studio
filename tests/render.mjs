@@ -1,3 +1,4 @@
+import './test-account-fixture.mjs';
 import assert from 'node:assert/strict';
 const base=process.env.API_URL||'http://localhost:43181';
 async function call(path,token,body,method='GET'){const r=await fetch(`${base}/v1/${path}`,{method,headers:{authorization:`Bearer ${token}`,'content-type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)});return {status:r.status,data:await r.json()};}

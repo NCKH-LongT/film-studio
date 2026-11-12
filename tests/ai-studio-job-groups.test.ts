@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { groupAiStudioJobs } from '../apps/web/src/components/ai-studio-job-groups';
+import { groupAiStudioJobs, visibleAiStudioJobs } from '../apps/web/src/components/ai-studio-job-groups';
 
 describe('AI Studio draft groups', () => {
   it('keeps image jobs and their album together by asset, with documents separate', () => {
@@ -24,5 +24,16 @@ describe('AI Studio draft groups', () => {
       { id: 'b', workflow: 'asset_image', status: 'READY', input: { logicalId: 'C02', name: 'Martin', type: 'CHARACTER' } },
     ]);
     expect(sections[0].groups).toHaveLength(2);
+  });
+
+  it('removes images and albums transferred to Review Inbox while retaining active drafts', () => {
+    const jobs = [
+      { id: 'moved-image', workflow: 'asset_image', status: 'REVIEW', input: {} },
+      { id: 'moved-album', workflow: 'asset_album', status: 'REVIEW', input: {} },
+      { id: 'ready', workflow: 'asset_image', status: 'READY', input: {} },
+      { id: 'failed', workflow: 'asset_album', status: 'FAILED', input: {} },
+      { id: 'plan', workflow: 'film_plan', status: 'READY', input: {} },
+    ];
+    expect(visibleAiStudioJobs(jobs).map(job => job.id)).toEqual(['ready', 'failed', 'plan']);
   });
 });

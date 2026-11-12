@@ -4,7 +4,7 @@ Source baseline: `e84cb751b043f3a5ed52b317a817f3d39421be9e` on `main`. This stat
 
 | Milestone | Implemented and locally exercised | Remaining for the roadmap exit criteria |
 | --- | --- | --- |
-| M0 | pnpm/Turborepo, Next.js, NestJS, Zod, Prisma migrations, Compose PostgreSQL/Redis/S3, JWT refresh, projects/workspace owner, film brief (nội dung, thể loại, độ dài, khán giả, phong cách, ngôn ngữ, khung hình), health, CI | Role invitation/management UI, generated OpenAPI client, lint/format gate |
+| M0 | pnpm/Turborepo, Next.js, NestJS, Zod, Prisma migrations, Compose PostgreSQL/Redis/S3, JWT refresh, projects/workspace owner, system ADMIN/USER roles and admin account creation, film brief (nội dung, thể loại, độ dài, khán giả, phong cách, ngôn ngữ, khung hình), health, CI | Workspace invitation/role management UI, generated OpenAPI client, lint/format gate |
 | M1 | Shared import service for web/Bridge/MCP/Drive drafts, Markdown/JSON/YAML descriptors, PNG/JPEG/WebP, ZIP path/size checks, checksum/idempotency, review, immutable S3 versions and `PENDING_BINARY` for missing referenced images; Bridge pairing/watch/SQLite outbox | Virus scanning, full import preview/diff, real ChatGPT Work OAuth gateway |
 | M2 | Four asset kinds, immutable versions, grouped Drive albums, image zoom/metadata/episode usage and pinned asset links | Dedicated asset detail/diff/continuity UI and provenance search |
 | M3 | Episode/scene/shot CRUD, approved script snapshots, revision conflicts, work sessions and reviewable proposals, stale downstream shots, scene autosave and ID-based asset mention picker with pinned version | Film Bible UI, rich text editor, story-first/asset-first workflows, polished impact viewer |

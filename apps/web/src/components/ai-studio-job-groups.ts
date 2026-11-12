@@ -18,6 +18,11 @@ const sections = [
   { key: 'DOCUMENT', label: 'Kịch bản & bộ prompt' },
 ] as const;
 
+export function visibleAiStudioJobs<T extends GroupableAiJob>(jobs: T[]): T[] {
+  return jobs.filter(job => ['film_plan', 'asset_image', 'image_prompt_catalog', 'asset_album'].includes(job.workflow)
+    && !(job.status === 'REVIEW' && (job.workflow === 'asset_image' || job.workflow === 'asset_album')));
+}
+
 export function groupAiStudioJobs<T extends GroupableAiJob>(jobs: T[]) {
   const buckets = new Map<string, Map<string, { key: string; name: string; jobs: T[] }>>();
   for (const job of jobs) {

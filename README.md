@@ -21,7 +21,7 @@ pnpm db:migrate
 pnpm dev
 ```
 
-Open http://localhost:43180, register, then create a project. The API health endpoint is http://localhost:43181/v1/health. The S3 console is at http://localhost:43191. The local object store uses the Silo distribution because the upstream MinIO community container image is not currently available; its S3 endpoint is compatible with this pilot.
+Open http://localhost:43180 and sign in with an account created by an admin. Public registration is closed; see [admin bootstrap and account management](docs/ADMIN_USERS.md). The API health endpoint is http://localhost:43181/v1/health. The S3 console is at http://localhost:43191. The local object store uses the Silo distribution because the upstream MinIO community container image is not currently available; its S3 endpoint is compatible with this pilot.
 
 For an all-container run, after configuring `.env`:
 

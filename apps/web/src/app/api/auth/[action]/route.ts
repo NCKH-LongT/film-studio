@@ -3,7 +3,7 @@ import { rejectCrossOriginMutation } from '../../request-origin';
 export async function POST(req: NextRequest, ctx: { params: Promise<{ action: string }> }) {
   const rejected = rejectCrossOriginMutation(req); if (rejected) return rejected;
   const { action } = await ctx.params;
-  if (!['login','register','logout'].includes(action)) return NextResponse.json({ error: 'Not found' }, { status: 404 });
+  if (!['login','logout'].includes(action)) return NextResponse.json({ error: 'Not found' }, { status: 404 });
   if (action === 'logout') { const out = NextResponse.json({ ok: true }); out.cookies.delete('film_access'); out.cookies.delete('film_refresh'); return out; }
   const upstream = await fetch(`${process.env.API_URL || 'http://localhost:43181'}/v1/auth/${action}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: await req.text(), cache: 'no-store' });
   const data = await upstream.json();

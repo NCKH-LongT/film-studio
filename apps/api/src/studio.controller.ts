@@ -12,7 +12,6 @@ export class StudioController {
   private user(auth?: string) { return this.studio.actor(auth).sub; }
 
   @Get('health') health() { return { ok: true, service: 'film-studio-api' }; }
-  @Post('auth/register') register(@Body() b: { email: string; password: string; workspaceName: string }) { return this.studio.register(b.email, b.password, b.workspaceName); }
   @Post('auth/login') login(@Body() b: { email: string; password: string }) { return this.studio.login(b.email, b.password); }
   @Post('auth/refresh') refresh(@Body() b: { refreshToken: string }) { return this.studio.refresh(b.refreshToken); }
   @Post('auth/authorize-mcp') authorizeMcp(@Body() b: { refreshToken: string }) { return this.studio.authorizeMcp(b.refreshToken); }
@@ -20,6 +19,9 @@ export class StudioController {
   @Post('bridge/pair/complete') pairComplete(@Body() b: { code: string; name: string }) { return this.studio.completeBridgePair(b.code, b.name); }
   @Post('bridge/devices/:id/revoke') revokeBridge(@Headers('authorization') a: string, @Param('id') id: string) { return this.studio.revokeBridge(this.user(a), id); }
   @Get('auth/me') me(@Headers('authorization') a?: string) { return this.studio.me(this.user(a)); }
+  @Get('admin/users') users(@Headers('authorization') a?: string) { return this.studio.listUsers(this.user(a)); }
+  @Post('admin/users') createUser(@Headers('authorization') a: string, @Body() b: { email: string; password: string; role?: 'ADMIN' | 'USER'; workspaceId?: string; workspaceName?: string }) { return this.studio.createUser(this.user(a), b); }
+  @Patch('admin/users/:id/role') setUserRole(@Headers('authorization') a: string, @Param('id') id: string, @Body() b: { role: 'ADMIN' | 'USER' }) { return this.studio.setUserRole(this.user(a), id, b?.role); }
 
   @Get('projects') projects(@Headers('authorization') a?: string) { return this.studio.listProjects(this.user(a)); }
   @Post('projects') createProject(@Headers('authorization') a: string, @Body() b: { workspaceId: string; name: string; language?: string; aspectRatio?: string }) { return this.studio.createProject(this.user(a), b.workspaceId, b); }

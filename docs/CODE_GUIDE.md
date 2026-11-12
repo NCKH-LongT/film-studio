@@ -39,6 +39,8 @@ Luồng chính: Web/Bridge/MCP → API service → PostgreSQL (trạng thái, re
 
 ## Ranh giới nghiệp vụ
 
+Quản trị tài khoản dùng role hệ thống `ADMIN`/`USER` trên `User`; quyền workspace `OWNER`/`EDITOR`/`REVIEWER`/`VIEWER` vẫn riêng. Xem [khởi tạo admin và quản lý user](ADMIN_USERS.md).
+
 1. **Import:** `ImportBatch` và `ImportItem` nhận bản nháp từ Web Upload, ZIP, Bridge hoặc MCP. API kiểm tra định dạng, đường dẫn, checksum, idempotency và quyền project. Chỉ khi người dùng `approve`, service mới tạo `AssetVersion` bất biến. Nếu manifest cần ảnh mà chưa có bytes, item ở `PENDING_BINARY` và chưa thể duyệt. Xem `studio.service.ts`, `zip.ts`, `packages/schemas`.
    - Drive công khai: `POST /v1/projects/:id/drive-imports` xếp job BullMQ trên API, quét Nhân vật/Props/Bối cảnh, tải ảnh qua Google Drive API với `GOOGLE_DRIVE_API_KEY` và tạo item bằng cùng `StudioService`. Item vẫn cần người dùng duyệt; ID thư mục con gom nhiều ảnh thành một asset. Xem [thiết kế và vận hành Drive](DRIVE_ASSET_IMPORT.md).
    - Bộ prompt ảnh C/P/B/F: `packages/schemas/src/image-prompts.ts` đọc catalog, ghép phong cách chung với mục/cảnh và tính tên `REF`; API lưu catalog có revision trong `Project.bible`, tạo item `PENDING_BINARY` và đối chiếu bản asset đã duyệt theo tên file chính xác. Drive nhận thêm thư mục cấp gốc khớp tên catalog. Xem [quy tắc prompt ảnh](IMAGE_PROMPT_CATALOG.md).

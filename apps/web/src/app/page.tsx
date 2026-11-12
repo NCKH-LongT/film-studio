@@ -9,10 +9,11 @@ import { AssetLibrary, currentVersions, type Asset } from '../components/AssetLi
 import { ReviewInboxPanel, type Batch } from '../components/ReviewInboxPanel';
 import { ProjectDeleteDialog } from '../components/ProjectDeleteDialog';
 import { JobMonitorPanel } from '../components/JobMonitorPanel';
+import { AdminUsersPanel } from '../components/AdminUsersPanel';
 
 type Project = ProjectBrief & { id: string; workspaceId: string; deletingAt?: string | null; episodes?: { id: string; number: number; title: string }[] };
 type Membership = { workspaceId: string; role: 'OWNER' | 'EDITOR' | 'REVIEWER' | 'VIEWER'; workspace: { id: string; name: string } };
-type User = { id: string; email: string; memberships: Membership[] };
+type User = { id: string; email: string; role: 'ADMIN' | 'USER'; memberships: Membership[] };
 type MainTab = 'overview' | 'imports' | 'assets' | 'script' | 'ai' | 'timeline' | 'jobs';
 
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
@@ -32,10 +33,8 @@ export default function Home() {
   const [deleteTarget, setDeleteTarget] = useState<Project | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [workspaceName, setWorkspaceName] = useState('My Studio');
   const reload = useCallback(async () => {
     try {
       const me = await api<User>('auth/me');
@@ -60,7 +59,7 @@ export default function Home() {
   }, [selected?.id, batches, loadProject]);
   const run = async (action: () => Promise<void>) => { setBusy(true); setError(''); try { await action(); } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); } finally { setBusy(false); } };
   const authenticate = () => run(async () => {
-    const response = await fetch(`/api/auth/${authMode}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email, password, workspaceName }) });
+    const response = await fetch('/api/auth/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email, password }) });
     if (!response.ok) { const data = await response.json(); throw new Error(data.message || data.error || 'Đăng nhập thất bại'); }
     await reload();
   });
@@ -92,8 +91,7 @@ export default function Home() {
   if (!user) return <main className="auth-shell"><section className="auth-card">
     <div className="brand-mark">F</div><p className="eyebrow">AI FILM STUDIO</p><h1>Every film begins somewhere.</h1>
     <p className="muted">A home for your ideas, references and production decisions.</p>
-    <div className="segmented"><button className={authMode === 'login' ? 'active' : ''} onClick={() => setAuthMode('login')}>Sign in</button><button className={authMode === 'register' ? 'active' : ''} onClick={() => setAuthMode('register')}>Create studio</button></div>
-    <form onSubmit={event => { event.preventDefault(); void authenticate(); }}><label>Email<input type="email" value={email} onChange={event => setEmail(event.target.value)} required /></label><label>Password<input type="password" value={password} onChange={event => setPassword(event.target.value)} minLength={10} required /></label>{authMode === 'register' && <label>Studio name<input value={workspaceName} onChange={event => setWorkspaceName(event.target.value)} required /></label>}<button className="primary wide" disabled={busy}>{busy ? 'Working…' : authMode === 'login' ? 'Sign in' : 'Create account'}</button></form>
+    <form onSubmit={event => { event.preventDefault(); void authenticate(); }}><label>Email<input type="email" value={email} onChange={event => setEmail(event.target.value)} required /></label><label>Password<input type="password" value={password} onChange={event => setPassword(event.target.value)} required /></label><button className="primary wide" disabled={busy}>{busy ? 'Working…' : 'Sign in'}</button></form>
     {error && <p className="error" role="alert">{error}</p>}
   </section></main>;
 
@@ -110,6 +108,7 @@ export default function Home() {
           <div className="hero"><p className="eyebrow">YOUR STUDIO</p><h1>Bring your story to life.</h1><p>Keep scripts, visual assets and approvals in one place.</p></div>
           <div className="section-head"><div><p className="eyebrow">OVERVIEW</p><h2>Projects</h2></div><span>{projects.length} dự án</span></div>
           <div className="project-grid">{projects.map(project => <div className="project-card" key={project.id}><button className="project-card-open" disabled={!!project.deletingAt} onClick={() => { setSelected(project); setTab('overview'); }}><div className="project-art">✦</div><strong>{project.name}</strong><span>{project.language.toUpperCase()} · {project.aspectRatio}</span><span className="card-link">{project.deletingAt ? 'Đang dọn dữ liệu' : 'Mở dự án →'}</span></button>{project.deletingAt && user.memberships.find(member => member.workspaceId === project.workspaceId)?.role === 'OWNER' && <button className="outline" onClick={() => setDeleteTarget(project)}>Hoàn tất xóa</button>}</div>)}<div className="new-card project-create"><span className="plus">＋</span><strong>Tạo phim mới</strong><ProjectBriefForm initial={emptyBrief} submitLabel="Tạo phim" onSubmit={createProject} /></div></div>
+          {user.role === 'ADMIN' && <AdminUsersPanel currentUserId={user.id} workspaces={user.memberships} />}
         </> : <>
           <div className="project-heading"><div><p className="eyebrow">FILM PROJECT</p><h1>{selected.name}</h1><p className="muted">{selected.genre || 'Chưa chọn thể loại'} · {selected.targetDurationMin} phút · {selected.language.toUpperCase()} · {selected.aspectRatio} · {selected.episodes?.length || 0} tập</p></div><div className="heading-actions"><button className="outline" onClick={() => void loadProject(selected.id)}>Tải lại</button>{role === 'OWNER' && <button className="danger-outline" onClick={() => setDeleteTarget(selected)}>Xóa dự án</button>}</div></div>
           <div className="tabs" role="group" aria-label="Chức năng dự án">
@@ -124,7 +123,7 @@ export default function Home() {
           {tab === 'imports' && <ReviewInboxPanel key={selected.id} projectId={selected.id} batches={batches} canReview={canReview} canEdit={canEdit} onChanged={() => loadProject(selected.id)} />}
           {tab === 'assets' && <AssetLibrary projectId={selected.id} assets={assets} onAdd={() => setTab('imports')} onOpenAi={() => setTab('ai')} onRegenerate={canEdit ? (asset, version) => { setImageSeed({ projectId: selected.id, logicalId: asset.logicalId, name: asset.name, type: asset.type, prompt: String(version.metadata?.prompt || version.markdown || asset.name).slice(0, 2000), sourceVersionId: version.id }); setTab('ai'); } : undefined} />}
           {tab === 'script' && <ScriptStudio projectId={selected.id} assets={assets} canReview={canReview} canEdit={canEdit} />}
-          {tab === 'ai' && <AiStudioPanel projectId={selected.id} brief={selected} assets={assets} canEdit={canEdit} canReview={canReview} imageSeed={imageSeed?.projectId === selected.id ? imageSeed : null} onPlanApplied={async () => { await loadProject(selected.id); setTab('script'); }} onImageReadyForReview={async () => { await loadProject(selected.id); setTab('imports'); }} />}
+          {tab === 'ai' && <AiStudioPanel projectId={selected.id} brief={selected} assets={assets} canEdit={canEdit} canReview={canReview} imageSeed={imageSeed?.projectId === selected.id ? imageSeed : null} onPlanApplied={async () => { await loadProject(selected.id); setTab('script'); }} onImageReadyForReview={async () => { await loadProject(selected.id); }} />}
           {tab === 'timeline' && <TimelineStudio projectId={selected.id} />}
           {tab === 'jobs' && <JobMonitorPanel key={selected.id} projectId={selected.id} />}
         </>}

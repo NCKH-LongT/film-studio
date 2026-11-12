@@ -1,3 +1,4 @@
+import './test-account-fixture.mjs';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 const { HeadObjectCommand, S3Client } = createRequire(new URL('../apps/api/package.json', import.meta.url))('@aws-sdk/client-s3');
