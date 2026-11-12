@@ -10,5 +10,6 @@ export class ImagePromptCatalogController {
   @Post('projects/:id/image-prompts/mcp-drafts') draftFromMcp(@Headers('authorization') auth: string, @Param('id') id: string, @Body() body: unknown) { return this.catalog.submitDraft(this.user(auth), id, body); }
   @Put('projects/:id/image-prompts') save(@Headers('authorization') auth: string, @Param('id') id: string, @Body() body: unknown) { return this.catalog.save(this.user(auth), id, body); }
   @Post('projects/:id/image-prompts/compose') compose(@Headers('authorization') auth: string, @Param('id') id: string, @Body() body: unknown) { return this.catalog.compose(this.user(auth), id, body); }
+  @Post('projects/:id/image-prompts/portrait-workflow') portraitWorkflow(@Headers('authorization') auth: string, @Param('id') id: string, @Body() body: unknown) { return this.catalog.portraitWorkflow(this.user(auth), id, body); }
   @Post('projects/:id/image-prompts/drafts') draft(@Headers('authorization') auth: string, @Param('id') id: string, @Body() body: unknown) { return this.catalog.createDraft(this.user(auth), id, body); }
 }

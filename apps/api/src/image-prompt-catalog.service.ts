@@ -6,6 +6,7 @@ import { Db } from './db';
 import { StudioService } from './studio.service';
 import { ProductionImportService } from './production-import.service';
 import { FirebaseStorageService } from './firebase-storage.service';
+import { composeSeedancePortraitWorkflow } from './seedance-portrait-prompt';
 
 type StoredCatalog = ImagePromptCatalog & { revision: number; sourceText: string };
 const inputSchema = z.object({ text: z.string().trim().min(1).max(150000), expectedRevision: z.number().int().min(0) }).strict();
@@ -107,6 +108,13 @@ export class ImagePromptCatalogService {
       return { fileName, assetId: match.asset.id, assetVersionId: match.version.id, driveFileId: typeof metadata.driveFileId === 'string' ? metadata.driveFileId : null };
     });
     return { ...result, referenceAssets: found.filter(Boolean), missingReferences: result.references.filter((_, index) => !found[index]) };
+  }
+  async portraitWorkflow(userId: string, projectId: string, raw: unknown) {
+    const catalog = await this.get(userId, projectId);
+    if (!catalog) throw new NotFoundException('Chưa có bộ prompt ảnh đã duyệt cho dự án');
+    const input = z.object({ code: z.string().regex(/^[CPBF]\d{2}$/i), variant: z.string().max(110).optional() }).strict().parse(raw);
+    try { return composeSeedancePortraitWorkflow(catalog, projectId, input.code.toUpperCase(), input.variant); }
+    catch (error) { throw new BadRequestException(error instanceof Error ? error.message : 'Không thể tạo prompt chân dung'); }
   }
   async createDraft(userId: string, projectId: string, raw: unknown) {
     await this.studio.project(userId, projectId, 'EDITOR');

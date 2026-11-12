@@ -11,6 +11,7 @@ import { Readable } from 'node:stream';
 import { jobTelemetry } from '@film/job-telemetry';
 import { downloadProviderVideo, generatePaidVideo, type PaidProvider } from './video-providers';
 import type { PaidVideoOptions } from '@film/schemas';
+import { originalSeedreamUrl } from './trusted-seedream';
 const ffmpeg = require('ffmpeg-static') as string; const ffprobe = require('ffprobe-static').path as string;
 const exec = promisify(execFile); const db = new PrismaClient();
 const u = new URL(process.env.REDIS_URL || 'redis://localhost:43183');
@@ -42,9 +43,7 @@ async function generate(jobId: string) {
         const version=versions.find(item=>item.id===id);
         const sourceId=(version?.metadata as {generationJobId?:string}|null)?.generationJobId;
         const sourceJob=sourceId?candidateById.get(sourceId):undefined;
-        const result=sourceJob?.result as {originalUrl?:string;originalCreatedAt?:string;trustedTextToImage?:boolean;sha256?:string}|undefined;
-        const age=result?.originalCreatedAt?Date.now()-Date.parse(result.originalCreatedAt):Infinity;
-        return sourceJob?.model==='dola-seedream-5-0-flash-260915'&&result?.trustedTextToImage&&result.sha256===version?.sha256&&result.originalUrl?.startsWith('https://')&&age>=0&&age<23*3600*1000?result.originalUrl:null;
+        return originalSeedreamUrl(version, sourceJob);
       });
       const lastFrame=job.provider!=='seedance'&&input.lastFrameVersionId&&byId.has(input.lastFrameVersionId)?await download(byId.get(input.lastFrameVersionId)!):null;
       if(job.provider==='seedance'&&trustedImageUrls.some(Boolean)) await log('GENERATING',`Gửi ${trustedImageUrls.filter(Boolean).length} URL ảnh gốc Seedream tới ModelArk; các ảnh khác gửi Base64`,20);
