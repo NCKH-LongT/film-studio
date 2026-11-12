@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { isDeepStrictEqual } from 'node:util';
-import { sceneInput, shotInput, sha256 } from '@film/schemas';
+import { sceneInput, shotInput, shotImportDocument, sha256 } from '@film/schemas';
 import { Db } from './db';
 import { StudioService } from './studio.service';
 
@@ -54,16 +54,47 @@ export class ProductionService {
   }
   async deleteShot(userId: string, shotId: string) {
     const shot = await this.shot(userId, shotId, 'EDITOR');
-    const episodeId = shot.scene.episodeId;
-    if (await this.db.scriptVersion.count({ where: { episodeId } })) throw new ConflictException('Tập đã duyệt; không thể xóa shot khỏi phiên bản đã phát hành');
-    if (await this.db.videoTake.count({ where: { shotId } }) || await this.db.generationJob.count({ where: { targetId: shotId, projectId: shot.scene.episode.projectId } })) throw new ConflictException('Shot có job hoặc video; hãy xử lý chúng trước khi xóa');
+    return this.deleteSceneShots(userId, shot.sceneId, [shotId]);
+  }
+  async deleteSceneShots(userId: string, sceneId: string, selectedIds?: string[]) {
+    const scene = await this.scene(userId, sceneId, 'EDITOR');
+    const shots = await this.db.shot.findMany({ where: { sceneId, ...(selectedIds ? { id: { in: selectedIds } } : {}) }, select: { id: true } });
+    if (selectedIds && (selectedIds.length !== 1 || shots.length !== 1)) throw new NotFoundException();
+    const ids = shots.map(shot => shot.id);
+    if (!ids.length) return { deleted: 0 };
+    if (await this.db.scriptVersion.count({ where: { episodeId: scene.episodeId } })) throw new ConflictException('Tập đã duyệt; không thể xóa shot khỏi phiên bản đã phát hành');
+    if (await this.db.videoTake.count({ where: { shotId: { in: ids } } }) || await this.db.generationJob.count({ where: { targetId: { in: ids }, projectId: scene.episode.projectId } })) throw new ConflictException('Có shot chứa job hoặc video; không thể xóa hàng loạt');
     await this.db.$transaction(async tx => {
-      await tx.frameDependency.deleteMany({ where: { OR: [{ fromShotId: shotId }, { toShotId: shotId }] } });
-      await tx.shotFrame.deleteMany({ where: { shotId } });
-      await tx.storyAssetLink.deleteMany({ where: { shotId } });
-      await tx.shot.delete({ where: { id: shotId } });
+      await tx.frameDependency.deleteMany({ where: { OR: [{ fromShotId: { in: ids } }, { toShotId: { in: ids } }] } });
+      await tx.shotFrame.deleteMany({ where: { shotId: { in: ids } } });
+      await tx.storyAssetLink.deleteMany({ where: { shotId: { in: ids } } });
+      await tx.shot.deleteMany({ where: { id: { in: ids } } });
+      await tx.scene.update({ where: { id: sceneId }, data: { revision: { increment: 1 } } });
     });
-    return { deleted: true };
+    return { deleted: ids.length };
+  }
+  async importShots(userId: string, sceneId: string, raw: unknown) {
+    const scene = await this.scene(userId, sceneId, 'EDITOR');
+    const document = shotImportDocument.safeParse(raw);
+    if (!document.success || document.data.sceneStableId !== scene.stableId) throw new BadRequestException('JSON shot cần schemaVersion 1.0, đúng sceneStableId và 1–100 shots');
+    const parsed = document.data.shots.map(shot => {
+      const content = shot.content;
+      if (typeof content.description !== 'string' || !content.description.trim() || content.description.length > 4000 || typeof content.durationSec !== 'number' || !Number.isFinite(content.durationSec) || content.durationSec < 1 || content.durationSec > 30) throw new BadRequestException('Mỗi shot cần description và durationSec từ 1–30 giây');
+      if (content.assetIds !== undefined && (!Array.isArray(content.assetIds) || content.assetIds.length > 30 || content.assetIds.some(id => typeof id !== 'string'))) throw new BadRequestException('assetIds phải là danh sách mã asset');
+      return shot;
+    });
+    const pinned = await this.db.storyAssetLink.findMany({ where: { sceneId }, select: { asset: { select: { logicalId: true } } } });
+    const pinnedIds = new Set(pinned.map(link => link.asset.logicalId));
+    if (parsed.some(shot => (shot.content.assetIds as string[] | undefined)?.some(id => !pinnedIds.has(id)))) throw new BadRequestException('Shot tham chiếu asset chưa được ghim vào cảnh');
+    const codes = parsed.map(value => value.stableId), orders = parsed.map(value => value.order);
+    if (new Set(codes).size !== codes.length || new Set(orders).size !== orders.length) throw new BadRequestException('Mã hoặc thứ tự shot trong file bị trùng');
+    const existing = await this.db.shot.findMany({ where: { sceneId }, select: { stableId: true, order: true } });
+    if (parsed.some(value => existing.some(shot => shot.stableId === value.stableId || shot.order === value.order))) throw new ConflictException('Shot đã tồn tại; đổi mã/thứ tự trước khi nhập');
+    await this.db.$transaction(async tx => {
+      for (const shot of parsed) await tx.shot.create({ data: { sceneId, stableId: shot.stableId, order: shot.order, content: shot.content as Prisma.InputJsonValue } });
+      await tx.scene.update({ where: { id: sceneId }, data: { revision: { increment: 1 } } });
+    });
+    return { imported: parsed.length };
   }
   async deleteScene(userId: string, sceneId: string) {
     const scene = await this.scene(userId, sceneId, 'EDITOR');

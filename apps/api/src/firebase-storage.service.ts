@@ -32,6 +32,11 @@ export class FirebaseStorageService {
     return getStorage(getApps().find(app => app.name === 'film-studio-storage')!).bucket();
   }
   enabled() { return !!process.env.FIREBASE_STORAGE_BUCKET; }
+  async projectUsage(projectId: string) {
+    const bucket = this.bucket(); if (!bucket) return null;
+    const [files] = await bucket.getFiles({ prefix: `projects/${projectId}/` });
+    return { bucket: bucket.name, objects: files.length, bytes: files.reduce((sum, file) => sum + Number(file.metadata.size || 0), 0), prefix: `projects/${projectId}/` };
+  }
   async uploadImage(entry: ImageEntry) {
     const bucket = this.bucket(); if (!bucket) return null;
     const { root, path, info } = firebaseImageRecord(entry);

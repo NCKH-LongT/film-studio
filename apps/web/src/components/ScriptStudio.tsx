@@ -4,6 +4,8 @@ import { GenerationPanel } from './GenerationPanel';
 import { ShotPanel } from './ShotPanel';
 import { ProductionVideoPromptPanel } from './ProductionVideoPromptPanel';
 import { ScriptTransferPanel } from './ScriptTransferPanel';
+import { EpisodeShotTools } from './EpisodeShotTools';
+import { ShotImportPanel } from './ShotImportPanel';
 
 type Asset = { id: string; logicalId: string; name: string; type: string; versions: { id: string; versionNo: number; storageKey?: string | null; metadata?: Record<string, unknown> | null }[] };
 type Scene = { id: string; stableId: string; title: string; order: number; revision: number; content: { action?: string; dialogue?: string; sourceFormat?: string; sourceSceneNumber?: string; heading?: string; characters?: string[] }; shots: { id: string; stableId: string; order: number; content: Record<string, unknown>; status: string }[]; links: { id: string; role: string; asset: Asset; assetVersion: { id: string; versionNo: number; metadata?: Record<string, unknown> | null } }[] };
@@ -15,7 +17,7 @@ async function call<T>(path: string, method = 'GET', body?: unknown): Promise<T>
   return data;
 }
 
-export function ScriptStudio({ projectId, assets, canReview, canEdit }: { projectId: string; assets: Asset[]; canReview: boolean; canEdit: boolean }) {
+export function ScriptStudio({ projectId, assets, canReview, canEdit, brief }: { projectId: string; assets: Asset[]; canReview: boolean; canEdit: boolean; brief: { name: string; synopsis: string; genre: string; visualStyle: string; bible?: unknown } }) {
   const [episodes, setEpisodes] = useState<Episode[]>([]);
   const [episodeId, setEpisodeId] = useState('');
   const [sceneId, setSceneId] = useState('');
@@ -119,6 +121,10 @@ export function ScriptStudio({ projectId, assets, canReview, canEdit }: { projec
     if (!window.confirm('Xóa shot nháp này?')) return;
     void run(async () => { await call(`shots/${shotId}`, 'DELETE'); setSaved('Đã xóa shot.'); });
   };
+  const deleteAllShots = () => {
+    if (!scene?.shots.length || !window.confirm(`Xóa toàn bộ ${scene.shots.length} shot nháp của cảnh ${scene.title}?`)) return;
+    void run(async () => { const result = await call<{ deleted: number }>(`scenes/${scene.id}/shots`, 'DELETE'); setSaved(`Đã xóa ${result.deleted} shot.`); });
+  };
   const copyWorkPrompt = async () => {
     if (!scene) return;
     await navigator.clipboard.writeText(`Use Film Studio app. Read projectId=${projectId}, sceneId=${scene.id}, expectedRevision=${scene.revision}. Continue this scene, preserve pinned asset versions, and submit a draft patch for review.`);
@@ -142,6 +148,7 @@ export function ScriptStudio({ projectId, assets, canReview, canEdit }: { projec
       <ScriptTransferPanel key={projectId} projectId={projectId} canEdit={canEdit} disabled={busy || dirty} onImported={load} />
       {!episode ? <div className="empty">Create an episode to begin writing.</div> : <>
         <div className="script-toolbar"><div><p className="eyebrow">EPISODE {String(episode.number).padStart(2, '0')}</p><h2>{episode.title}</h2><small>{episode.versions[0] ? `Approved v${episode.versions[0].versionNo}` : 'No approved version'} · {episode.scenes.length} scenes</small></div>{canReview && <button className="outline" disabled={busy || dirty || !episode.scenes.length} onClick={() => void approve()}>Duyệt phiên bản tập</button>}</div>
+        <EpisodeShotTools episode={episode} episodes={episodes} brief={brief} />
         {!scene ? <div className="empty">Add a scene to this episode.</div> : <>
           <div className="section-head"><div><h3>{scene.title}</h3><p className="muted">{scene.stableId} · revision {scene.revision}{scene.content?.sourceSceneNumber ? ` · nguồn cảnh ${scene.content.sourceSceneNumber}` : ''}</p></div>{canEdit && !episode.versions.length && <button className="danger-outline" disabled={busy} onClick={deleteScene}>Xóa cảnh nháp</button>}</div>
           {scene.content?.heading && <div className="script-source"><strong>{scene.content.heading}</strong><span>Nhân vật: {scene.content.characters?.join(', ') || 'Chưa khai báo'}</span></div>}
@@ -155,7 +162,7 @@ export function ScriptStudio({ projectId, assets, canReview, canEdit }: { projec
             <div className="inline-form"><select value={assetVersionId} onChange={event => setAssetVersionId(event.target.value)}><option value="">Choose approved asset</option>{assets.flatMap(asset => asset.versions.map(version => <option key={version.id} value={version.id}>{asset.name} · {typeof version.metadata?.imageName === 'string' ? version.metadata.imageName : `v${version.versionNo}`}</option>))}</select><button className="outline" disabled={busy || !assetVersionId} onClick={() => void linkAsset()}>Attach</button></div></>}
           </div>
           </>}
-          {view === 'shots' && <div className="script-subsection"><div className="section-head"><h4>Shots</h4>{canEdit && <button className="outline" disabled={busy} onClick={() => void addShot()}>＋ Add shot</button>}</div>{scene.shots.map((shot, index) => <ShotPanel key={shot.id} shot={shot} previousShotId={scene.shots[index - 1]?.id} assets={assets} pinnedVersions={scene.links.map(link => link.assetVersion)} readOnly={!canEdit} canReview={canReview} onDelete={canEdit && !episode.versions.length ? () => deleteShot(shot.id) : undefined} />)}</div>}
+          {view === 'shots' && <div className="script-subsection"><div className="section-head"><h4>Shots</h4><div className="inline-form">{canEdit && !episode.versions.length && !!scene.shots.length && <button className="danger-outline" disabled={busy} onClick={deleteAllShots}>Xóa tất cả shot</button>}{canEdit && <button className="outline" disabled={busy} onClick={() => void addShot()}>＋ Add shot</button>}</div></div>{canEdit && <ShotImportPanel key={scene.id} sceneId={scene.id} sceneStableId={scene.stableId} existing={scene.shots} onImported={load} />}{scene.shots.map((shot, index) => <ShotPanel key={shot.id} shot={shot} previousShotId={scene.shots[index - 1]?.id} assets={assets} pinnedVersions={scene.links.map(link => link.assetVersion)} readOnly={!canEdit} canReview={canReview} onDelete={canEdit && !episode.versions.length ? () => deleteShot(shot.id) : undefined} />)}</div>}
           {view === 'video' && <ProductionVideoPromptPanel projectId={projectId} sceneId={scene.id} shots={scene.shots} assets={assets} canReview={canReview} onLinked={load} />}
           {view === 'generation' && <GenerationPanel projectId={projectId} sceneId={scene.id} onApproved={load} />}
         </>}

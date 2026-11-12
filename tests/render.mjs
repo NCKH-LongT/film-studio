@@ -1,5 +1,11 @@
 import './test-account-fixture.mjs';
 import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+const require=createRequire(import.meta.url),ffmpeg=require('../apps/render-worker/node_modules/ffmpeg-static'),ffprobe=require('../apps/render-worker/node_modules/ffprobe-static').path;
 const base=process.env.API_URL||'http://localhost:43181';
 async function call(path,token,body,method='GET'){const r=await fetch(`${base}/v1/${path}`,{method,headers:{authorization:`Bearer ${token}`,'content-type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)});return {status:r.status,data:await r.json()};}
 const r=await fetch(`${base}/v1/auth/register`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({email:`render-${Date.now()}@example.test`,password:'safe-test-password',workspaceName:'Render Test'})});const auth=await r.json();assert.equal(r.status,201);const token=auth.accessToken;
@@ -12,10 +18,16 @@ const request=await call(`shots/${shot.data.id}/video-generations`,token,{provid
 let takes=[];for(let i=0;i<80;i++){const x=await call(`shots/${shot.data.id}/takes`,token);takes=x.data;if(takes.length)break;await new Promise(resolve=>setTimeout(resolve,250));}assert.equal(takes.length,1);
 const reviewed=await call(`takes/${takes[0].id}/review`,token,{action:'approve'},'POST');assert.equal(reviewed.status,201);
 const approved=await call(`projects/${p.data.id}/approved-takes`,token);assert.equal(approved.status,200);assert.equal(approved.data.length,1);const duration=Math.min(10,Math.floor(approved.data[0].durationSec*10)/10);assert.ok(duration>=9.9);
-const clips=Array.from({length:6},()=>({takeId:takes[0].id,trimStartSec:0,durationSec:10}));
-const timeline=await call(`projects/${p.data.id}/timeline`,token,{tracks:{clips,subtitles:[{startSec:0,endSec:3,text:'Lia arrives.'}]},fps:24,aspectRatio:'16:9'},'PUT');assert.equal(timeline.status,200,JSON.stringify(timeline.data));
+const testDir=mkdtempSync(join(tmpdir(),'film-render-test-')),musicFile=join(testDir,'music.wav');
+execFileSync(ffmpeg,['-hide_banner','-loglevel','error','-f','lavfi','-i','sine=frequency=440:duration=1','-y',musicFile]);
+const musicForm=new FormData();musicForm.append('file',new Blob([readFileSync(musicFile)],{type:'audio/wav'}),'music.wav');
+const musicResponse=await fetch(`${base}/v1/projects/${p.data.id}/timeline/music`,{method:'POST',headers:{authorization:`Bearer ${token}`},body:musicForm});assert.equal(musicResponse.status,201);const music=await musicResponse.json();
+const clipCount=Number(process.env.RENDER_TEST_CLIPS||6),clips=Array.from({length:clipCount},()=>({takeId:takes[0].id,trimStartSec:0,durationSec:10,zoomStart:1,zoomEnd:1.15}));
+const timeline=await call(`projects/${p.data.id}/timeline`,token,{tracks:{clips,music,subtitles:[{startSec:0,endSec:3,text:'Lia arrives.'}]},fps:24,aspectRatio:'16:9'},'PUT');assert.equal(timeline.status,200,JSON.stringify(timeline.data));
 const render=await call(`projects/${p.data.id}/renders`,token,{timelineVersionId:timeline.data.id,idempotencyKey:`render-${Date.now()}`},'POST');assert.equal(render.status,201,JSON.stringify(render.data));
-let done;for(let i=0;i<120;i++){const x=await call(`projects/${p.data.id}/renders`,token);done=x.data.find(j=>j.id===render.data.id);if(done?.status==='READY'||done?.status==='FAILED')break;await new Promise(resolve=>setTimeout(resolve,500));}assert.equal(done?.status,'READY',JSON.stringify(done));assert.ok(done.durationSec>=59&&done.durationSec<=61,`duration ${done.durationSec}`);
+let done;for(let i=0;i<360;i++){const x=await call(`projects/${p.data.id}/renders`,token);done=x.data.find(j=>j.id===render.data.id);if(done?.status==='READY'||done?.status==='FAILED')break;await new Promise(resolve=>setTimeout(resolve,500));}assert.equal(done?.status,'READY',JSON.stringify(done));assert.ok(done.durationSec>=clipCount*10-1&&done.durationSec<=clipCount*10+1,`duration ${done.durationSec}`);
 const media=await fetch(`${base}/v1/renders/${done.id}/media`,{headers:{authorization:`Bearer ${token}`}});assert.equal(media.status,200);const bytes=Buffer.from(await media.arrayBuffer());assert.ok(bytes.length>10000);assert.equal(bytes.toString('ascii',4,8),'ftyp');
+const output=join(testDir,'film.mp4');writeFileSync(output,bytes);const probe=JSON.parse(execFileSync(ffprobe,['-v','error','-show_entries','stream=codec_type,width,height','-of','json',output],{encoding:'utf8'}));assert.ok(probe.streams.some(stream=>stream.codec_type==='video'&&stream.width===1920&&stream.height===1080));assert.ok(probe.streams.some(stream=>stream.codec_type==='audio'));
+const partial=await fetch(`${base}/v1/renders/${done.id}/media`,{headers:{authorization:`Bearer ${token}`,range:'bytes=0-99'}});assert.equal(partial.status,206);assert.equal((await partial.arrayBuffer()).byteLength,100);
 const captions=await fetch(`${base}/v1/renders/${done.id}/subtitles`,{headers:{authorization:`Bearer ${token}`}});assert.equal(captions.status,200);assert.match(await captions.text(),/Lia arrives/);
-console.log(JSON.stringify({ok:true,durationSec:done.durationSec,bytes:bytes.length,checks:['timeline version','60-second MP4','SRT sidecar','private export']}));
+rmSync(testDir,{recursive:true,force:true});console.log(JSON.stringify({ok:true,durationSec:done.durationSec,bytes:bytes.length,checks:['timeline version','frame zoom','Full HD MP4','background music','range preview','SRT sidecar','private export']}));

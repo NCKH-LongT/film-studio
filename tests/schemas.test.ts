@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { exportManifest, parseAssetDocument, parseAssetMarkdown, safeRelativePath, sha256 } from '../packages/schemas/src';
+import { exportManifest, parseAssetDocument, parseAssetMarkdown, safeRelativePath, sha256, shotImportDocument } from '../packages/schemas/src';
 
 describe('import contracts', () => {
   it('rejects paths outside the selected root', () => {
@@ -20,4 +20,9 @@ describe('import contracts', () => {
     expect(() => exportManifest.parse({ schemaVersion: '2.0', projectKey: 'x', exportId: 'x', source: 'test', items: [] })).toThrow();
   });
   it('computes stable content checksums', () => { expect(sha256('same')).toBe(sha256('same')); expect(sha256('same')).not.toBe(sha256('different')); });
+  it('accepts the AI shot import envelope and rejects unexpected fields', () => {
+    const document = { schemaVersion: '1.0', sceneStableId: 'EP01-SC01', shots: [{ stableId: 'EP01-SC01-SH01', order: 1, content: { description: 'A door opens', durationSec: 5 } }] };
+    expect(shotImportDocument.parse(document).shots).toHaveLength(1);
+    expect(shotImportDocument.safeParse({ ...document, projectId: 'other' }).success).toBe(false);
+  });
 });

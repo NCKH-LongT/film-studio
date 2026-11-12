@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { ScriptStudio } from '../components/ScriptStudio';
 import { BridgePanel } from '../components/BridgePanel';
-import { TimelineStudio } from '../components/TimelineStudio';
+import { ProjectOverview } from '../components/ProjectOverview';
 import { ProjectBriefForm, emptyBrief, type ProjectBrief } from '../components/ProjectBriefForm';
 import { AiStudioPanel } from '../components/AiStudioPanel';
 import { AssetLibrary, currentVersions, type Asset } from '../components/AssetLibrary';
@@ -14,7 +14,7 @@ import { AdminUsersPanel } from '../components/AdminUsersPanel';
 type Project = ProjectBrief & { id: string; workspaceId: string; deletingAt?: string | null; episodes?: { id: string; number: number; title: string }[] };
 type Membership = { workspaceId: string; role: 'OWNER' | 'EDITOR' | 'REVIEWER' | 'VIEWER'; workspace: { id: string; name: string } };
 type User = { id: string; email: string; role: 'ADMIN' | 'USER'; memberships: Membership[] };
-type MainTab = 'overview' | 'imports' | 'assets' | 'script' | 'ai' | 'timeline' | 'jobs';
+type MainTab = 'overview' | 'imports' | 'assets' | 'script' | 'ai' | 'jobs';
 
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`/api/studio/${path}`, { ...init, headers: { ...(init?.body instanceof FormData ? {} : { 'content-type': 'application/json' }), ...init?.headers } });
@@ -131,19 +131,19 @@ export default function Home() {
         </> : <>
           <div className="project-heading"><div><p className="eyebrow">FILM PROJECT</p><h1>{selected.name}</h1><p className="muted">{selected.genre || 'Chưa chọn thể loại'} · {selected.targetDurationMin} phút · {selected.language.toUpperCase()} · {selected.aspectRatio} · {selected.episodes?.length || 0} tập</p></div><div className="heading-actions"><button className="outline" onClick={() => void loadProject(selected.id)}>Tải lại</button>{role === 'OWNER' && <button className="danger-outline" onClick={() => setDeleteTarget(selected)}>Xóa dự án</button>}</div></div>
           <div className="tabs" role="group" aria-label="Chức năng dự án">
-            {([['overview', 'Tổng quan'], ['imports', `Review Inbox (${pendingCount})`], ['assets', `Asset Library (${approvedImageCount} ảnh)`], ['script', 'Script Studio'], ['ai', 'AI Studio'], ['timeline', 'Timeline'], ['jobs', 'Tác vụ']] as [MainTab, string][]).map(([key, label]) => <button key={key} type="button" aria-pressed={tab === key} className={tab === key ? 'active' : ''} onClick={() => setTab(key)}>{label}</button>)}
+            {([['overview', 'Tổng quan'], ['imports', `Review Inbox (${pendingCount})`], ['assets', `Asset Library (${approvedImageCount} ảnh)`], ['script', 'Script Studio'], ['ai', 'AI Studio'], ['jobs', 'Tác vụ']] as [MainTab, string][]).map(([key, label]) => <button key={key} type="button" aria-pressed={tab === key} className={tab === key ? 'active' : ''} onClick={() => setTab(key)}>{label}</button>)}<a href={`/projects/${selected.id}/timeline`}>Timeline ↗</a>
           </div>
           {tab === 'overview' && <>
-            <div className="stats"><div><span>ẢNH ĐÃ DUYỆT</span><strong>{approvedImageCount}</strong><small>{assets.length} bộ asset</small></div><div><span>IMPORT BATCHES</span><strong>{batches.length}</strong><small>Lượt nhập</small></div><div><span>PENDING REVIEW</span><strong>{pendingCount}</strong><small>Chờ quyết định</small></div></div>
+            <ProjectOverview key={selected.id} projectId={selected.id} />
+            <p className="muted">{batches.length} lượt nhập · {pendingCount} mục chờ duyệt</p>
             <div className="panel"><p className="eyebrow">NEXT STEP</p><h2>Tiếp tục sản xuất</h2><p>Nhập ảnh, duyệt bản nháp và kiểm tra các cảnh còn thiếu asset.</p><div className="inline-form"><button className="primary" onClick={() => setTab('imports')}>Mở Review Inbox →</button><button className="outline" onClick={() => setTab('script')}>Mở Script Studio →</button></div></div>
             <div className="panel"><h2>Brief phim</h2><p>{selected.synopsis || 'Thêm nội dung chính để AI có ngữ cảnh viết phim.'}</p><div className="brief-summary"><span>Thể loại: {selected.genre || 'Chưa đặt'}</span><span>Độ dài: {selected.targetDurationMin} phút</span><span>Khán giả: {selected.audience || 'Chưa đặt'}</span><span>Phong cách: {selected.visualStyle || 'Chưa đặt'}</span></div>{canEdit && <details><summary>Chỉnh cấu hình phim</summary><ProjectBriefForm key={selected.id} initial={selected} submitLabel="Lưu cấu hình" onSubmit={updateProject} /></details>}</div>
             {role === 'OWNER' && <BridgePanel workspaceId={selected.workspaceId} projectId={selected.id} />}
           </>}
           {tab === 'imports' && <ReviewInboxPanel key={selected.id} projectId={selected.id} batches={batches} canReview={canReview} canEdit={canEdit} onChanged={() => loadProject(selected.id)} />}
           {tab === 'assets' && <AssetLibrary projectId={selected.id} assets={assets} onAdd={() => setTab('imports')} onOpenAi={() => setTab('ai')} onRegenerate={canEdit ? (asset, version) => { setImageSeed({ projectId: selected.id, logicalId: asset.logicalId, name: asset.name, type: asset.type, prompt: String(version.metadata?.prompt || version.markdown || asset.name).slice(0, 2000), sourceVersionId: version.id }); setTab('ai'); } : undefined} />}
-          {tab === 'script' && <ScriptStudio projectId={selected.id} assets={assets} canReview={canReview} canEdit={canEdit} />}
+          {tab === 'script' && <ScriptStudio projectId={selected.id} assets={assets} canReview={canReview} canEdit={canEdit} brief={selected} />}
           {tab === 'ai' && <AiStudioPanel projectId={selected.id} brief={selected} assets={assets} canEdit={canEdit} canReview={canReview} imageSeed={imageSeed?.projectId === selected.id ? imageSeed : null} onPlanApplied={async () => { await loadProject(selected.id); setTab('script'); }} onImageReadyForReview={async () => { await loadProject(selected.id); }} />}
-          {tab === 'timeline' && <TimelineStudio projectId={selected.id} />}
           {tab === 'jobs' && <JobMonitorPanel key={selected.id} projectId={selected.id} />}
         </>}
       </div>

@@ -26,6 +26,8 @@ import { ProjectDeletionService } from './project-deletion.service';
 import { JobMonitorController } from './job-monitor.controller';
 import { JobMonitorService } from './job-monitor.service';
 import { FirebaseStorageService } from './firebase-storage.service';
+import { ProjectOverviewController } from './project-overview.controller';
+import { ProjectOverviewService } from './project-overview.service';
 
-@Module({ controllers: [StudioController, ProductionController, GenerationController, VideoController, TimelineController, AiStudioController, ImagePromptCatalogController, ProductionImportController, ProductionVideoController, JobMonitorController], providers: [Db, FirebaseStorageService, StudioService, ProjectDeletionService, DriveImportService, ImagePromptCatalogService, ProductionImportService, ProductionVideoService, ProductionService, ScriptTransferService, GenerationService, VideoService, TimelineService, AiStudioService, JobMonitorService, { provide: APP_GUARD, useClass: DeviceGuard }] })
+@Module({ controllers: [StudioController, ProjectOverviewController, ProductionController, GenerationController, VideoController, TimelineController, AiStudioController, ImagePromptCatalogController, ProductionImportController, ProductionVideoController, JobMonitorController], providers: [Db, FirebaseStorageService, StudioService, ProjectOverviewService, ProjectDeletionService, DriveImportService, ImagePromptCatalogService, ProductionImportService, ProductionVideoService, ProductionService, ScriptTransferService, GenerationService, VideoService, TimelineService, AiStudioService, JobMonitorService, { provide: APP_GUARD, useClass: DeviceGuard }] })
 export class AppModule {}

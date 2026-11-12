@@ -67,7 +67,7 @@ export class VideoService {
     await this.queue.add('generate',{jobId},{jobId:`resume-${jobId}-${Date.now()}`,attempts:1,removeOnComplete:100,removeOnFail:100});
     return this.db.generationJob.findUnique({where:{id:jobId}});
   }
-  async takeMedia(userId: string, takeId: string) { const take=await this.db.videoTake.findUnique({where:{id:takeId}});if(!take||take.status==='REJECTED')throw new NotFoundException();await this.shot(userId,take.shotId);if(take.status==='PENDING'&&Date.now()-take.createdAt.getTime()>24*60*60*1000)throw new NotFoundException('Video xem trước đã hết hạn');return this.s3.send(new GetObjectCommand({Bucket:this.bucket,Key:take.storageKey})); }
+  async takeMedia(userId: string, takeId: string, range?: string) { const take=await this.db.videoTake.findUnique({where:{id:takeId}});if(!take||take.status==='REJECTED')throw new NotFoundException();await this.shot(userId,take.shotId);if(take.status==='PENDING'&&Date.now()-take.createdAt.getTime()>24*60*60*1000)throw new NotFoundException('Video xem trước đã hết hạn');return this.s3.send(new GetObjectCommand({Bucket:this.bucket,Key:take.storageKey,...(range&&/^bytes=\d*-\d*$/.test(range)?{Range:range}:{})})); }
   async deleteRejected(userId: string, takeId: string) {
     const take = await this.db.videoTake.findUnique({ where: { id: takeId } });
     if (!take) throw new NotFoundException('Take không tồn tại');

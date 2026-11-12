@@ -189,6 +189,7 @@ export const manifestItem = z.object({ logicalId: z.string().regex(/^[A-Za-z0-9_
 export const exportManifest = z.object({ schemaVersion: z.literal('1.0'), projectKey: z.string(), exportId: z.string(), source: z.string(), items: z.array(manifestItem).max(500) });
 export const sceneInput = z.object({ stableId: z.string().regex(/^[A-Za-z0-9_-]{2,80}$/), order: z.number().int().nonnegative(), title: z.string().min(1), content: z.record(z.string(), z.unknown()).default({}) });
 export const shotInput = z.object({ stableId: z.string().regex(/^[A-Za-z0-9_-]{2,80}$/), order: z.number().int().nonnegative(), content: z.record(z.string(), z.unknown()).default({}) });
+export const shotImportDocument = z.object({ schemaVersion: z.literal('1.0'), sceneStableId: z.string().regex(/^[A-Za-z0-9_-]{2,80}$/), shots: z.array(shotInput).min(1).max(100) }).strict();
 export const jobInput = z.object({ projectId: z.string(), targetType: z.enum(['script','image','video']), targetId: z.string(), provider: z.string(), model: z.string(), workflow: z.string(), input: z.record(z.string(), z.unknown()), idempotencyKey: z.string().min(8) });
 export const scriptPatch = z.object({ baseRevision: z.string(), summary: z.string().min(1), idempotencyKey: z.string().min(8), patch: z.array(z.object({ op: z.enum(['add','remove','replace']), path: z.string().regex(/^\/(markdown|scenes)(\/|$)/), value: z.unknown().optional() })).min(1).max(100) });
 
