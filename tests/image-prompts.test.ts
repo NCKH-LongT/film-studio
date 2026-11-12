@@ -29,13 +29,14 @@ describe('image prompt catalog', () => {
     expect(parseReferenceFileName('Mira Vale__B__v02.png', 'Mira Vale')).toEqual({ variant: 'B', versionTag: 'v02' });
     expect(parseReferenceFileName('Other.png', 'Mira Vale')).toBeNull();
   });
-  it('accepts flat Drive folders only when the catalog identifies them', async () => {
+  it('downloads flat Drive folders before catalog setup, then classifies them by catalog name', async () => {
     const catalog = parseImagePromptCatalog(fixture);
     const folder = (id: string, name: string): DriveFile => ({ id, name, mimeType: 'application/vnd.google-apps.folder' });
     const tree: Record<string, DriveFile[]> = { root: [folder('mira','Mira Vale'), folder('prop','Đèn lồng đồng')], mira: [{ id: 'a', name: 'Mira Vale.png', mimeType: 'image/png' }, { id: 'b', name: 'Mira Vale__B__v02.png', mimeType: 'image/png' }], prop: [{ id: 'c', name: 'Đèn lồng đồng.png', mimeType: 'image/png' }] };
     const client = { folder: async () => folder('root','Film'), children: async (id: string) => tree[id] || [] };
     const images = await collectDriveImages(client, 'root', undefined, catalog.entries);
     expect(images.map(image => [image.type, image.catalogCode, image.variant, image.versionTag])).toEqual([['CHARACTER','C01','default',null],['CHARACTER','C01','B','v02'],['PROP','P01','default',null]]);
-    await expect(collectDriveImages(client, 'root')).rejects.toThrow('dự án chưa có bộ prompt ảnh');
+    const unclassified = await collectDriveImages(client, 'root');
+    expect(unclassified.map(image => [image.type, image.groupName, image.catalogCode])).toEqual([['IMAGE','Mira Vale',undefined],['IMAGE','Mira Vale',undefined],['IMAGE','Đèn lồng đồng',undefined]]);
   });
 });

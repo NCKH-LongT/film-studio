@@ -47,17 +47,18 @@ export function driveLogicalIds(image: DriveImage) {
   };
 }
 
+export function matchDriveCatalogEntry(groupName: string, entries: ImagePromptEntry[]): ImagePromptEntry | undefined {
+  return entries.find(entry => entry.name === groupName || entry.name.split(',')[0]?.trim() === groupName);
+}
+
 export async function collectDriveImages(client: Pick<PublicDriveClient, 'folder' | 'children'>, rootId: string, resourceKey?: string, catalogEntries: ImagePromptEntry[] = []): Promise<DriveImage[]> {
   await client.folder(rootId, resourceKey);
   const roots = await client.children(rootId, resourceKey);
   const images: DriveImage[] = [];
   let folders = 1;
-  let matchedGroups = 0;
   const visited = new Set<string>([rootId]);
   const names = new Set<string>();
-  const byName = new Map(catalogEntries.flatMap(entry => [entry.name, entry.name.split(',')[0]?.trim()].filter((name): name is string => !!name).map(name => [name, entry] as const)));
   async function visitGroup(group: DriveFile, type: DriveImage['type'], path: string[], catalogCode?: string) {
-    matchedGroups++;
     const pending: { folder: DriveFile; path: string[] }[] = [{ folder: group, path }];
     while (pending.length) {
       const current = pending.shift()!;
@@ -82,15 +83,14 @@ export async function collectDriveImages(client: Pick<PublicDriveClient, 'folder
     if (category) {
       const groups = await client.children(root.id, root.resourceKey);
       for (const group of groups) if (group.mimeType === folderMime) {
-        await visitGroup(group, category, [root.name, group.name], byName.get(group.name)?.code);
+        await visitGroup(group, category, [root.name, group.name], matchDriveCatalogEntry(group.name, catalogEntries)?.code);
       }
     } else {
-      const entry = byName.get(root.name);
-      if (entry) await visitGroup(root, entry.kind, [root.name], entry.code);
+      const entry = matchDriveCatalogEntry(root.name, catalogEntries);
+      await visitGroup(root, entry?.kind || 'IMAGE', [root.name], entry?.code);
     }
   }
-  if (!matchedGroups && !catalogEntries.length) throw new BadRequestException('Thư mục Drive có các bộ ảnh ngay dưới gốc nhưng dự án chưa có bộ prompt ảnh C/P/B/F. Hãy nạp và duyệt bộ prompt trong AI Studio, rồi nhập lại cùng link Drive.');
-  if (!matchedGroups) throw new BadRequestException('Không có tên thư mục Drive nào khớp bộ prompt ảnh của dự án; kiểm tra đúng dự án và tên bộ ảnh.');
+  if (!images.length) throw new BadRequestException('Không tìm thấy ảnh PNG, JPEG hoặc WebP trong các thư mục con của Drive. Kiểm tra quyền xem và cấu trúc thư mục.');
   return images;
 }
 

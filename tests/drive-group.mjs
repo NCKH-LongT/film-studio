@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { PrismaClient } from '@prisma/client';
 const db = new PrismaClient();
 const base = process.env.API_URL || 'http://localhost:43181';
@@ -49,5 +50,18 @@ try {
   await add(second.id, 'DIMG_image_1', 'Minh Anh EP01', 1);
   assets = await call(`projects/${project.id}/assets`, token);
   assert.equal(assets[0].versions.length, 2, 'importing same image twice must not add a version');
-  console.log(JSON.stringify({ ok: true, checks: ['group images by Drive folder', 'per-image metadata', 'actual episode usage', 'duplicate approval'] }));
+  const flat = await batch();
+  const flatItem = await call(`imports/batches/${flat.id}/items`, token, { logicalId: 'DIMG_flat_mira', type: 'IMAGE', name: 'Mira Vale', metadata: { groupLogicalId: 'DRV_111111111111111111111111', groupName: 'Mira Vale', imageName: 'Mira Vale', fileName: 'Mira Vale.png', driveFileId: 'flat-mira', drivePath: 'Mira Vale/Mira Vale.png' }, requiresBinary: true }, 'POST');
+  const flatForm = new FormData(); flatForm.append('file', new Blob([png], { type: 'image/png' }), 'Mira Vale.png');
+  await call(`imports/items/${flatItem.id}/upload`, token, flatForm, 'POST');
+  const beforeCatalog = await fetch(`${base}/v1/imports/items/${flatItem.id}/review`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ action: 'approve' }) });
+  assert.equal(beforeCatalog.status, 400, 'unclassified flat folder must not be approved as an unrelated IMAGE');
+  await call(`projects/${project.id}/image-prompts`, token, { text: readFileSync('examples/image-prompt-sample.txt', 'utf8'), expectedRevision: 0 }, 'PUT');
+  const flatApproval = await call(`imports/items/${flatItem.id}/review`, token, { action: 'approve' }, 'POST');
+  assets = await call(`projects/${project.id}/assets`, token);
+  const mapped = assets.find(asset => asset.id === flatApproval.assetId);
+  assert.equal(mapped.logicalId, 'C01');
+  assert.equal(mapped.type, 'CHARACTER');
+  assert.equal(mapped.versions[0].metadata.catalogCode, 'C01');
+  console.log(JSON.stringify({ ok: true, checks: ['group images by Drive folder', 'per-image metadata', 'actual episode usage', 'duplicate approval', 'classify downloaded flat folder after catalog save'] }));
 } finally { await db.$disconnect(); }

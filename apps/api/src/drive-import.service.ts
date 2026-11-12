@@ -1,4 +1,5 @@
 import { Inject, Injectable, OnModuleDestroy, ServiceUnavailableException } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { Queue, Worker } from 'bullmq';
 import { driveImportInput, parseImagePromptCatalog, sha256 } from '@film/schemas';
 import { Db } from './db';
@@ -73,7 +74,10 @@ export class DriveImportService implements OnModuleDestroy {
           fileSize: Number(image.file.size || 0),
           ...(image.catalogCode ? { catalogCode: image.catalogCode, ...(image.variant ? { variant: image.variant } : {}), ...(image.versionTag ? { versionTag: image.versionTag } : {}) } : {}),
         };
-        const item = await this.studio.addItem(job.userId, job.batchId, { logicalId: ids.itemLogicalId, type: image.type, name: metadata.imageName, metadata, requiresBinary: true });
+        const previous = await this.db.importItem.findFirst({ where: { batchId: job.batchId, logicalId: ids.itemLogicalId } });
+        const item = previous?.reviewStatus === 'PENDING' && previous.name === metadata.imageName
+          ? await this.db.importItem.update({ where: { id: previous.id }, data: { type: image.type, normalizedData: metadata as Prisma.InputJsonValue } })
+          : await this.studio.addItem(job.userId, job.batchId, { logicalId: ids.itemLogicalId, type: image.type, name: metadata.imageName, metadata, requiresBinary: true });
         if (item.storageKey || item.reviewStatus !== 'PENDING') continue;
         try {
           const bytes = await client.image(image.file, maxBytes);

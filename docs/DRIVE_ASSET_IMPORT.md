@@ -20,7 +20,7 @@ Film EP01/
 
 Tên ba thư mục cấp đầu được nhận diện bằng tiếng Việt (`Nhân vật`, `Props` hoặc `Đạo cụ`, `Bối cảnh`) hoặc tiếng Anh (`Characters`, `Props`, `Locations`). Mỗi thư mục ngay dưới một nhóm là **một bộ asset**; có thể đặt thêm thư mục con theo tập/cảnh. Tên `EP01`, `Episode 1`, `Tập 1` và `SC01`, `Scene 1`, `Cảnh 1` được đọc thành **gợi ý** tập/cảnh. Gợi ý từ tên thư mục không tạo liên kết kịch bản. Chỉ khi gắn một ảnh vào scene hoặc shot, Asset Library mới hiện tập phim đang dùng thật.
 
-Nếu phim đã nạp [bộ prompt ảnh theo mã](IMAGE_PROMPT_CATALOG.md), thư mục gốc cũng có thể chứa trực tiếp các thư mục mang **đúng tên mục** trong danh mục (C/P/B/F), không cần ba nhóm trên. Ví dụ `Film/Mira Vale/Mira Vale__B.png`. Với các thư mục khớp danh mục, tên file phải theo mẫu `<tên mục>[__biến thể][__v02].png` (JPEG/WebP cũng nhập được); metadata giữ mã ảnh và importer gộp theo mã đó. Cách ba nhóm vẫn được hỗ trợ.
+Thư mục gốc cũng có thể chứa trực tiếp các bộ ảnh, ví dụ `Film/Mira Vale/Mira Vale__B.png`. Ảnh được tải về Review Inbox ngay cả khi dự án chưa có [bộ prompt ảnh theo mã](IMAGE_PROMPT_CATALOG.md). Chọn tệp prompt `.txt`/`.md` ngay trong form nhập Drive để lưu danh mục C/P/B/F trước khi quét. Khi tên thư mục khớp tên mục trong danh mục hoặc tên rút gọn trước dấu phẩy, ảnh được phân loại và gắn mã. Tên file tham chiếu chuẩn là `<tên mục>[__biến thể][__v02].png` (JPEG/WebP cũng nhập được). Bộ ảnh không khớp vẫn được tải nhưng chờ phân loại; hệ thống sẽ từ chối duyệt chúng để tránh tạo asset sai loại. Có thể nạp catalog sau khi tải rồi duyệt, không cần tải lại bytes ảnh.
 
 Hỗ trợ ảnh PNG, JPEG, WebP, tối đa `MAX_UPLOAD_MB` cho mỗi ảnh (mặc định 50 MB), 500 ảnh và 150 thư mục mỗi lần quét. Google Docs, shortcut và định dạng ảnh khác được bỏ qua. Đặt tên file có ý nghĩa; tên file, mô tả Drive, đường dẫn, gợi ý tập/cảnh và dung lượng được giữ trong metadata của mỗi ảnh.
 
@@ -36,12 +36,12 @@ Với Jenkins trên cùng server, thêm dòng này vào **Secret File `filmstudi
 
 ## Sử dụng
 
-1. Vào project → **Review Inbox → Nhập bộ ảnh từ Google Drive** và dán URL dạng `https://drive.google.com/drive/folders/FOLDER_ID` (có thể kèm `resourcekey`).
+1. Vào project → **Review Inbox → Nhập bộ ảnh từ Google Drive** và dán URL dạng `https://drive.google.com/drive/folders/FOLDER_ID` (có thể kèm `resourcekey`). Với cấu trúc bộ ảnh ngay dưới gốc, chọn thêm tệp prompt ảnh C/P/B/F trong cùng form; nếu đã lưu catalog trong AI Studio thì không cần chọn lại.
 2. Bấm **Tải bộ ảnh**. Job chạy qua Redis; màn hình tự cập nhật trạng thái `QUEUED`, `PROCESSING`, `READY`, `PARTIAL` hoặc `FAILED`.
-3. Xem từng ảnh trong Review Inbox rồi bấm **Approve** hoặc **Reject**. Ảnh tải lỗi hiện `PENDING_BINARY`; có thể tải tệp thủ công vào item đó rồi duyệt, hoặc sửa quyền Drive và chạy lại cùng URL.
+3. Xem từng ảnh trong Review Inbox rồi bấm **Approve** hoặc **Reject**. Nếu ảnh của bộ nằm ngay dưới gốc chưa có mã C/P/B/F, nạp catalog trong AI Studio hoặc chọn tệp ở form Drive trước khi duyệt. Tên thư mục cần khớp mục catalog; tên không khớp sẽ được báo cụ thể. Ảnh tải lỗi hiện `PENDING_BINARY`; có thể tải tệp thủ công vào item đó rồi duyệt, hoặc sửa quyền Drive và chạy lại cùng URL.
 4. Vào **Asset Library** để xem ba nhóm Nhân vật / Bối cảnh / Props. Mỗi thẻ là một bộ ảnh; bấm ảnh để phóng to và xem tên, thuộc tính, gợi ý tập/cảnh, tập đang dùng. Trong Script Studio, chọn đúng ảnh khi gắn vào scene; ở shot, chọn đúng ảnh cho first/last frame.
 
-Dán lại cùng URL sẽ quét để lấy ảnh mới. Ảnh đã tải không tải lại; ảnh đã duyệt không tạo phiên bản trùng. Nếu nội dung file Drive đổi, checksum/modified time tạo một item mới và cần duyệt lại. Phiên bản đã duyệt vẫn bất biến và các liên kết scene/shot cũ tiếp tục ghim vào phiên bản cũ.
+Dán lại cùng URL sẽ quét để lấy ảnh mới và cập nhật phân loại cho ảnh chờ duyệt nếu vừa thêm catalog. Ảnh đã tải không tải lại; ảnh đã duyệt không tạo phiên bản trùng. Nếu nội dung file Drive đổi, checksum/modified time tạo một item mới và cần duyệt lại. Phiên bản đã duyệt vẫn bất biến và các liên kết scene/shot cũ tiếp tục ghim vào phiên bản cũ.
 
 ## API và source
 

@@ -49,6 +49,12 @@ describe('public Drive asset import', () => {
     const images = await collectDriveImages(client, 'root', undefined, [{ code: 'C10', name: 'Evelyn Hart, bà ngoại Martin', kind: 'CHARACTER', scenes: '1-1', body: '', aspectRatio: '2:3' }]);
     expect(images).toMatchObject([{ type: 'CHARACTER', groupName: 'Evelyn Hart', catalogCode: 'C10', variant: 'actual' }]);
   });
+  it('keeps unrecognized root folders as unclassified images instead of silently dropping them', async () => {
+    const folder = (id: string, name: string): DriveFile => ({ id, name, mimeType: 'application/vnd.google-apps.folder' });
+    const client = { folder: vi.fn(async () => folder('root', 'Film')), children: vi.fn(async (id: string) => id === 'root' ? [folder('unknown', 'Tên chưa có trong prompt')] : [{ id: 'image', name: 'reference.png', mimeType: 'image/png' }]) };
+    const images = await collectDriveImages(client, 'root', undefined, [{ code: 'C10', name: 'Evelyn Hart', kind: 'CHARACTER', scenes: '', body: '', aspectRatio: '2:3' }]);
+    expect(images).toMatchObject([{ type: 'IMAGE', groupName: 'Tên chưa có trong prompt', path: ['Tên chưa có trong prompt', 'reference.png'] }]);
+  });
   it('paginates public folders and sends the resource key without exposing the API key in headers', async () => {
     const fetchMock = vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({ files: [{ id: 'a', name: 'Minh Anh', mimeType: 'application/vnd.google-apps.folder' }], nextPageToken: 'next' }), { status: 200 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ files: [{ id: 'b', name: 'Props', mimeType: 'application/vnd.google-apps.folder' }] }), { status: 200 }));

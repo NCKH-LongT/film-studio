@@ -1,12 +1,13 @@
 import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { AssetType, Prisma, Role } from '@prisma/client';
 import { CreateBucketCommand, GetObjectCommand, HeadBucketCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
-import { assetInput, exportManifest, parseAssetDocument, projectInput, projectUpdateInput, safeRelativePath, sha256 } from '@film/schemas';
+import { assetInput, exportManifest, parseAssetDocument, parseImagePromptCatalog, parseReferenceFileName, projectInput, projectUpdateInput, safeRelativePath, sha256 } from '@film/schemas';
 import { compare, hash } from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { randomBytes } from 'node:crypto';
 import { Db } from './db';
 import { readZip } from './zip';
+import { matchDriveCatalogEntry } from './drive-import.helpers';
 
 type Actor = { sub: string; email: string };
 const rank: Record<Role, number> = { VIEWER: 0, REVIEWER: 1, EDITOR: 2, OWNER: 3 };
@@ -180,9 +181,22 @@ export class StudioService {
     if (item.reviewStatus !== 'PENDING') throw new ConflictException('Item already reviewed');
     if (action === 'reject') return this.db.importItem.update({ where: { id: itemId }, data: { reviewStatus: 'REJECTED' } });
     if (item.mediaState === 'PENDING_BINARY') throw new BadRequestException('Image file required before approval');
-    const type = item.type.toUpperCase(); if (!Object.values(AssetType).includes(type as AssetType)) throw new BadRequestException('Unsupported asset type');
     return this.db.$transaction(async tx => {
-      const metadata = item.normalizedData && typeof item.normalizedData === 'object' && !Array.isArray(item.normalizedData) ? item.normalizedData as Record<string, unknown> : {};
+      let metadata = item.normalizedData && typeof item.normalizedData === 'object' && !Array.isArray(item.normalizedData) ? item.normalizedData as Record<string, unknown> : {};
+      let type = item.type.toUpperCase();
+      if (item.batch.sourceType === 'drive' && type === 'IMAGE' && !metadata.catalogCode) {
+        const project = await tx.project.findUnique({ where: { id: item.batch.projectId }, select: { bible: true } });
+        const bible = project?.bible && typeof project.bible === 'object' && !Array.isArray(project.bible) ? project.bible as Record<string, unknown> : {};
+        const stored = bible.imagePromptCatalog && typeof bible.imagePromptCatalog === 'object' && !Array.isArray(bible.imagePromptCatalog) ? bible.imagePromptCatalog as Record<string, unknown> : {};
+        const entries = typeof stored.sourceText === 'string' ? parseImagePromptCatalog(stored.sourceText).entries : [];
+        const groupName = typeof metadata.groupName === 'string' ? metadata.groupName : '';
+        const entry = matchDriveCatalogEntry(groupName, entries);
+        if (!entry) throw new BadRequestException(`Bộ ảnh "${groupName}" chưa khớp mã C/P/B/F. Nạp bộ prompt ảnh trong AI Studio hoặc chọn tệp prompt ở form nhập Drive trước khi duyệt.`);
+        const parsed = typeof metadata.fileName === 'string' ? parseReferenceFileName(metadata.fileName, groupName) : null;
+        type = entry.kind;
+        metadata = { ...metadata, groupLogicalId: entry.code, catalogCode: entry.code, ...(parsed ? { variant: parsed.variant, versionTag: parsed.versionTag } : {}) };
+      }
+      if (!Object.values(AssetType).includes(type as AssetType)) throw new BadRequestException('Unsupported asset type');
       const groupId = item.batch.sourceType === 'drive' && typeof metadata.groupLogicalId === 'string' && (/^DRV_[a-f0-9]{24}$/.test(metadata.groupLogicalId) || /^[CPBF]\d{2}$/.test(metadata.groupLogicalId)) ? metadata.groupLogicalId : item.logicalId;
       const groupName = item.batch.sourceType === 'drive' && typeof metadata.groupName === 'string' ? metadata.groupName : item.name;
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${item.batch.projectId + ':' + groupId}))`;
@@ -193,7 +207,7 @@ export class StudioService {
       const duplicate = await tx.assetVersion.findFirst({ where: { assetId: asset.id, sha256: item.contentSha }, select: { id: true, versionNo: true } });
       let approvedVersionId = duplicate?.id;
       if (!duplicate) {
-        const v = await tx.assetVersion.create({ data: { assetId: asset.id, versionNo: (last?.versionNo || 0) + 1, metadata: item.normalizedData as Prisma.InputJsonValue, markdown: item.markdown, storageKey: item.storageKey, sha256: item.contentSha, sourceKind: item.batch.sourceType, sourceItemId: item.id } });
+        const v = await tx.assetVersion.create({ data: { assetId: asset.id, versionNo: (last?.versionNo || 0) + 1, metadata: metadata as Prisma.InputJsonValue, markdown: item.markdown, storageKey: item.storageKey, sha256: item.contentSha, sourceKind: item.batch.sourceType, sourceItemId: item.id } });
         approvedVersionId = v.id;
         await tx.asset.update({ where: { id: asset.id }, data: { masterVersionId: v.id, name: groupName } });
       }
@@ -204,7 +218,7 @@ export class StudioService {
           if (!pinned.some(link => (link.assetVersion.metadata as Record<string, unknown>)?.fileName === reference.fileName)) await tx.storyAssetLink.create({ data: { sceneId: reference.sceneId, assetId: asset.id, assetVersionId: approvedVersionId, role: reference.role } });
         }
       }
-      await tx.importItem.update({ where: { id: itemId }, data: { reviewStatus: 'APPROVED' } });
+      await tx.importItem.update({ where: { id: itemId }, data: { reviewStatus: 'APPROVED', type, normalizedData: metadata as Prisma.InputJsonValue } });
       return { assetId: asset.id, versionNo: duplicate?.versionNo || (last?.versionNo || 0) + 1 };
     });
   }
