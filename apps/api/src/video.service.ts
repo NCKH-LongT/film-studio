@@ -14,7 +14,7 @@ export class VideoService {
   private bucket = process.env.S3_BUCKET || 'film-studio';
   constructor(@Inject(Db) private db: Db, @Inject(StudioService) private studio: StudioService, @Inject(ProductionVideoService) private production: ProductionVideoService) { const u=new URL(process.env.REDIS_URL || 'redis://localhost:43183'); this.queue=new Queue('film-video',{connection:{host:u.hostname,port:Number(u.port||6379)}}); }
   private async shot(userId: string, id: string, min: 'VIEWER'|'EDITOR'|'REVIEWER'='VIEWER') { const shot=await this.db.shot.findUnique({where:{id},include:{scene:{include:{episode:true}}}});if(!shot)throw new NotFoundException();await this.studio.project(userId,shot.scene.episode.projectId,min);return shot; }
-  async generate(userId: string, shotId: string, b: { provider: string; model?: string; prompt?: string; durationSec?: number; options?: unknown; idempotencyKey: string; confirmPaid?: boolean }) {
+  async generate(userId: string, shotId: string, b: { provider: string; model?: string; prompt?: string; durationSec?: number; options?: unknown; imageVersionIds?: string[]; idempotencyKey: string; confirmPaid?: boolean }) {
     const shot=await this.shot(userId,shotId,'EDITOR');
     if(typeof b.idempotencyKey!=='string'||b.idempotencyKey.length<8||b.idempotencyKey.length>128)throw new BadRequestException('Invalid idempotency key');
     const paid = ['viggle','kling','seedance'].includes(b.provider);
@@ -27,13 +27,24 @@ export class VideoService {
     if(options?.provider==='seedance' && options.seed!==undefined && !/dreamina-seedance-2-5-/.test(process.env.SEEDANCE_MODEL||''))throw new BadRequestException('Seed chỉ hỗ trợ Seedance 2.5 trong luồng này');
     const pack = paid ? await this.production.compose(userId,shotId,b.provider,{durationSec:options!.durationSec,aspectRatio:'aspectRatio' in options! ? options.aspectRatio : undefined}) : null;
     if(pack && (!pack.providerConfigured || pack.missingPrerequisites.length))throw new BadRequestException(!pack.providerConfigured ? 'Provider API key/model chưa cấu hình' : `Thiếu điều kiện: ${pack.missingPrerequisites.join(', ')}`);
+    const selectedImages = pack ? b.imageVersionIds ?? pack.submissionImageIds : [];
+    if(pack) {
+      const mode = options?.provider === 'viggle' ? options.imageMode : options?.provider === 'kling' ? 'first_frame' : 'references';
+      const allowed = mode === 'references' && pack.attachments.some(item => item.assetVersionId) ? pack.attachments.map(item => item.assetVersionId).filter((id): id is string => !!id) : pack.availableImageIds;
+      const maximum = options?.provider === 'viggle' ? mode === 'references' ? 4 : 1 : pack.maxReferenceImages;
+      if(!Array.isArray(selectedImages)||!selectedImages.length||selectedImages.length>maximum||new Set(selectedImages).size!==selectedImages.length||selectedImages.some(id=>typeof id!=='string'||!allowed.includes(id)))throw new BadRequestException(`Chọn 1–${maximum} ảnh đã ghim cho shot và đúng chế độ provider`);
+      if(typeof b.prompt!=='string'||!b.prompt.trim()||b.prompt.length>2500)throw new BadRequestException('Prompt video phải có 1–2500 ký tự');
+    }
     const durationSec = options?.durationSec ?? b.durationSec!;
     const approved=await this.db.scriptVersion.findFirst({where:{episodeId:shot.scene.episodeId,status:'APPROVED'},orderBy:{versionNo:'desc'}});if(!approved)throw new BadRequestException('Approve script before video generation');
     const first=await this.db.shotFrame.findUnique({where:{shotId_role:{shotId,role:'first'}}});if(!paid&&(!first||first.status!=='READY'))throw new BadRequestException('First frame required');
     const last=await this.db.shotFrame.findUnique({where:{shotId_role:{shotId,role:'last'}}});
     const projectId=shot.scene.episode.projectId;
     const model=pack ? (b.provider==='seedance'?process.env.SEEDANCE_MODEL! : b.provider==='kling'?'kling-3.0':'viggle-h3') : b.model!;
-    const input=pack ? {prompt:pack.prompt,durationSec,aspectRatio:pack.aspectRatio,options,firstFrameVersionId:pack.firstFrameAssetVersionId,lastFrameVersionId:pack.lastFrameAssetVersionId,imageVersionIds:pack.submissionImageIds,scriptVersionId:approved.id} : {prompt:b.prompt,durationSec,firstFrameVersionId:first!.assetVersionId,lastFrameVersionId:last?.assetVersionId,scriptVersionId:approved.id};
+    const mappedImages = pack ? selectedImages.map((id,index) => { const ref=pack.attachments.find(item=>item.assetVersionId===id);return `[Image ${index+1}] ${ref ? `${ref.role} ${ref.name}, ${ref.variant}, file ${ref.fileName}`.slice(0, 150) : 'approved first frame'}`; }).join('\n') : '';
+    const paidPrompt = pack ? `Uploaded images in order:\n${mappedImages}\n\n${b.prompt!.trim()}`.slice(0,b.provider==='kling'?2500:4000) : '';
+    const lastFrameVersionId = pack && (options?.provider==='kling'||options?.provider==='viggle'&&options.imageMode==='first_frame') && selectedImages[0]===pack.firstFrameAssetVersionId ? pack.lastFrameAssetVersionId : null;
+    const input=pack ? {prompt:paidPrompt,durationSec,aspectRatio:pack.aspectRatio,options,firstFrameVersionId:options?.provider==='seedance'||options?.provider==='viggle'&&options.imageMode==='references'?null:selectedImages[0],lastFrameVersionId,imageVersionIds:selectedImages,scriptVersionId:approved.id} : {prompt:b.prompt,durationSec,firstFrameVersionId:first!.assetVersionId,lastFrameVersionId:last?.assetVersionId,scriptVersionId:approved.id};
     const viggleRate=options?.provider==='viggle'?({ '480p':1,'768p':1,'1080p':2,'2k':3,'4k':5 } as const)[options.resolution]:0;
     const job=await this.db.generationJob.upsert({where:{projectId_idempotencyKey:{projectId,idempotencyKey:b.idempotencyKey}},update:{},create:{projectId,targetType:'video',targetId:shotId,provider:b.provider,model,workflow:pack ? 'provider_image_to_video':'first_last_frame',input:input as Prisma.InputJsonValue,idempotencyKey:b.idempotencyKey,...(options?.provider==='viggle'?{estimatedCost:(durationSec*viggleRate+Number(options.enhance))*0.01}:paid?{}:{estimatedCost:0})}});
     if(job.targetId!==shotId||job.provider!==b.provider)throw new ConflictException('Idempotency key belongs to another video request');

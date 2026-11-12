@@ -31,12 +31,15 @@ export async function generatePaidVideo(input: ProviderInput): Promise<{ url: st
   const key = keyFor(input.provider);
   // Jobs queued before provider options were introduced retain their original settings.
   const options = paidVideoOptionsSchema.parse(input.options ?? (input.provider === 'viggle'
-    ? { provider: 'viggle', durationSec: input.durationSec, resolution: '768p', aspectRatio: input.aspectRatio, quality: 'high', enhance: true, watermark: false }
+    ? { provider: 'viggle', durationSec: input.durationSec, resolution: '768p', aspectRatio: input.aspectRatio, quality: 'high', imageMode: 'first_frame', enhance: true, watermark: false }
     : input.provider === 'kling'
       ? { provider: 'kling', durationSec: input.durationSec, resolution: '720p', audio: 'off', multiShot: false }
       : { provider: 'seedance', durationSec: input.durationSec, resolution: '720p', aspectRatio: input.aspectRatio, generateAudio: true, watermark: false }));
   if (options.provider !== input.provider) throw new Error('Tùy chọn video không khớp provider');
   if (!input.images.length) throw new Error('Shot chưa có ảnh đã duyệt để gửi provider');
+  if (input.provider === 'viggle' && options.provider === 'viggle' && options.imageMode === 'references' && (input.images.length > 4 || input.lastFrame)) throw new Error('Viggle reference mode chỉ nhận 1–4 ảnh, không nhận first/last frame cùng lúc');
+  if (input.provider === 'viggle' && options.provider === 'viggle' && options.imageMode === 'first_frame' && input.images.length !== 1) throw new Error('Viggle first-frame mode chỉ nhận một ảnh đầu');
+  if (input.provider === 'kling' && input.images.length !== 1) throw new Error('Kling image-to-video chỉ nhận một first frame');
   const firstImage = input.images[0]!;
   const maxImageBytes = input.provider === 'viggle' ? 20 * 1024 * 1024 : input.provider === 'seedance' ? 30 * 1024 * 1024 : 50 * 1024 * 1024;
   if (input.images.some(image => image.length > maxImageBytes) || input.lastFrame && input.lastFrame.length > maxImageBytes) throw new Error(`Ảnh tham chiếu vượt giới hạn ${maxImageBytes / 1024 / 1024} MB của ${input.provider}`);
@@ -53,9 +56,16 @@ export async function generatePaidVideo(input: ProviderInput): Promise<{ url: st
       form.set('enhance', String(options.enhance));
       form.set('watermark', String(options.watermark));
       if (options.seed !== undefined) form.set('seed', String(options.seed));
-      const firstMime = imageMime(firstImage);
-      form.set('first_frame_image', new Blob([new Uint8Array(firstImage)], { type: firstMime }), imageName(firstMime));
-      if (input.lastFrame) { const lastMime = imageMime(input.lastFrame); form.set('last_frame_image', new Blob([new Uint8Array(input.lastFrame)], { type: lastMime }), imageName(lastMime)); }
+      if (options.imageMode === 'references') {
+        for (const [index, image] of input.images.entries()) {
+          const mime = imageMime(image);
+          form.append('reference_image', new Blob([new Uint8Array(image)], { type: mime }), `reference-${index + 1}.${imageName(mime).split('.')[1]}`);
+        }
+      } else {
+        const firstMime = imageMime(firstImage);
+        form.set('first_frame_image', new Blob([new Uint8Array(firstImage)], { type: firstMime }), imageName(firstMime));
+        if (input.lastFrame) { const lastMime = imageMime(input.lastFrame); form.set('last_frame_image', new Blob([new Uint8Array(input.lastFrame)], { type: lastMime }), imageName(lastMime)); }
+      }
       const response = await jsonRequest('https://apis.viggle.ai/v1/videos', key, { method: 'POST', body: form });
       taskId = String(response.id || '');
     } else if (options.provider === 'kling') {

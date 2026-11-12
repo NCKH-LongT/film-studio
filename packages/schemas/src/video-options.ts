@@ -9,6 +9,7 @@ export const paidVideoOptionsSchema = z.discriminatedUnion('provider', [
     resolution: z.enum(['480p', '768p', '1080p', '2k', '4k']),
     aspectRatio,
     quality: z.enum(['low', 'high']),
+    imageMode: z.enum(['references', 'first_frame']).default('first_frame'),
     enhance: z.boolean(),
     watermark: z.boolean(),
     seed: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),

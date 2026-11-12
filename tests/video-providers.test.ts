@@ -25,7 +25,7 @@ describe('paid video provider adapters', () => {
     vi.stubGlobal('fetch', fetchMock);
     const submitted = vi.fn().mockResolvedValue(undefined);
     const options: PaidVideoOptions = provider === 'viggle'
-      ? { provider, durationSec: 12, resolution: '1080p', aspectRatio: '9:16', quality: 'low', enhance: false, watermark: true, seed: 42 }
+      ? { provider, durationSec: 12, resolution: '1080p', aspectRatio: '9:16', quality: 'low', imageMode: 'first_frame', enhance: false, watermark: true, seed: 42 }
       : provider === 'kling'
         ? { provider, durationSec: 12, resolution: '4k', audio: 'native', multiShot: true }
         : { provider, durationSec: 12, resolution: '480p', aspectRatio: '9:16', generateAudio: false, watermark: true };
@@ -55,6 +55,29 @@ describe('paid video provider adapters', () => {
       expect(request.content[1].role).toBe('reference_image');
       expect(request).toMatchObject({ duration: 12, resolution: '480p', ratio: '9:16', generate_audio: false, watermark: true });
     }
+  });
+
+  it('uploads all selected Viggle reference images without first or last frame fields', async () => {
+    vi.useFakeTimers();
+    process.env.ENABLE_PAID_PROVIDERS = 'true'; process.env.VIGGLE_API_KEY = 'test-key';
+    const second = Buffer.concat([image, Buffer.from('second')]);
+    const fetchMock = vi.fn().mockResolvedValueOnce({ ok: true, json: async () => ({ id: 'vid-2' }) }).mockResolvedValueOnce({ ok: true, json: async () => ({ status: 'ready', video_url: 'https://example.com/video.mp4' }) });
+    vi.stubGlobal('fetch', fetchMock);
+    const result = generatePaidVideo({ provider: 'viggle', model: 'viggle-h3', prompt: 'One slow real-time movement', durationSec: 5, aspectRatio: '16:9', options: { provider: 'viggle', durationSec: 5, resolution: '768p', aspectRatio: '16:9', quality: 'high', imageMode: 'references', enhance: false, watermark: false }, jobId: 'job-2', images: [image, second], onSubmitted: async () => {}, onProgress: async () => {} });
+    await vi.advanceTimersByTimeAsync(5000);
+    await expect(result).resolves.toMatchObject({ providerJobId: 'vid-2' });
+    const form = fetchMock.mock.calls[0][1].body as FormData;
+    expect(form.getAll('reference_image')).toHaveLength(2);
+    expect(form.get('first_frame_image')).toBeNull();
+    expect(form.get('last_frame_image')).toBeNull();
+    expect(Buffer.from(await (form.getAll('reference_image')[1] as Blob).arrayBuffer())).toEqual(second);
+  });
+
+  it('rejects more than four Viggle references before contacting the paid API', async () => {
+    process.env.ENABLE_PAID_PROVIDERS = 'true'; process.env.VIGGLE_API_KEY = 'test-key';
+    const fetchMock = vi.fn(); vi.stubGlobal('fetch', fetchMock);
+    await expect(generatePaidVideo({ provider: 'viggle', model: 'viggle-h3', prompt: 'One movement', durationSec: 5, aspectRatio: '16:9', options: { provider: 'viggle', durationSec: 5, resolution: '768p', aspectRatio: '16:9', quality: 'high', imageMode: 'references', enhance: false, watermark: false }, jobId: 'job-3', images: Array(5).fill(image), onSubmitted: async () => {}, onProgress: async () => {} })).rejects.toThrow('1–4 ảnh');
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('blocks paid calls without the server switch and rejects private download URLs', async () => {

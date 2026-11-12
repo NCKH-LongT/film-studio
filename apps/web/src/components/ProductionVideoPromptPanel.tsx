@@ -6,21 +6,16 @@ type Reference = { id: string; code: string; name: string; fileName: string; rol
 type Asset = { id: string; logicalId: string; name: string; versions: { id: string; versionNo: number; storageKey?: string | null; metadata?: Record<string, unknown> | null }[] };
 type MapScene = { id: string; number: string; references: Reference[] };
 type ProductionMap = { episodes: { scenes: MapScene[] }[] } | null;
-type Package = { provider: string; workflow: string; prompt: string; docs: string; guidance: string; attachments: Reference[]; firstFrameAssetVersionId: string | null; submissionImageIds: string[]; durationSec: number; aspectRatio: string; providerModel: string; missingPrerequisites: string[]; readyForManualHandoff: boolean; automaticSubmissionAvailable: boolean; providerConfigured: boolean; paidEnabled: boolean };
-type Take = { id: string; status: string; createdAt: string };
+type Package = { provider: string; workflow: string; prompt: string; docs: string; guidance: string; attachments: Reference[]; firstFrameAssetVersionId: string | null; submissionImageIds: string[]; availableImageIds: string[]; maxReferenceImages: number; durationSec: number; aspectRatio: string; providerModel: string; missingPrerequisites: string[]; readyForManualHandoff: boolean; automaticSubmissionAvailable: boolean; providerConfigured: boolean; paidEnabled: boolean };
+type Take = { id: string; status: string; createdAt: string; durationSec?: number | null };
 type Job = { id: string; status: string; stage: string | null; progress: number; error?: string | null; work?: { canResume?: boolean; estimatedCost?: string | null } };
 
-function initialOptions(provider: PaidVideoOptions['provider'], seconds: number, ratio: string, model = ''): PaidVideoOptions {
+function initialOptions(provider: PaidVideoOptions['provider'], seconds: number, ratio: string, model = '', hasReferences = false): PaidVideoOptions {
   const duration = Number.isFinite(seconds) ? Math.round(seconds) : 5;
   const aspectRatio = (['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'].includes(ratio) ? ratio : '16:9') as Extract<PaidVideoOptions, { provider: 'viggle' }>['aspectRatio'];
-  if (provider === 'viggle') return { provider, durationSec: Math.max(5, Math.min(15, duration)), resolution: '768p', aspectRatio, quality: 'high', enhance: true, watermark: false };
+  if (provider === 'viggle') return { provider, durationSec: Math.max(5, Math.min(15, duration)), resolution: '768p', aspectRatio, quality: 'high', imageMode: hasReferences ? 'references' : 'first_frame', enhance: false, watermark: false };
   if (provider === 'kling') return { provider, durationSec: Math.max(3, Math.min(15, duration)), resolution: '720p', audio: 'off', multiShot: false };
   return { provider, durationSec: Math.max(4, Math.min(model.startsWith('dreamina-seedance-2-5-') ? 30 : 15, duration)), resolution: '720p', aspectRatio, generateAudio: true, watermark: false };
-}
-
-function optionPrompt(pack: Package, options: PaidVideoOptions) {
-  const ratio = 'aspectRatio' in options ? options.aspectRatio : pack.aspectRatio;
-  return pack.prompt.replace(/^Create one [^\n]+ cinematic video shot, \d+ seconds,/, `Create one ${ratio} cinematic video shot, ${options.durationSec} seconds,`);
 }
 
 export function ProductionVideoPromptPanel({ projectId, sceneId, shots, assets, onLinked }: { projectId: string; sceneId: string; shots: { id: string; stableId: string }[]; assets: Asset[]; onLinked: () => Promise<unknown> }) {
@@ -36,7 +31,15 @@ export function ProductionVideoPromptPanel({ projectId, sceneId, shots, assets, 
   const [takes, setTakes] = useState<Take[]>([]);
   const [job, setJob] = useState<Job | null>(null);
   const [confirmed, setConfirmed] = useState(false);
-  const changeOptions = (next: PaidVideoOptions) => { setOptions(next); setConfirmed(false); };
+  const [selectedImages, setSelectedImages] = useState<string[]>([]);
+  const [promptDraft, setPromptDraft] = useState('');
+  const changeOptions = (next: PaidVideoOptions) => {
+    setOptions(next); setConfirmed(false);
+    if (next.provider === 'viggle' && options.provider === 'viggle' && next.imageMode !== options.imageMode && pack) {
+      setSelectedImages(next.imageMode === 'first_frame' ? [pack.firstFrameAssetVersionId || pack.availableImageIds[0]].filter((id): id is string => !!id) : pack.attachments.map(ref => ref.assetVersionId).filter((id): id is string => !!id).filter((id, index, all) => all.indexOf(id) === index).slice(0, 4));
+    }
+    if (pack) { const ratio = 'aspectRatio' in next ? next.aspectRatio : pack.aspectRatio; setPromptDraft(previous => previous.replace(/^Create one [^\n]+ cinematic video shot, \d+ seconds,/, `Create one ${ratio} cinematic video shot, ${next.durationSec} seconds,`)); }
+  };
   const loadTakes = useCallback(async (id: string) => { if (!id) return; const response = await fetch(`/api/studio/shots/${id}/takes`); if (response.ok) setTakes(await response.json()); }, []);
   useEffect(() => { let active = true; setPack(null); setMap(null); setError(''); setShotId(shots[0]?.id || ''); void fetch(`/api/studio/projects/${projectId}/production-map`).then(async response => { const data = await response.json(); if (!response.ok) throw new Error(data.message || `HTTP ${response.status}`); if (active) setMap(data); }).catch(cause => { if (active) setError(String(cause)); }); return () => { active = false; }; }, [projectId, sceneId, shots[0]?.id]);
   useEffect(() => { setTakes([]); setJob(null); setConfirmed(false); void loadTakes(shotId); }, [shotId, loadTakes]);
@@ -51,7 +54,10 @@ export function ProductionVideoPromptPanel({ projectId, sceneId, shots, assets, 
       const result = await response.json();
       if (!response.ok) throw new Error(result.message || `HTTP ${response.status}`);
       setPack(result);
-      changeOptions(initialOptions(provider as PaidVideoOptions['provider'], result.durationSec, result.aspectRatio, result.providerModel));
+      setPromptDraft(result.prompt);
+      setSelectedImages(result.submissionImageIds);
+      setOptions(initialOptions(provider as PaidVideoOptions['provider'], result.durationSec, result.aspectRatio, result.providerModel, result.attachments.some((ref: Reference) => !!ref.assetVersionId)));
+      setConfirmed(false);
     } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
     finally { setBusy(false); }
   }
@@ -59,7 +65,7 @@ export function ProductionVideoPromptPanel({ projectId, sceneId, shots, assets, 
     if (!pack || !confirmed || !pack.automaticSubmissionAvailable || options.provider !== provider) return;
     setBusy(true); setError(''); setStatus('');
     try {
-      const response = await fetch(`/api/studio/shots/${shotId}/video-generations`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ provider, options, idempotencyKey: crypto.randomUUID(), confirmPaid: true }) });
+      const response = await fetch(`/api/studio/shots/${shotId}/video-generations`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ provider, options, prompt: promptDraft, imageVersionIds: selectedImages, idempotencyKey: crypto.randomUUID(), confirmPaid: true }) });
       const result = await response.json();
       if (!response.ok) throw new Error(result.message || `HTTP ${response.status}`);
       setJob({ id: result.id, status: result.status, stage: 'QUEUED', progress: 0 }); setStatus('Đã gửi job tạo video. Kết quả sẽ xuất hiện ở dưới.'); setConfirmed(false);
@@ -115,11 +121,12 @@ export function ProductionVideoPromptPanel({ projectId, sceneId, shots, assets, 
     </div>)}</div>
     <button className="outline" disabled={busy} onClick={() => void resolve()}>Gắn lại ảnh đã duyệt</button>
     <div className="inline-form"><select aria-label="Shot để tạo prompt" value={shotId} onChange={event => { setShotId(event.target.value); setPack(null); }}>{shots.map(shot => <option key={shot.id} value={shot.id}>{shot.stableId}</option>)}</select><select aria-label="Nhà cung cấp video" value={provider} onChange={event => { setProvider(event.target.value); setPack(null); setConfirmed(false); }}><option value="seedance">Seedance</option><option value="kling">Kling</option><option value="viggle">Viggle</option></select><button className="primary" disabled={busy || !shotId} onClick={() => void generate()}>Tạo gói prompt</button></div>
-    {pack && <div className="catalog-composed"><strong>{pack.provider.toUpperCase()} · {pack.workflow}</strong><p className="muted">Model đang cấu hình: {pack.providerModel}</p><p>{pack.guidance}</p><textarea readOnly rows={14} value={optionPrompt(pack, options)} aria-label="Prompt video theo shot" /><div className="inline-form"><button className="outline" onClick={() => void navigator.clipboard.writeText(optionPrompt(pack, options)).then(() => setStatus('Đã sao chép prompt.')).catch(() => setError('Không sao chép được prompt.'))}>Sao chép prompt</button><a href={pack.docs} target="_blank" rel="noopener noreferrer">Tài liệu provider ↗</a></div>
-      {!!pack.attachments.length && <div className="catalog-ref-grid">{pack.attachments.map(ref => <div key={`${ref.code}:${ref.fileName}`}>{ref.assetVersionId ? <a href={`/api/studio/assets/versions/${ref.assetVersionId}/media`} target="_blank" rel="noopener noreferrer"><img src={`/api/studio/assets/versions/${ref.assetVersionId}/media`} alt={ref.fileName} /></a> : <div className="review-icon">○</div>}<small>{ref.fileName}</small></div>)}</div>}
+    {pack && <div className="catalog-composed"><strong>{pack.provider.toUpperCase()} · {pack.workflow}</strong><p className="muted">Model đang cấu hình: {pack.providerModel}</p><p>{pack.guidance}</p><label>Prompt chuyển động (có thể sửa trước khi gửi)<textarea rows={10} maxLength={2500} value={promptDraft} onChange={event => { setPromptDraft(event.target.value); setConfirmed(false); }} aria-label="Prompt video theo shot" /></label><div className="inline-form"><button className="outline" onClick={() => void navigator.clipboard.writeText(promptDraft).then(() => setStatus('Đã sao chép prompt.')).catch(() => setError('Không sao chép được prompt.'))}>Sao chép prompt</button><a href={pack.docs} target="_blank" rel="noopener noreferrer">Tài liệu provider ↗</a></div>
+      <div className="video-options"><h5>Ảnh gửi thật tới provider</h5><p className="muted">{options.provider === 'kling' ? 'Kling image-to-video nhận 1 ảnh làm first frame; các ảnh khác chỉ là ngữ cảnh chữ. Muốn giữ nhân vật, đạo cụ và bối cảnh cùng lúc, hãy dùng ảnh first frame đã ghép đủ các thành phần.' : options.provider === 'viggle' ? options.imageMode === 'references' ? 'Viggle nhận tối đa 4 ảnh tham chiếu, không nhận first/last frame cùng lúc.' : 'Viggle chỉ nhận first frame và last frame nếu shot đã có; ảnh khác không được tải lên.' : `Seedance nhận tối đa ${pack.maxReferenceImages} ảnh tham chiếu theo đúng thứ tự dưới đây.`}</p><div className="catalog-ref-grid">{pack.availableImageIds.map(id => { const ref = pack.attachments.find(item => item.assetVersionId === id); const selectedIndex = selectedImages.indexOf(id); const max = options.provider === 'viggle' ? options.imageMode === 'references' ? 4 : 1 : pack.maxReferenceImages; const referenceMode = options.provider === 'seedance' || options.provider === 'viggle' && options.imageMode === 'references'; const allowed = !referenceMode || !!ref || !pack.attachments.some(item => item.assetVersionId); return <label key={id}><input type={max === 1 ? 'radio' : 'checkbox'} name={max === 1 ? 'video-image' : undefined} checked={selectedIndex >= 0} disabled={!allowed} onChange={event => { setConfirmed(false); setSelectedImages(previous => max === 1 ? [id] : event.target.checked ? previous.length < max ? [...previous, id] : previous : previous.filter(value => value !== id)); }} /><a href={`/api/studio/assets/versions/${id}/media`} target="_blank" rel="noopener noreferrer"><img src={`/api/studio/assets/versions/${id}/media`} alt={ref?.fileName || 'First frame'} /></a><small>{selectedIndex >= 0 ? `#${selectedIndex + 1} · ` : ''}{ref ? `${ref.role} · ${ref.fileName}` : 'First frame đã duyệt'}</small></label>; })}</div><p role="status">Sẽ tải lên {selectedImages.length} ảnh. {pack.availableImageIds.length - selectedImages.length} ảnh khác chỉ dùng để xem hoặc mô tả.</p></div>
       {options.provider === pack.provider && <div className="video-options"><h5>Tùy chọn tạo video</h5><div className="video-option-grid">
         <label>Thời lượng (giây)<select value={options.durationSec} onChange={event => changeOptions({ ...options, durationSec: Number(event.target.value) })}>{Array.from({ length: (options.provider === 'seedance' && pack.providerModel.startsWith('dreamina-seedance-2-5-') ? 31 : 16) - (options.provider === 'viggle' ? 5 : options.provider === 'seedance' ? 4 : 3) }, (_, index) => index + (options.provider === 'viggle' ? 5 : options.provider === 'seedance' ? 4 : 3)).map(seconds => <option key={seconds} value={seconds}>{seconds} giây</option>)}</select></label>
         {options.provider === 'viggle' && <>
+          <label>Chế độ ảnh<select value={options.imageMode} onChange={event => changeOptions({ ...options, imageMode: event.target.value as 'references' | 'first_frame' })}><option value="references">Ảnh tham chiếu (tối đa 4)</option><option value="first_frame">Ảnh đầu/cuối</option></select></label>
           <label>Chất lượng<select value={options.quality} onChange={event => changeOptions({ ...options, quality: event.target.value as 'low' | 'high' })}><option value="low">Low · nhanh hơn</option><option value="high">High · chi tiết hơn</option></select></label>
           <label>Độ phân giải<select value={options.resolution} onChange={event => changeOptions({ ...options, resolution: event.target.value as typeof options.resolution })}>{['480p','768p','1080p','2k','4k'].map(value => <option key={value} value={value}>{value}</option>)}</select></label>
           <label>Tỷ lệ khung hình<select value={options.aspectRatio} onChange={event => changeOptions({ ...options, aspectRatio: event.target.value as typeof options.aspectRatio })}>{['16:9','9:16','1:1','4:3','3:4','21:9'].map(value => <option key={value} value={value}>{value}</option>)}</select></label>
@@ -140,13 +147,13 @@ export function ProductionVideoPromptPanel({ projectId, sceneId, shots, assets, 
           {pack.providerModel.startsWith('dreamina-seedance-2-5-') && <label>Seed (để trống: ngẫu nhiên)<input type="number" min="0" step="1" value={options.seed ?? ''} onChange={event => { const seed = event.target.value === '' ? undefined : Number(event.target.value); const next = { ...options, seed }; if (seed === undefined) delete next.seed; changeOptions(next); }} /></label>}
         </>}
       </div><p className="muted">{options.provider === 'viggle' ? `Ước tính Viggle: $${((options.durationSec * ({ '480p':1,'768p':1,'1080p':2,'2k':3,'4k':5 }[options.resolution]) + Number(options.enhance)) * 0.01).toFixed(2)} · video luôn có âm thanh gốc.` : options.provider === 'kling' ? 'Kling lấy tỷ lệ từ ảnh đầu. Phí tùy độ phân giải và âm thanh trong tài khoản provider.' : 'Seedance dùng ảnh tham chiếu; phí phụ thuộc model, thời lượng và độ phân giải.'}</p></div>}
-      {pack.missingPrerequisites.length ? <p className="error" role="status">Còn thiếu: {pack.missingPrerequisites.join(', ')}</p> : <p role="status">Sẽ gửi {pack.submissionImageIds.length} ảnh đã duyệt cho provider.</p>}
+      {pack.missingPrerequisites.length ? <p className="error" role="status">Còn thiếu: {pack.missingPrerequisites.join(', ')}</p> : <p className="muted">Với shot 5 giây, chỉ nên mô tả một hành động chậm, liên tục. Tắt tùy chọn tối ưu prompt nếu muốn giữ đúng nhịp đã viết.</p>}
       {!pack.providerConfigured && <p className="muted">API key hoặc model của {pack.provider} chưa được cấu hình trên server.</p>}
       {pack.providerConfigured && !pack.paidEnabled && <p className="muted">Cần bật ENABLE_PAID_PROVIDERS=true trên server để gửi job có phí.</p>}
-      {pack.automaticSubmissionAvailable && <div className="video-submit"><label><input type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} /> Tôi xác nhận gửi job có thể phát sinh phí tới {pack.provider}.</label><button className="primary" disabled={busy || !confirmed} onClick={() => void submit()}>Tạo video từ ảnh và prompt</button></div>}
+      {pack.automaticSubmissionAvailable && <div className="video-submit"><label><input type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} /> Tôi xác nhận gửi job có thể phát sinh phí tới {pack.provider}.</label><button className="primary" disabled={busy || !confirmed || !selectedImages.length || !promptDraft.trim()} onClick={() => void submit()}>Tạo video từ ảnh và prompt</button></div>}
     </div>}
     {job && <div role="status" className="video-job-status">Job {job.id} · {job.status} · {job.stage || 'QUEUED'} · {job.progress || 0}% {job.error && <span className="error">{job.error}</span>}{job.work?.canResume && <button className="outline" disabled={busy} onClick={() => void resume()}>Theo dõi lại task cũ</button>}{job.status === 'FAILED' && !job.work?.canResume && <p>Chưa có task ID để theo dõi. Kiểm tra lịch sử provider trước khi tạo job mới.</p>}</div>}
-    {!!takes.length && <div className="video-panel"><h4>Video đã tạo cho shot</h4>{takes.map(take => <div className="take-card" key={take.id}><video controls preload="metadata" src={`/api/studio/takes/${take.id}/media`} /><div><span className={`badge ${take.status.toLowerCase()}`}>{take.status}</span><small>{new Date(take.createdAt).toLocaleString()}</small>{take.status === 'PENDING' && <div className="review-actions"><button disabled={busy} onClick={() => void review(take.id, 'reject')}>Từ chối</button><button className="primary" disabled={busy} onClick={() => void review(take.id, 'approve')}>Duyệt take</button></div>}</div></div>)}</div>}
+    {!!takes.length && <div className="video-panel"><h4>Video đã tạo cho shot</h4>{takes.map(take => <div className="take-card" key={take.id}><video controls preload="metadata" src={`/api/studio/takes/${take.id}/media`} /><div><span className={`badge ${take.status.toLowerCase()}`}>{take.status}</span><small>{new Date(take.createdAt).toLocaleString()}{take.durationSec ? ` · ${take.durationSec.toFixed(1)} giây thực tế` : ''}</small>{take.status === 'PENDING' && <div className="review-actions"><button disabled={busy} onClick={() => void review(take.id, 'reject')}>Từ chối</button><button className="primary" disabled={busy} onClick={() => void review(take.id, 'approve')}>Duyệt take</button></div>}</div></div>)}</div>}
     {status && <p role="status">{status}</p>}{error && <p className="error" role="alert">{error}</p>}
   </div>;
 }

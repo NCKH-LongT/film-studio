@@ -26,7 +26,7 @@ async function generate(jobId: string) {
   const input=job.input as {durationSec:number;prompt:string;aspectRatio?:string;options?:PaidVideoOptions;imageVersionIds?:string[];firstFrameVersionId?:string;lastFrameVersionId?:string};const dir=await mkdtemp(join(tmpdir(),'film-video-'));
   try {
     const output=join(dir,'take.mp4');
-    await log('GENERATING',job.provider==='mock'?'Đang tạo clip giả lập':`Đang gửi prompt và ảnh cho ${job.provider}`,20);
+    await log('GENERATING',job.provider==='mock'?'Đang tạo clip giả lập':`Đang gửi ${(job.input as { imageVersionIds?: string[] }).imageVersionIds?.length || 0} ảnh cho ${job.provider}`,20);
     let actualCost: number | undefined;
     if (job.provider === 'mock') {
       await exec(ffmpeg,['-hide_banner','-loglevel','error','-f','lavfi','-i','color=c=0x344b5c:s=640x360:r=24','-f','lavfi','-i','anullsrc=channel_layout=stereo:sample_rate=48000','-t',String(input.durationSec),'-c:v','libx264','-pix_fmt','yuv420p','-c:a','aac','-shortest','-y',output],{timeout:120000});
