@@ -1,7 +1,8 @@
 import { lookup } from 'node:dns/promises';
+import { paidVideoOptionsSchema, type PaidVideoOptions } from '@film/schemas';
 
 export type PaidProvider = 'viggle' | 'kling' | 'seedance';
-export type ProviderInput = { provider: PaidProvider; model: string; prompt: string; durationSec: number; aspectRatio: string; jobId: string; images: Buffer[]; lastFrame?: Buffer | null; existingTaskId?: string | null; onSubmitted: (id: string) => Promise<void>; onProgress: (message: string, progress: number) => Promise<void> };
+export type ProviderInput = { provider: PaidProvider; model: string; prompt: string; durationSec: number; aspectRatio: string; options?: PaidVideoOptions; jobId: string; images: Buffer[]; lastFrame?: Buffer | null; existingTaskId?: string | null; onSubmitted: (id: string) => Promise<void>; onProgress: (message: string, progress: number) => Promise<void> };
 
 function imageMime(bytes: Buffer) {
   if (bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) return 'image/png';
@@ -28,6 +29,13 @@ const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
 export async function generatePaidVideo(input: ProviderInput): Promise<{ url: string; providerJobId: string; actualCost?: number }> {
   const key = keyFor(input.provider);
+  // Jobs queued before provider options were introduced retain their original settings.
+  const options = paidVideoOptionsSchema.parse(input.options ?? (input.provider === 'viggle'
+    ? { provider: 'viggle', durationSec: input.durationSec, resolution: '768p', aspectRatio: input.aspectRatio, quality: 'high', enhance: true, watermark: false }
+    : input.provider === 'kling'
+      ? { provider: 'kling', durationSec: input.durationSec, resolution: '720p', audio: 'off', multiShot: false }
+      : { provider: 'seedance', durationSec: input.durationSec, resolution: '720p', aspectRatio: input.aspectRatio, generateAudio: true, watermark: false }));
+  if (options.provider !== input.provider) throw new Error('Tùy chọn video không khớp provider');
   if (!input.images.length) throw new Error('Shot chưa có ảnh đã duyệt để gửi provider');
   const firstImage = input.images[0]!;
   const maxImageBytes = input.provider === 'viggle' ? 20 * 1024 * 1024 : input.provider === 'seedance' ? 30 * 1024 * 1024 : 50 * 1024 * 1024;
@@ -35,30 +43,34 @@ export async function generatePaidVideo(input: ProviderInput): Promise<{ url: st
   if (input.provider === 'seedance' && input.images.reduce((size, image) => size + image.length, 0) > 45 * 1024 * 1024) throw new Error('Tổng ảnh Seedance vượt giới hạn request 64 MB sau khi mã hóa Base64');
   let taskId = input.existingTaskId || '';
   if (!taskId) {
-    if (input.provider === 'viggle') {
+    if (options.provider === 'viggle') {
       const form = new FormData();
       form.set('prompt', input.prompt);
-      form.set('quality', 'high');
-      form.set('duration_s', String(input.durationSec));
-      form.set('resolution', '768p');
-      form.set('aspect_ratio', input.aspectRatio === '9:16' ? '9:16' : '16:9');
+      form.set('quality', options.quality);
+      form.set('duration_s', String(options.durationSec));
+      form.set('resolution', options.resolution);
+      form.set('aspect_ratio', options.aspectRatio);
+      form.set('enhance', String(options.enhance));
+      form.set('watermark', String(options.watermark));
+      if (options.seed !== undefined) form.set('seed', String(options.seed));
       const firstMime = imageMime(firstImage);
       form.set('first_frame_image', new Blob([new Uint8Array(firstImage)], { type: firstMime }), imageName(firstMime));
       if (input.lastFrame) { const lastMime = imageMime(input.lastFrame); form.set('last_frame_image', new Blob([new Uint8Array(input.lastFrame)], { type: lastMime }), imageName(lastMime)); }
       const response = await jsonRequest('https://apis.viggle.ai/v1/videos', key, { method: 'POST', body: form });
       taskId = String(response.id || '');
-    } else if (input.provider === 'kling') {
+    } else if (options.provider === 'kling') {
       if (imageMime(firstImage) === 'image/webp' || input.lastFrame && imageMime(input.lastFrame) === 'image/webp') throw new Error('Kling image-to-video chỉ nhận PNG hoặc JPEG');
       const contents: Record<string, string>[] = [{ type: 'prompt', text: input.prompt.slice(0, 2500) }, { type: 'first_frame', url: firstImage.toString('base64') }];
       if (input.lastFrame) contents.push({ type: 'last_frame', url: input.lastFrame.toString('base64') });
-      const response = await jsonRequest('https://api-singapore.klingai.com/image-to-video/kling-3.0', key, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ contents, settings: { resolution: '720p', duration: input.durationSec, audio: 'off', multi_shot: false }, options: { external_task_id: input.jobId } }) });
+      const response = await jsonRequest('https://api-singapore.klingai.com/image-to-video/kling-3.0', key, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ contents, settings: { resolution: options.resolution, duration: options.durationSec, audio: options.audio, multi_shot: options.multiShot }, options: { external_task_id: input.jobId } }) });
       if (response.code !== 0) throw new Error(`Kling: ${String(response.message || response.code).slice(0, 200)}`);
       taskId = String(response.data?.id || '');
     } else {
       if (!/^dreamina-seedance-2[-.]/.test(input.model)) throw new Error('SEEDANCE_MODEL phải là model Dreamina Seedance 2.0/2.5 hỗ trợ reference_image');
-      if (input.images.length > 9) throw new Error('Tối đa 9 ảnh tham chiếu cho cấu hình Seedance này');
+      const maxImages = /^dreamina-seedance-2-5-/.test(input.model) ? 30 : 9;
+      if (input.images.length > maxImages) throw new Error(`Tối đa ${maxImages} ảnh tham chiếu cho model Seedance này`);
       const content = [{ type: 'text', text: input.prompt.slice(0, 4000) }, ...input.images.map(image => ({ type: 'image_url', image_url: { url: `data:${imageMime(image)};base64,${image.toString('base64')}` }, role: 'reference_image' }))];
-      const response = await jsonRequest('https://ark.ap-southeast.bytepluses.com/api/v3/contents/generations/tasks', key, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model: input.model, content, duration: input.durationSec, resolution: '720p' }) });
+      const response = await jsonRequest('https://ark.ap-southeast.bytepluses.com/api/v3/contents/generations/tasks', key, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model: input.model, content, duration: options.durationSec, resolution: options.resolution, ratio: options.aspectRatio, generate_audio: options.generateAudio, watermark: options.watermark, ...(options.seed !== undefined ? { seed: options.seed } : {}) }) });
       taskId = String(response.id || '');
     }
     if (!taskId) throw new Error('Provider không trả task ID');

@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { jobTelemetry } from '@film/job-telemetry';
 import { downloadProviderVideo, generatePaidVideo, type PaidProvider } from './video-providers';
+import type { PaidVideoOptions } from '@film/schemas';
 const ffmpeg = require('ffmpeg-static') as string; const ffprobe = require('ffprobe-static').path as string;
 const exec = promisify(execFile); const db = new PrismaClient();
 const u = new URL(process.env.REDIS_URL || 'redis://localhost:43183');
@@ -22,7 +23,7 @@ async function generate(jobId: string) {
   await db.generationJob.update({where:{id:jobId},data:{status:'PROCESSING'}});
   const log=(stage:string,message:string,progress?:number,level:'info'|'error'='info')=>jobTelemetry.append(job.projectId,'generation',jobId,stage,message,progress,level);
   await log('PROCESSING','Bắt đầu tạo video cho shot',5);
-  const input=job.input as {durationSec:number;prompt:string;aspectRatio?:string;imageVersionIds?:string[];firstFrameVersionId?:string;lastFrameVersionId?:string};const dir=await mkdtemp(join(tmpdir(),'film-video-'));
+  const input=job.input as {durationSec:number;prompt:string;aspectRatio?:string;options?:PaidVideoOptions;imageVersionIds?:string[];firstFrameVersionId?:string;lastFrameVersionId?:string};const dir=await mkdtemp(join(tmpdir(),'film-video-'));
   try {
     const output=join(dir,'take.mp4');
     await log('GENERATING',job.provider==='mock'?'Đang tạo clip giả lập':`Đang gửi prompt và ảnh cho ${job.provider}`,20);
@@ -36,7 +37,7 @@ async function generate(jobId: string) {
       if(ids.some(id=>!byId.has(id)))throw new Error('Ảnh tham chiếu không còn trong dự án');
       const images=await Promise.all(ids.map(id=>download(byId.get(id)!)));
       const lastFrame=job.provider!=='seedance'&&input.lastFrameVersionId&&byId.has(input.lastFrameVersionId)?await download(byId.get(input.lastFrameVersionId)!):null;
-      const result=await generatePaidVideo({provider:job.provider as PaidProvider,model:job.model,prompt:input.prompt,durationSec:input.durationSec,aspectRatio:input.aspectRatio||'16:9',jobId:job.id,images,lastFrame,existingTaskId:job.providerJobId,onSubmitted:async id=>{await db.generationJob.update({where:{id:jobId},data:{providerJobId:id}});await log('SUBMITTED',`Provider đã nhận job ${id}`,25);},onProgress:async(message,progress)=>log('PROCESSING',message,progress)});
+      const result=await generatePaidVideo({provider:job.provider as PaidProvider,model:job.model,prompt:input.prompt,durationSec:input.durationSec,aspectRatio:input.aspectRatio||'16:9',options:input.options,jobId:job.id,images,lastFrame,existingTaskId:job.providerJobId,onSubmitted:async id=>{await db.generationJob.update({where:{id:jobId},data:{providerJobId:id}});await log('SUBMITTED',`Provider đã nhận job ${id}`,25);},onProgress:async(message,progress)=>log('PROCESSING',message,progress)});
       actualCost=result.actualCost;
       await log('DOWNLOADING','Đang tải video từ provider',75);
       await writeFile(output,await downloadProviderVideo(result.url));

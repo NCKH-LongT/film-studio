@@ -1,18 +1,33 @@
 'use client';
 import { useCallback, useEffect, useState } from 'react';
+import type { PaidVideoOptions } from '@film/schemas';
 
 type Reference = { id: string; code: string; name: string; fileName: string; role: string; assetVersionId: string | null };
 type Asset = { id: string; logicalId: string; name: string; versions: { id: string; versionNo: number; storageKey?: string | null; metadata?: Record<string, unknown> | null }[] };
 type MapScene = { id: string; number: string; references: Reference[] };
 type ProductionMap = { episodes: { scenes: MapScene[] }[] } | null;
-type Package = { provider: string; workflow: string; prompt: string; docs: string; guidance: string; attachments: Reference[]; firstFrameAssetVersionId: string | null; submissionImageIds: string[]; durationSec: number; missingPrerequisites: string[]; readyForManualHandoff: boolean; automaticSubmissionAvailable: boolean; providerConfigured: boolean; paidEnabled: boolean };
+type Package = { provider: string; workflow: string; prompt: string; docs: string; guidance: string; attachments: Reference[]; firstFrameAssetVersionId: string | null; submissionImageIds: string[]; durationSec: number; aspectRatio: string; providerModel: string; missingPrerequisites: string[]; readyForManualHandoff: boolean; automaticSubmissionAvailable: boolean; providerConfigured: boolean; paidEnabled: boolean };
 type Take = { id: string; status: string; createdAt: string };
 type Job = { id: string; status: string; stage: string | null; progress: number; error?: string | null; work?: { canResume?: boolean; estimatedCost?: string | null } };
+
+function initialOptions(provider: PaidVideoOptions['provider'], seconds: number, ratio: string, model = ''): PaidVideoOptions {
+  const duration = Number.isFinite(seconds) ? Math.round(seconds) : 5;
+  const aspectRatio = (['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'].includes(ratio) ? ratio : '16:9') as Extract<PaidVideoOptions, { provider: 'viggle' }>['aspectRatio'];
+  if (provider === 'viggle') return { provider, durationSec: Math.max(5, Math.min(15, duration)), resolution: '768p', aspectRatio, quality: 'high', enhance: true, watermark: false };
+  if (provider === 'kling') return { provider, durationSec: Math.max(3, Math.min(15, duration)), resolution: '720p', audio: 'off', multiShot: false };
+  return { provider, durationSec: Math.max(4, Math.min(model.startsWith('dreamina-seedance-2-5-') ? 30 : 15, duration)), resolution: '720p', aspectRatio, generateAudio: true, watermark: false };
+}
+
+function optionPrompt(pack: Package, options: PaidVideoOptions) {
+  const ratio = 'aspectRatio' in options ? options.aspectRatio : pack.aspectRatio;
+  return pack.prompt.replace(/^Create one [^\n]+ cinematic video shot, \d+ seconds,/, `Create one ${ratio} cinematic video shot, ${options.durationSec} seconds,`);
+}
 
 export function ProductionVideoPromptPanel({ projectId, sceneId, shots, assets, onLinked }: { projectId: string; sceneId: string; shots: { id: string; stableId: string }[]; assets: Asset[]; onLinked: () => Promise<unknown> }) {
   const [map, setMap] = useState<ProductionMap>(null);
   const [shotId, setShotId] = useState('');
   const [provider, setProvider] = useState('seedance');
+  const [options, setOptions] = useState<PaidVideoOptions>(() => initialOptions('seedance', 5, '16:9'));
   const [pack, setPack] = useState<Package | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -21,6 +36,7 @@ export function ProductionVideoPromptPanel({ projectId, sceneId, shots, assets, 
   const [takes, setTakes] = useState<Take[]>([]);
   const [job, setJob] = useState<Job | null>(null);
   const [confirmed, setConfirmed] = useState(false);
+  const changeOptions = (next: PaidVideoOptions) => { setOptions(next); setConfirmed(false); };
   const loadTakes = useCallback(async (id: string) => { if (!id) return; const response = await fetch(`/api/studio/shots/${id}/takes`); if (response.ok) setTakes(await response.json()); }, []);
   useEffect(() => { let active = true; setPack(null); setMap(null); setError(''); setShotId(shots[0]?.id || ''); void fetch(`/api/studio/projects/${projectId}/production-map`).then(async response => { const data = await response.json(); if (!response.ok) throw new Error(data.message || `HTTP ${response.status}`); if (active) setMap(data); }).catch(cause => { if (active) setError(String(cause)); }); return () => { active = false; }; }, [projectId, sceneId, shots[0]?.id]);
   useEffect(() => { setTakes([]); setJob(null); setConfirmed(false); void loadTakes(shotId); }, [shotId, loadTakes]);
@@ -35,14 +51,15 @@ export function ProductionVideoPromptPanel({ projectId, sceneId, shots, assets, 
       const result = await response.json();
       if (!response.ok) throw new Error(result.message || `HTTP ${response.status}`);
       setPack(result);
+      changeOptions(initialOptions(provider as PaidVideoOptions['provider'], result.durationSec, result.aspectRatio, result.providerModel));
     } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
     finally { setBusy(false); }
   }
   async function submit() {
-    if (!pack || !confirmed || !pack.automaticSubmissionAvailable) return;
+    if (!pack || !confirmed || !pack.automaticSubmissionAvailable || options.provider !== provider) return;
     setBusy(true); setError(''); setStatus('');
     try {
-      const response = await fetch(`/api/studio/shots/${shotId}/video-generations`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ provider, durationSec: Math.max(provider === 'viggle' ? 5 : 3, Math.min(10, Math.round(pack.durationSec || 5))), idempotencyKey: crypto.randomUUID(), confirmPaid: true }) });
+      const response = await fetch(`/api/studio/shots/${shotId}/video-generations`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ provider, options, idempotencyKey: crypto.randomUUID(), confirmPaid: true }) });
       const result = await response.json();
       if (!response.ok) throw new Error(result.message || `HTTP ${response.status}`);
       setJob({ id: result.id, status: result.status, stage: 'QUEUED', progress: 0 }); setStatus('Đã gửi job tạo video. Kết quả sẽ xuất hiện ở dưới.'); setConfirmed(false);
@@ -98,8 +115,31 @@ export function ProductionVideoPromptPanel({ projectId, sceneId, shots, assets, 
     </div>)}</div>
     <button className="outline" disabled={busy} onClick={() => void resolve()}>Gắn lại ảnh đã duyệt</button>
     <div className="inline-form"><select aria-label="Shot để tạo prompt" value={shotId} onChange={event => { setShotId(event.target.value); setPack(null); }}>{shots.map(shot => <option key={shot.id} value={shot.id}>{shot.stableId}</option>)}</select><select aria-label="Nhà cung cấp video" value={provider} onChange={event => { setProvider(event.target.value); setPack(null); setConfirmed(false); }}><option value="seedance">Seedance</option><option value="kling">Kling</option><option value="viggle">Viggle</option></select><button className="primary" disabled={busy || !shotId} onClick={() => void generate()}>Tạo gói prompt</button></div>
-    {pack && <div className="catalog-composed"><strong>{pack.provider.toUpperCase()} · {pack.workflow}</strong><p>{pack.guidance}</p><textarea readOnly rows={14} value={pack.prompt} aria-label="Prompt video theo shot" /><div className="inline-form"><button className="outline" onClick={() => void navigator.clipboard.writeText(pack.prompt).then(() => setStatus('Đã sao chép prompt.')).catch(() => setError('Không sao chép được prompt.'))}>Sao chép prompt</button><a href={pack.docs} target="_blank" rel="noopener noreferrer">Tài liệu provider ↗</a></div>
+    {pack && <div className="catalog-composed"><strong>{pack.provider.toUpperCase()} · {pack.workflow}</strong><p className="muted">Model đang cấu hình: {pack.providerModel}</p><p>{pack.guidance}</p><textarea readOnly rows={14} value={optionPrompt(pack, options)} aria-label="Prompt video theo shot" /><div className="inline-form"><button className="outline" onClick={() => void navigator.clipboard.writeText(optionPrompt(pack, options)).then(() => setStatus('Đã sao chép prompt.')).catch(() => setError('Không sao chép được prompt.'))}>Sao chép prompt</button><a href={pack.docs} target="_blank" rel="noopener noreferrer">Tài liệu provider ↗</a></div>
       {!!pack.attachments.length && <div className="catalog-ref-grid">{pack.attachments.map(ref => <div key={`${ref.code}:${ref.fileName}`}>{ref.assetVersionId ? <a href={`/api/studio/assets/versions/${ref.assetVersionId}/media`} target="_blank" rel="noopener noreferrer"><img src={`/api/studio/assets/versions/${ref.assetVersionId}/media`} alt={ref.fileName} /></a> : <div className="review-icon">○</div>}<small>{ref.fileName}</small></div>)}</div>}
+      {options.provider === pack.provider && <div className="video-options"><h5>Tùy chọn tạo video</h5><div className="video-option-grid">
+        <label>Thời lượng (giây)<select value={options.durationSec} onChange={event => changeOptions({ ...options, durationSec: Number(event.target.value) })}>{Array.from({ length: (options.provider === 'seedance' && pack.providerModel.startsWith('dreamina-seedance-2-5-') ? 31 : 16) - (options.provider === 'viggle' ? 5 : options.provider === 'seedance' ? 4 : 3) }, (_, index) => index + (options.provider === 'viggle' ? 5 : options.provider === 'seedance' ? 4 : 3)).map(seconds => <option key={seconds} value={seconds}>{seconds} giây</option>)}</select></label>
+        {options.provider === 'viggle' && <>
+          <label>Chất lượng<select value={options.quality} onChange={event => changeOptions({ ...options, quality: event.target.value as 'low' | 'high' })}><option value="low">Low · nhanh hơn</option><option value="high">High · chi tiết hơn</option></select></label>
+          <label>Độ phân giải<select value={options.resolution} onChange={event => changeOptions({ ...options, resolution: event.target.value as typeof options.resolution })}>{['480p','768p','1080p','2k','4k'].map(value => <option key={value} value={value}>{value}</option>)}</select></label>
+          <label>Tỷ lệ khung hình<select value={options.aspectRatio} onChange={event => changeOptions({ ...options, aspectRatio: event.target.value as typeof options.aspectRatio })}>{['16:9','9:16','1:1','4:3','3:4','21:9'].map(value => <option key={value} value={value}>{value}</option>)}</select></label>
+          <label>Seed (để trống: ngẫu nhiên)<input type="number" min="0" step="1" value={options.seed ?? ''} onChange={event => { const seed = event.target.value === '' ? undefined : Number(event.target.value); const next = { ...options, seed }; if (seed === undefined) delete next.seed; changeOptions(next); }} /></label>
+          <label className="video-option-check"><input type="checkbox" checked={options.enhance} onChange={event => changeOptions({ ...options, enhance: event.target.checked })} /> Tối ưu prompt (+1 credit)</label>
+          <label className="video-option-check"><input type="checkbox" checked={options.watermark} onChange={event => changeOptions({ ...options, watermark: event.target.checked })} /> Gắn watermark Viggle</label>
+        </>}
+        {options.provider === 'kling' && <>
+          <label>Độ phân giải<select value={options.resolution} onChange={event => changeOptions({ ...options, resolution: event.target.value as typeof options.resolution })}>{['720p','1080p','4k'].map(value => <option key={value} value={value}>{value}</option>)}</select></label>
+          <label>Âm thanh<select value={options.audio} onChange={event => changeOptions({ ...options, audio: event.target.value as 'off' | 'native' })}><option value="off">Không tạo âm thanh</option><option value="native">Âm thanh gốc AI</option></select></label>
+          <label className="video-option-check"><input type="checkbox" checked={options.multiShot} onChange={event => changeOptions({ ...options, multiShot: event.target.checked })} /> Cho phép Kling chia nhiều góc máy trong clip</label>
+        </>}
+        {options.provider === 'seedance' && <>
+          <label>Độ phân giải<select value={options.resolution} onChange={event => changeOptions({ ...options, resolution: event.target.value as typeof options.resolution })}><option value="480p">480p</option><option value="720p">720p</option></select></label>
+          <label>Tỷ lệ khung hình<select value={options.aspectRatio} onChange={event => changeOptions({ ...options, aspectRatio: event.target.value as typeof options.aspectRatio })}>{['16:9','9:16','1:1','4:3','3:4','21:9'].map(value => <option key={value} value={value}>{value}</option>)}</select></label>
+          <label className="video-option-check"><input type="checkbox" checked={options.generateAudio} onChange={event => changeOptions({ ...options, generateAudio: event.target.checked })} /> Tạo âm thanh cùng video</label>
+          <label className="video-option-check"><input type="checkbox" checked={options.watermark} onChange={event => changeOptions({ ...options, watermark: event.target.checked })} /> Gắn watermark AI</label>
+          {pack.providerModel.startsWith('dreamina-seedance-2-5-') && <label>Seed (để trống: ngẫu nhiên)<input type="number" min="0" step="1" value={options.seed ?? ''} onChange={event => { const seed = event.target.value === '' ? undefined : Number(event.target.value); const next = { ...options, seed }; if (seed === undefined) delete next.seed; changeOptions(next); }} /></label>}
+        </>}
+      </div><p className="muted">{options.provider === 'viggle' ? `Ước tính Viggle: $${((options.durationSec * ({ '480p':1,'768p':1,'1080p':2,'2k':3,'4k':5 }[options.resolution]) + Number(options.enhance)) * 0.01).toFixed(2)} · video luôn có âm thanh gốc.` : options.provider === 'kling' ? 'Kling lấy tỷ lệ từ ảnh đầu. Phí tùy độ phân giải và âm thanh trong tài khoản provider.' : 'Seedance dùng ảnh tham chiếu; phí phụ thuộc model, thời lượng và độ phân giải.'}</p></div>}
       {pack.missingPrerequisites.length ? <p className="error" role="status">Còn thiếu: {pack.missingPrerequisites.join(', ')}</p> : <p role="status">Sẽ gửi {pack.submissionImageIds.length} ảnh đã duyệt cho provider.</p>}
       {!pack.providerConfigured && <p className="muted">API key hoặc model của {pack.provider} chưa được cấu hình trên server.</p>}
       {pack.providerConfigured && !pack.paidEnabled && <p className="muted">Cần bật ENABLE_PAID_PROVIDERS=true trên server để gửi job có phí.</p>}

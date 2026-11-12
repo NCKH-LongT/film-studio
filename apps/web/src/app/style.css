@@ -117,6 +117,13 @@
 .catalog-composed textarea { width: 100%; min-height: 260px; }
 .video-submit { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 14px; }
 .video-submit label { display: inline-flex; align-items: center; gap: 8px; flex: 1 1 240px; }
+.video-options { margin: 18px 0; padding: 16px; border: 1px solid #34393d; border-radius: 10px; }
+.video-options h5 { margin: 0 0 14px; font-size: 14px; }
+.video-option-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr)); gap: 12px; align-items: end; }
+.video-option-grid label { display: grid; gap: 6px; min-width: 0; font-size: 12px; }
+.video-option-grid select, .video-option-grid input[type=number] { width: 100%; min-width: 0; padding: 9px; background: #15191c; color: #eae8e3; border: 1px solid #4a5055; border-radius: 7px; }
+.video-option-grid .video-option-check { display: flex; align-items: center; gap: 8px; min-height: 38px; }
+.video-option-grid .video-option-check input { flex: none; }
 .video-job-status { margin-top: 12px; overflow-wrap: anywhere; }
 .catalog-ref-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 10px; margin: 14px 0; }
 .catalog-ref-grid div { border: 1px solid #34393d; border-radius: 8px; padding: 6px; overflow-wrap: anywhere; }

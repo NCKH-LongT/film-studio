@@ -12,7 +12,7 @@ const guides: Record<Provider, { workflow: string; guidance: string; docs: strin
 @Injectable()
 export class ProductionVideoService {
   constructor(@Inject(Db) private db: Db, @Inject(StudioService) private studio: StudioService) {}
-  async compose(userId: string, shotId: string, selected: string) {
+  async compose(userId: string, shotId: string, selected: string, overrides?: { durationSec: number; aspectRatio?: string }) {
     if (!['viggle','kling','seedance'].includes(selected)) throw new BadRequestException('Provider phải là viggle, kling hoặc seedance');
     const provider = selected as Provider;
     const shot = await this.db.shot.findUnique({ where: { id: shotId }, include: {
@@ -43,11 +43,14 @@ export class ProductionVideoService {
     const imageIds = [...new Set(attachments.map(item => item.assetVersionId).filter((id): id is string => !!id))];
     const primaryImageId = firstFrame?.assetVersionId || imageIds[0] || null;
     if (!primaryImageId) missingPrerequisites.push('ảnh đầu hoặc first frame đã duyệt cho shot');
-    if (provider === 'seedance' && attachments.length > 9) missingPrerequisites.push('quá 9 ảnh cho cấu hình Seedance 2.0 mặc định; chọn model có giới hạn phù hợp hoặc giảm ảnh');
+    const seedance25 = /^dreamina-seedance-2-5-/.test(process.env.SEEDANCE_MODEL || '');
+    const maxSeedanceImages = seedance25 ? 30 : 9;
+    if (provider === 'seedance' && attachments.length > maxSeedanceImages) missingPrerequisites.push(`quá ${maxSeedanceImages} ảnh tham chiếu cho model Seedance đang cấu hình`);
     const requestedDuration = typeof shotContent.durationSec === 'number' && Number.isFinite(shotContent.durationSec) ? shotContent.durationSec : 5;
-    const durationSec = Math.max(provider === 'viggle' ? 5 : 3, Math.min(10, Math.round(requestedDuration)));
+    const durationSec = overrides?.durationSec ?? Math.max(provider === 'viggle' ? 5 : provider === 'seedance' ? 4 : 3, Math.min(provider === 'seedance' && seedance25 ? 30 : 15, Math.round(requestedDuration)));
+    const aspectRatio = overrides?.aspectRatio || project.aspectRatio;
     const prompt = [
-      `Create one ${project.aspectRatio} cinematic video shot, ${durationSec} seconds, for ${project.name}.`,
+      `Create one ${aspectRatio} cinematic video shot, ${durationSec} seconds, for ${project.name}.`,
       provider === 'kling' ? 'Animate from the approved first frame; preserve its composition.' : provider === 'viggle' ? 'Animate the characters and camera from the attached visual references.' : 'Use the attached images as subject and location references; keep continuity across this shot.',
       `Episode ${shot.scene.episode.number}, scene ${String(content.sourceSceneNumber || shot.scene.stableId)}, shot ${shot.stableId}. ${String(content.heading || shot.scene.title)}.`,
       `Visual style: ${project.visualStyle || 'natural cinematic continuity'}.`,
@@ -64,6 +67,6 @@ export class ProductionVideoService {
     const configured = provider === 'kling' ? !!process.env.KLING_API_KEY : provider === 'viggle' ? !!process.env.VIGGLE_API_KEY : !!process.env.SEEDANCE_API_KEY && /^dreamina-seedance-2[-.]/.test(process.env.SEEDANCE_MODEL || '');
     const paidEnabled = process.env.ENABLE_PAID_PROVIDERS === 'true';
     const submissionImageIds = provider === 'seedance' ? imageIds.length ? imageIds : primaryImageId ? [primaryImageId] : [] : primaryImageId ? [primaryImageId] : [];
-    return { provider, ...guides[provider], projectId: project.id, sceneId: shot.sceneId, shotId, scriptVersionId: approvedScript?.id || null, durationSec, aspectRatio: project.aspectRatio, prompt, attachments, firstFrameAssetVersionId: firstFrame?.assetVersionId || null, lastFrameAssetVersionId: lastFrame?.assetVersionId || null, submissionImageIds, missingPrerequisites: [...new Set(missingPrerequisites)], readyForManualHandoff: !missingPrerequisites.length, automaticSubmissionAvailable: configured && paidEnabled && !missingPrerequisites.length, providerConfigured: configured, paidEnabled };
+    return { provider, ...guides[provider], projectId: project.id, sceneId: shot.sceneId, shotId, scriptVersionId: approvedScript?.id || null, durationSec, aspectRatio, providerModel: provider === 'seedance' ? process.env.SEEDANCE_MODEL || '' : provider === 'kling' ? 'kling-3.0' : 'viggle-h3', prompt, attachments, firstFrameAssetVersionId: firstFrame?.assetVersionId || null, lastFrameAssetVersionId: lastFrame?.assetVersionId || null, submissionImageIds, missingPrerequisites: [...new Set(missingPrerequisites)], readyForManualHandoff: !missingPrerequisites.length, automaticSubmissionAvailable: configured && paidEnabled && !missingPrerequisites.length, providerConfigured: configured, paidEnabled };
   }
 }

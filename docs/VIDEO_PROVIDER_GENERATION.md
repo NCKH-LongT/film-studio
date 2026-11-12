@@ -1,6 +1,6 @@
 # Tạo video từ Script Studio
 
-Trong **Script Studio → chọn cảnh → Prompt video**, chọn shot và Viggle, Kling hoặc Seedance, rồi bấm **Tạo gói prompt**. Film Studio lấy kịch bản đã duyệt, prompt của shot và các phiên bản ảnh đã ghim vào cảnh. Bảng hiển thị ảnh được dùng, ảnh còn thiếu và trạng thái kết nối provider. Khi đủ điều kiện, xác nhận chi phí rồi bấm **Tạo video từ ảnh và prompt**. Job xuất hiện trong tab Jobs; video hoàn tất xuất hiện ngay bên dưới để preview và duyệt take.
+Trong **Script Studio → chọn cảnh → Prompt video**, chọn shot và Viggle, Kling hoặc Seedance, rồi bấm **Tạo gói prompt**. Film Studio lấy kịch bản đã duyệt, prompt của shot và các phiên bản ảnh đã ghim vào cảnh. Bảng hiển thị ảnh được dùng, ảnh còn thiếu và trạng thái kết nối provider. Chọn thông số video cho job hiện tại, xác nhận chi phí rồi bấm **Tạo video từ ảnh và prompt**. Job xuất hiện trong tab Jobs cùng thông số đã chọn; video hoàn tất xuất hiện ngay bên dưới để preview và duyệt take.
 
 ## Cấu hình
 
@@ -20,12 +20,12 @@ Các key hiện là **cấu hình chung của server**, không phải key riêng
 
 ## Cách gửi ảnh
 
-- **Viggle H3:** gửi ảnh đã duyệt đầu tiên làm first frame bằng multipart; nếu shot có last frame đã ghim thì gửi thêm. Gửi `quality=high` theo trường bắt buộc của API. Thời lượng 5–10 giây ở 768p.
-- **Kling 3.0:** gửi first frame (hoặc ảnh đã duyệt đầu tiên) dưới dạng Base64, cùng last frame nếu có. Thời lượng 3–10 giây ở 720p. Ảnh nhân vật/props/bối cảnh khác được dùng để soạn prompt nhưng API image-to-video này chỉ nhận first/last frame; cần workflow Omni riêng nếu muốn gửi nhiều ảnh tham chiếu độc lập.
-- **Seedance 2.0/2.5:** gửi tối đa 9 ảnh đã ghim làm `reference_image` qua BytePlus ModelArk, cùng prompt của shot. Thời lượng 3–10 giây ở 720p. Reference mode không trộn với strict first/last frame mode trong cùng request.
+- **Viggle H3:** gửi ảnh đã duyệt đầu tiên làm first frame bằng multipart; nếu shot có last frame đã ghim thì gửi thêm. Chọn `quality` low/high, 5–15 giây, độ phân giải 480p/768p/1080p/2k/4k, tỷ lệ khung hình, seed tùy chọn, enhance và watermark. Viggle luôn tạo âm thanh gốc; enhance làm tăng 1 credit.
+- **Kling 3.0:** gửi first frame (hoặc ảnh đã duyệt đầu tiên) dưới dạng Base64, cùng last frame nếu có. Chọn 3–15 giây, 720p/1080p/4k, âm thanh native/off và cho phép chia nhiều góc máy. Tỷ lệ khung hình lấy từ ảnh đầu. Ảnh nhân vật/props/bối cảnh khác được dùng để soạn prompt nhưng API image-to-video này chỉ nhận first/last frame; cần workflow Omni riêng nếu muốn gửi nhiều ảnh tham chiếu độc lập.
+- **Seedance 2.0/2.5:** gửi ảnh đã ghim làm `reference_image` qua BytePlus ModelArk, cùng prompt của shot. Chọn 480p/720p, tỷ lệ khung hình, âm thanh và watermark; Seedance 2.5 còn cho chọn seed. Seedance 2.0 nhận tối đa 9 ảnh và 4–15 giây; Seedance 2.5 nhận tối đa 30 ảnh và 4–30 giây. Reference mode không trộn với strict first/last frame mode trong cùng request; `camera_fixed` không hỗ trợ reference image nên không có trong form.
 
 API tạo task bất đồng bộ; worker lưu task ID, theo dõi trạng thái, tải MP4 về MinIO, kiểm tra bằng `ffprobe`, rồi tạo take chờ duyệt. Nếu job thất bại **sau khi đã lưu task ID**, nút **Theo dõi lại task cũ** chỉ truy vấn task đó, không gửi yêu cầu tạo mới. Nếu không có task ID, kiểm tra lịch sử bên provider trước khi tạo job mới để tránh tính phí hai lần. Video trả về được lưu trong MinIO, còn URL tạm của provider không dùng để preview.
 
-Giá Viggle 768p được ước tính theo thời lượng và phí enhance mặc định. Kling và Seedance không có giá cố định trong code vì phụ thuộc model và tài khoản; kiểm tra bảng giá và hạn mức hiện hành trước khi bật. Job vẫn ghi nhận chi phí thực nếu Kling trả về khoản thanh toán USD; các provider khác có thể chưa trả chi phí thực trong phản hồi task.
+Giá Viggle được ước tính theo độ phân giải, thời lượng và lựa chọn enhance. Kling và Seedance không có giá cố định trong code vì phụ thuộc model và tài khoản; kiểm tra bảng giá và hạn mức hiện hành trước khi bật. Job vẫn ghi nhận chi phí thực nếu Kling trả về khoản thanh toán USD; các provider khác có thể chưa trả chi phí thực trong phản hồi task. API kiểm tra thông số trước khi xếp hàng và lưu cùng job để worker dùng đúng giá trị đã chọn. Job cũ đã xếp hàng trước khi có form tùy chọn vẫn chạy bằng cấu hình trước đây.
 
 Tài liệu API chính thức: [Viggle H3](https://docs.viggle.ai/v1/api-reference/videos/create-from-first-frame), [Kling Image to Video](https://kling.ai/document-api/apiReference/model/imageToVideo), [BytePlus Seedance](https://docs.byteplus.com/en/docs/modelark/create-video-generation-task-api).
