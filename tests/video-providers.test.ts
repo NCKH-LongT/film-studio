@@ -29,7 +29,10 @@ describe('paid video provider adapters', () => {
     expect(fetchMock.mock.calls[0][0]).toBe(endpoint);
     expect(submitted).toHaveBeenCalledTimes(1);
     const body = fetchMock.mock.calls[0][1].body;
-    if (provider === 'viggle') expect(body.get('first_frame_image')).toBeInstanceOf(Blob);
+    if (provider === 'viggle') {
+      expect(body.get('first_frame_image')).toBeInstanceOf(Blob);
+      expect(body.get('quality')).toBe('high');
+    }
     if (provider === 'kling') expect(JSON.parse(body).contents[1].url).toBe(image.toString('base64'));
     if (provider === 'seedance') expect(JSON.parse(body).content[1].role).toBe('reference_image');
   });

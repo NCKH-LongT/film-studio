@@ -20,7 +20,7 @@ Các key hiện là **cấu hình chung của server**, không phải key riêng
 
 ## Cách gửi ảnh
 
-- **Viggle H3:** gửi ảnh đã duyệt đầu tiên làm first frame bằng multipart; nếu shot có last frame đã ghim thì gửi thêm. Thời lượng 5–10 giây ở 768p.
+- **Viggle H3:** gửi ảnh đã duyệt đầu tiên làm first frame bằng multipart; nếu shot có last frame đã ghim thì gửi thêm. Gửi `quality=high` theo trường bắt buộc của API. Thời lượng 5–10 giây ở 768p.
 - **Kling 3.0:** gửi first frame (hoặc ảnh đã duyệt đầu tiên) dưới dạng Base64, cùng last frame nếu có. Thời lượng 3–10 giây ở 720p. Ảnh nhân vật/props/bối cảnh khác được dùng để soạn prompt nhưng API image-to-video này chỉ nhận first/last frame; cần workflow Omni riêng nếu muốn gửi nhiều ảnh tham chiếu độc lập.
 - **Seedance 2.0/2.5:** gửi tối đa 9 ảnh đã ghim làm `reference_image` qua BytePlus ModelArk, cùng prompt của shot. Thời lượng 3–10 giây ở 720p. Reference mode không trộn với strict first/last frame mode trong cùng request.
 

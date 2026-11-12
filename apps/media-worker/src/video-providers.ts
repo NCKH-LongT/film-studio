@@ -30,12 +30,15 @@ export async function generatePaidVideo(input: ProviderInput): Promise<{ url: st
   const key = keyFor(input.provider);
   if (!input.images.length) throw new Error('Shot chưa có ảnh đã duyệt để gửi provider');
   const firstImage = input.images[0]!;
-  if (input.images.some(image => image.length > 30 * 1024 * 1024)) throw new Error('Ảnh tham chiếu vượt 30 MB');
+  const maxImageBytes = input.provider === 'viggle' ? 20 * 1024 * 1024 : input.provider === 'seedance' ? 30 * 1024 * 1024 : 50 * 1024 * 1024;
+  if (input.images.some(image => image.length > maxImageBytes) || input.lastFrame && input.lastFrame.length > maxImageBytes) throw new Error(`Ảnh tham chiếu vượt giới hạn ${maxImageBytes / 1024 / 1024} MB của ${input.provider}`);
+  if (input.provider === 'seedance' && input.images.reduce((size, image) => size + image.length, 0) > 45 * 1024 * 1024) throw new Error('Tổng ảnh Seedance vượt giới hạn request 64 MB sau khi mã hóa Base64');
   let taskId = input.existingTaskId || '';
   if (!taskId) {
     if (input.provider === 'viggle') {
       const form = new FormData();
       form.set('prompt', input.prompt);
+      form.set('quality', 'high');
       form.set('duration_s', String(input.durationSec));
       form.set('resolution', '768p');
       form.set('aspect_ratio', input.aspectRatio === '9:16' ? '9:16' : '16:9');
