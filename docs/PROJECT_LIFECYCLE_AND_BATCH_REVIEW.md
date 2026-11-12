@@ -3,7 +3,8 @@
 ## Trên web
 
 - **Xóa dự án:** chủ workspace mở phim → **Xóa dự án**, nhập chính xác tên phim rồi xác nhận. Dashboard hiển thị **Hoàn tất xóa** nếu lần dọn trước bị ngắt. Đây là thao tác xóa vĩnh viễn trong Film Studio; tệp gốc trong Google Drive không bị sửa.
-- **Duyệt ảnh:** **Review Inbox → Chờ duyệt**, lọc mục đang chờ, chọn từng ảnh hoặc **Chọn tất cả đang hiện**, sau đó **Duyệt** hoặc **Từ chối đã chọn**. Các item `PENDING_BINARY` phải được tải bytes ảnh trước khi duyệt. Kết quả một mục lỗi không chặn những mục hợp lệ khác.
+- **Duyệt ảnh:** **Review Inbox → Chờ duyệt** xếp ảnh thành **Nhân vật / Bối cảnh / Props / Khác**, rồi gom theo mã asset hoặc bộ ảnh. Có thể duyệt từng ảnh, **Duyệt nhóm**, hoặc **Chọn ảnh sẵn sàng** để duyệt nhiều nhóm. Chọn **Loại asset** để thu hẹp danh sách. Ảnh thiếu file hoặc có lỗi tải không được chọn để duyệt; tải lại file hoặc retry batch Drive trước khi duyệt.
+- **Xử lý ảnh lỗi:** bộ lọc **Ảnh lỗi / thiếu file** cho thấy các mục chưa duyệt bị lỗi tải hoặc không có binary; có thể **Xóa lỗi** trong một nhóm hoặc xóa toàn bộ mục lỗi đang hiện. Web hỏi xác nhận và chia tối đa 100 ID mỗi yêu cầu. Batch `FAILED` chưa tạo ảnh vẫn hiện trong bộ lọc này và có nút **Xóa batch lỗi**. Xóa các mục lỗi trong batch Drive không sửa thư mục gốc; nếu cần tải lại, nên dùng **Google Drive → Retry** trước khi xóa mục lỗi.
 - **Xóa ảnh nháp:** EDITOR hoặc OWNER bấm **Xóa nháp** trên item chưa duyệt; tệp MinIO tương ứng cũng bị xóa. Ảnh đã duyệt là `AssetVersion` bất biến nên không xóa riêng bằng nút này.
 - **Duyệt kịch bản:** **Script Studio** cho chọn nhiều tập và duyệt cùng lúc. Mỗi lần duyệt lưu phiên bản tập bất biến chứa toàn bộ cảnh và shot hiện tại. Scene và shot không có trạng thái duyệt độc lập; vì vậy chọn tập là cách duyệt hàng loạt cảnh và shot. Duyệt lại snapshot không đổi không tạo version trùng.
 - **Xóa cảnh/shot:** trong Script Studio chỉ xóa được cảnh hoặc shot nháp thuộc tập chưa có version được duyệt và chưa có job/take phụ thuộc. Khi đã duyệt tập, cần tạo bản sửa mới theo quy trình version, không xóa dữ liệu lịch sử.
@@ -17,6 +18,8 @@ Review Inbox có các mục con **Chờ duyệt**, **Google Drive**, **Tải t�
 | Xóa dự án | `DELETE /projects/:id` với `{ "confirmation": "Tên phim" }` | OWNER |
 | Duyệt/từ chối item | `POST /projects/:id/imports/review` với `itemIds` và `action` | REVIEWER trở lên |
 | Xóa item chưa duyệt | `DELETE /imports/items/:id` | EDITOR trở lên |
+| Xóa tối đa 100 item lỗi/thiếu file | `DELETE /projects/:id/imports/problem-items` với `itemIds` | EDITOR trở lên |
+| Xóa batch FAILED rỗng | `DELETE /projects/:id/imports/batches/:batchId` | EDITOR trở lên |
 | Duyệt phiên bản tập | `POST /projects/:id/episodes/approve` với `episodeIds` | REVIEWER trở lên |
 | Xóa cảnh hoặc shot nháp | `DELETE /scenes/:id`, `DELETE /shots/:id` | EDITOR trở lên |
 

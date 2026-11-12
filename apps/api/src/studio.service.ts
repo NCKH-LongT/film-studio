@@ -234,7 +234,7 @@ export class StudioService {
     if (item.storageKey) throw new ConflictException('Import item already has different binary');
     await this.ensureBucket(); await this.s3.send(new PutObjectCommand({ Bucket: this.bucket, Key: key, Body: b, ContentType: mime, Metadata: { sha256: checksum } }));
     const firebasePath = await this.firebase.uploadImage({ projectId: item.batch.projectId, itemId, logicalId: item.logicalId, type: item.type, fileName: file.originalname || `${item.logicalId}.png`, bytes: b, mime, checksum, catalog: typeof metadata.catalogCode === 'string' ? metadata.catalogCode : undefined, prompt: typeof metadata.prompt === 'string' ? metadata.prompt : undefined, description: typeof metadata.description === 'string' ? metadata.description : undefined });
-    return this.db.importItem.update({ where: { id: itemId }, data: { storageKey: key, mediaState: 'READY', contentSha: sha256(item.contentSha + checksum), normalizedData: { ...metadata, ...(firebasePath ? { firebasePath } : {}) } as Prisma.InputJsonValue } });
+    return this.db.importItem.update({ where: { id: itemId }, data: { storageKey: key, mediaState: 'READY', error: null, contentSha: sha256(item.contentSha + checksum), normalizedData: { ...metadata, ...(firebasePath ? { firebasePath } : {}) } as Prisma.InputJsonValue } });
   }
   async reviewItem(userId: string, itemId: string, action: 'approve'|'reject') {
     const item = await this.db.importItem.findUnique({ where: { id: itemId }, include: { batch: true } }); if (!item) throw new NotFoundException();
@@ -372,6 +372,31 @@ export class StudioService {
       await this.s3.send(new DeleteObjectCommand({ Bucket: this.bucket, Key: item.storageKey }));
     }
     await this.db.importItem.delete({ where: { id: itemId } });
+    return { deleted: true };
+  }
+  async deleteProblemImportItems(userId: string, projectId: string, raw: { itemIds?: string[] }) {
+    await this.project(userId, projectId, 'EDITOR');
+    if (!Array.isArray(raw?.itemIds)) throw new BadRequestException('itemIds phải là danh sách');
+    const ids = [...new Set(raw.itemIds)];
+    if (!ids.length || ids.length > 100 || ids.some(id => typeof id !== 'string' || !id.trim())) throw new BadRequestException('Chọn 1–100 ảnh lỗi');
+    const items = await this.db.importItem.findMany({ where: { id: { in: ids }, batch: { projectId } }, select: { id: true, type: true, storageKey: true, reviewStatus: true, mediaState: true, error: true } });
+    if (items.length !== ids.length) throw new NotFoundException('Có ảnh không thuộc dự án này');
+    const succeeded: string[] = [], failed: { id: string; message: string }[] = [];
+    for (const id of ids) {
+      const item = items.find(value => value.id === id)!;
+      if (item.reviewStatus === 'APPROVED' || (!item.error && item.mediaState !== 'PENDING_BINARY' && (item.type !== 'IMAGE' || !!item.storageKey))) {
+        failed.push({ id, message: 'Chỉ có thể xóa mục chưa duyệt bị lỗi hoặc thiếu ảnh' });
+        continue;
+      }
+      try { await this.deleteImportItem(userId, id); succeeded.push(id); }
+      catch (error) { failed.push({ id, message: error instanceof Error ? error.message : 'Không thể xóa ảnh' }); }
+    }
+    return { succeeded, failed };
+  }
+  async deleteEmptyFailedBatch(userId: string, projectId: string, batchId: string) {
+    await this.project(userId, projectId, 'EDITOR');
+    const deleted = await this.db.importBatch.deleteMany({ where: { id: batchId, projectId, status: 'FAILED', items: { none: {} } } });
+    if (!deleted.count) throw new ConflictException('Chỉ xóa được batch thất bại chưa có ảnh; hãy xử lý từng ảnh trong batch khác');
     return { deleted: true };
   }
   async object(userId: string, versionId: string) {

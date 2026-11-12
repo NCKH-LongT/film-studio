@@ -54,6 +54,8 @@ export class StudioController {
   }
   @Post('imports/items/:id/review') review(@Headers('authorization') a: string, @Param('id') id: string, @Body() b: { action: 'approve'|'reject' }) { if (!['approve','reject'].includes(b.action)) throw new BadRequestException(); return this.studio.reviewItem(this.user(a), id, b.action); }
   @Post('projects/:id/imports/review') reviewItems(@Headers('authorization') a: string, @Param('id') id: string, @Body() b: { itemIds: string[]; action: 'approve'|'reject' }) { return this.studio.reviewItems(this.user(a), id, b); }
+  @Delete('projects/:id/imports/batches/:batchId') deleteEmptyFailedBatch(@Headers('authorization') a: string, @Param('id') id: string, @Param('batchId') batchId: string) { return this.studio.deleteEmptyFailedBatch(this.user(a), id, batchId); }
+  @Delete('projects/:id/imports/problem-items') deleteProblemImportItems(@Headers('authorization') a: string, @Param('id') id: string, @Body() b: { itemIds: string[] }) { return this.studio.deleteProblemImportItems(this.user(a), id, b); }
   @Delete('imports/items/:id') deleteImportItem(@Headers('authorization') a: string, @Param('id') id: string) { return this.studio.deleteImportItem(this.user(a), id); }
   @Post('imports/batches/:id/review-ready') reviewReady(@Headers('authorization') a: string, @Param('id') id: string) { return this.studio.reviewReadyBatch(this.user(a), id); }
 }

@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { DriveImporter } from './DriveImporter';
 import { ZipImporter } from './ZipImporter';
 import { FolderImporter } from './FolderImporter';
+import { groupReviewEntries, hasImportProblem, isReviewReady, type ReviewEntry } from './review-inbox-groups';
 
 export type ImportItem = { id: string; logicalId: string; name: string; type: string; markdown?: string; normalizedData?: Record<string, unknown>; mediaState: string; reviewStatus: string; storageKey?: string; error?: string | null };
 export type Batch = { id: string; sourceType: string; status: string; createdAt: string; sourceUrl?: string | null; error?: string | null; items: ImportItem[] };
@@ -17,7 +18,8 @@ async function request<T>(path: string, method = 'GET', body?: unknown): Promise
 
 export function ReviewInboxPanel({ projectId, batches, canReview, canEdit, onChanged }: { projectId: string; batches: Batch[]; canReview: boolean; canEdit: boolean; onChanged: () => Promise<void> }) {
   const [view, setView] = useState<View>('queue');
-  const [filter, setFilter] = useState<'PENDING' | 'ALL'>('PENDING');
+  const [filter, setFilter] = useState<'PENDING' | 'PROBLEMS' | 'ALL'>('PENDING');
+  const [sectionFilter, setSectionFilter] = useState('ALL');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -28,8 +30,15 @@ export function ReviewInboxPanel({ projectId, batches, canReview, canEdit, onCha
   const [document, setDocument] = useState<File | null>(null);
   const [image, setImage] = useState<File | null>(null);
   const pending = batches.flatMap(batch => batch.items).filter(item => item.reviewStatus === 'PENDING');
-  const visible = filter === 'PENDING' ? batches.map(batch => ({ ...batch, items: batch.items.filter(item => item.reviewStatus === 'PENDING') })).filter(batch => batch.items.length) : batches;
-  const visiblePendingIds = visible.flatMap(batch => batch.items).filter(item => item.reviewStatus === 'PENDING').map(item => item.id);
+  const entries: ReviewEntry<ImportItem>[] = batches.flatMap(batch => batch.items.map(item => ({ item, batch })));
+  const filteredEntries = entries.filter(({ item }) => filter === 'ALL' || (filter === 'PENDING' ? item.reviewStatus === 'PENDING' : hasImportProblem(item)));
+  const sections = groupReviewEntries(filteredEntries).filter(section => sectionFilter === 'ALL' || section.key === sectionFilter);
+  const visibleItems = sections.flatMap(section => section.groups.flatMap(group => group.entries.map(entry => entry.item)));
+  const visibleReadyIds = visibleItems.filter(isReviewReady).map(item => item.id);
+  const visibleProblemIds = visibleItems.filter(hasImportProblem).map(item => item.id);
+  const failedEmptyBatches = filter === 'PENDING' ? [] : batches.filter(batch => batch.status === 'FAILED' && batch.items.length === 0);
+  const selectedPending = selectedIds.filter(id => pending.some(item => item.id === id));
+  const selectedReady = selectedPending.filter(id => entries.some(entry => entry.item.id === id && isReviewReady(entry.item)));
   const toggle = (id: string) => setSelectedIds(current => current.includes(id) ? current.filter(value => value !== id) : [...current, id]);
   const run = async (action: () => Promise<void>) => { setBusy(true); setError(''); setStatus(''); try { await action(); await onChanged(); } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); } finally { setBusy(false); } };
   const upload = (itemId: string, file: File) => run(async () => { const body = new FormData(); body.append('file', file); await request(`imports/items/${itemId}/upload`, 'POST', body); setStatus('Đã tải ảnh vào mục chờ duyệt.'); });
@@ -38,9 +47,9 @@ export function ReviewInboxPanel({ projectId, batches, canReview, canEdit, onCha
     if (!window.confirm(`Xóa ảnh nháp "${item.name}" và tệp đã tải lên?`)) return;
     void run(async () => { await request(`imports/items/${item.id}`, 'DELETE'); setSelectedIds(current => current.filter(id => id !== item.id)); setStatus('Đã xóa ảnh nháp.'); });
   };
-  const reviewSelected = (action: 'approve' | 'reject') => run(async () => {
-    if (action === 'reject' && !window.confirm(`Từ chối ${selectedIds.length} mục đã chọn?`)) return;
-    const ids = selectedIds.filter(id => pending.some(item => item.id === id));
+  const reviewSelected = (action: 'approve' | 'reject', explicitIds?: string[]) => run(async () => {
+    const ids = explicitIds || (action === 'approve' ? selectedReady : selectedPending);
+    if (action === 'reject' && !window.confirm(`Từ chối ${ids.length} mục đã chọn?`)) return;
     let success = 0;
     const failures: string[] = [];
     for (let offset = 0; offset < ids.length; offset += 100) {
@@ -48,10 +57,29 @@ export function ReviewInboxPanel({ projectId, batches, canReview, canEdit, onCha
       success += result.succeeded.length;
       failures.push(...result.failed.map(item => `${item.id}: ${item.message}`));
     }
-    setSelectedIds([]);
+    setSelectedIds(current => current.filter(id => !ids.includes(id)));
     setStatus(`Đã ${action === 'approve' ? 'duyệt' : 'từ chối'} ${success} mục.${failures.length ? ` ${failures.length} mục lỗi.` : ''}`);
     if (failures.length) setError(failures.slice(0, 5).join('; '));
   });
+  const deleteProblems = (ids: string[]) => {
+    if (!ids.length || !window.confirm(`Xóa ${ids.length} mục lỗi/thiếu ảnh chưa duyệt? Các tệp nháp tương ứng cũng sẽ bị xóa.`)) return;
+    void run(async () => {
+      let success = 0;
+      const failures: string[] = [];
+      for (let offset = 0; offset < ids.length; offset += 100) {
+        const result = await request<{ succeeded: string[]; failed: { id: string; message: string }[] }>(`projects/${projectId}/imports/problem-items`, 'DELETE', { itemIds: ids.slice(offset, offset + 100) });
+        success += result.succeeded.length;
+        failures.push(...result.failed.map(item => `${item.id}: ${item.message}`));
+      }
+      setSelectedIds(current => current.filter(id => !ids.includes(id)));
+      setStatus(`Đã xóa ${success} mục lỗi.${failures.length ? ` ${failures.length} mục chưa xóa được.` : ''}`);
+      if (failures.length) setError(failures.slice(0, 5).join('; '));
+    });
+  };
+  const deleteFailedBatch = (batchId: string) => {
+    if (!window.confirm('Xóa batch nhập thất bại chưa có ảnh?')) return;
+    void run(async () => { await request(`projects/${projectId}/imports/batches/${batchId}`, 'DELETE'); setStatus('Đã xóa batch lỗi.'); });
+  };
   const addAsset = () => run(async () => {
     if (!logicalId.trim() || !assetName.trim() || (!document && !image)) throw new Error('Nhập ID, tên và chọn ít nhất một tệp');
     const batch = await request<Batch>(`projects/${projectId}/imports`, 'POST', { sourceType: 'web', idempotencyKey: crypto.randomUUID() });
@@ -68,9 +96,53 @@ export function ReviewInboxPanel({ projectId, batches, canReview, canEdit, onCha
     </div>
     {view === 'drive' && canEdit && <DriveImporter projectId={projectId} batches={batches} onImported={onChanged} />}
     {view === 'upload' && canEdit && <><FolderImporter projectId={projectId} onImported={onChanged} /><ZipImporter projectId={projectId} onImported={onChanged} /><div className="panel import-form"><h3>Thêm asset</h3><p className="muted">Chọn mô tả Markdown/JSON/YAML, ảnh tham chiếu hoặc cả hai.</p><div className="form-grid"><label>Asset ID<input value={logicalId} onChange={event => setLogicalId(event.target.value)} placeholder="CHAR_LIA_001" /></label><label>Tên<input value={assetName} onChange={event => setAssetName(event.target.value)} placeholder="Lia" /></label><label>Loại<select value={assetType} onChange={event => setAssetType(event.target.value)}><option>CHARACTER</option><option>PROP</option><option>LOCATION</option><option>COSTUME</option></select></label><label>Tài liệu<input type="file" accept=".md,.markdown,.json,.yaml,.yml,text/markdown,application/json" onChange={event => setDocument(event.target.files?.[0] || null)} /></label><label>Ảnh<input type="file" accept="image/png,image/jpeg,image/webp" onChange={event => setImage(event.target.files?.[0] || null)} /></label></div><button className="primary" disabled={busy} onClick={() => void addAsset()}>Đưa vào Review Inbox</button></div></>}
-    {view === 'queue' && <><div className="review-toolbar"><label>Lọc trạng thái<select value={filter} onChange={event => setFilter(event.target.value as 'PENDING' | 'ALL')}><option value="PENDING">Chờ duyệt</option><option value="ALL">Tất cả</option></select></label>{canReview && <><button className="outline" disabled={busy || !visiblePendingIds.length} onClick={() => setSelectedIds(visiblePendingIds)}>Chọn tất cả đang hiện</button><button className="outline" disabled={busy || !selectedIds.length} onClick={() => setSelectedIds([])}>Bỏ chọn</button><button className="primary" disabled={busy || !selectedIds.length} onClick={() => void reviewSelected('approve')}>Duyệt {selectedIds.length} mục</button><button className="outline" disabled={busy || !selectedIds.length} onClick={() => void reviewSelected('reject')}>Từ chối đã chọn</button></>}</div>
-      {!visible.length && <div className="empty">{filter === 'PENDING' ? 'Không có mục nào chờ duyệt.' : 'Chưa có lượt nhập.'}</div>}
-      {visible.map(batch => <section key={batch.id} className="batch"><div className="batch-head"><strong>{batch.sourceType.toUpperCase()} · {batch.items.length} mục</strong><span>{new Date(batch.createdAt).toLocaleString()}</span></div>{batch.items.map(item => <article key={item.id} className="review-item">{canReview && item.reviewStatus === 'PENDING' && <input type="checkbox" checked={selectedIds.includes(item.id)} onChange={() => toggle(item.id)} aria-label={`Chọn ${item.name}`} />}<div className="review-icon">{item.storageKey ? <img alt={`Ảnh chờ duyệt ${item.name}`} src={`/api/studio/imports/items/${item.id}/media`} loading="lazy" /> : '≡'}</div><div className="review-details"><strong>{item.name}</strong><small>{item.logicalId} · {item.type} · {item.mediaState}</small>{item.error && <p className="error" role="alert">{item.error}</p>}{item.markdown && <details><summary>Xem tài liệu</summary><pre>{item.markdown}</pre></details>}{item.normalizedData && Object.keys(item.normalizedData).length > 0 && <details><summary>Thuộc tính</summary><pre>{JSON.stringify(item.normalizedData, null, 2)}</pre></details>}</div><span className={`badge ${item.reviewStatus.toLowerCase()}`}>{item.reviewStatus}</span><div className="review-actions">{canReview && item.reviewStatus === 'PENDING' && <>{item.mediaState === 'PENDING_BINARY' && <label className="outline">Tải ảnh còn thiếu<input type="file" accept="image/png,image/jpeg,image/webp" className="file-input-hidden" disabled={busy} onChange={event => { const file = event.target.files?.[0]; if (file) void upload(item.id, file); event.target.value = ''; }} /></label>}<button disabled={busy} onClick={() => void review(item.id, 'reject')}>Từ chối</button><button className="primary" disabled={busy || item.mediaState === 'PENDING_BINARY'} onClick={() => void review(item.id, 'approve')}>Duyệt</button></>}{canEdit && item.reviewStatus !== 'APPROVED' && <button className="danger-outline" disabled={busy} onClick={() => remove(item)}>Xóa nháp</button>}</div></article>)}</section>)}
+    {view === 'queue' && <>
+      <div className="review-toolbar">
+        <label>Lọc trạng thái
+          <select value={filter} onChange={event => setFilter(event.target.value as 'PENDING' | 'PROBLEMS' | 'ALL')}>
+            <option value="PENDING">Chờ duyệt</option><option value="PROBLEMS">Ảnh lỗi / thiếu file</option><option value="ALL">Tất cả</option>
+          </select>
+        </label>
+        <label>Loại asset
+          <select value={sectionFilter} onChange={event => setSectionFilter(event.target.value)}>
+            <option value="ALL">Tất cả loại</option><option value="CHARACTER">Nhân vật</option><option value="LOCATION">Bối cảnh</option><option value="PROP">Props</option><option value="OTHER">Khác</option>
+          </select>
+        </label>
+        {canReview && <>
+          <button className="outline" disabled={busy || !visibleReadyIds.length} onClick={() => setSelectedIds(visibleReadyIds)}>Chọn ảnh sẵn sàng</button>
+          <button className="outline" disabled={busy || !selectedIds.length} onClick={() => setSelectedIds([])}>Bỏ chọn</button>
+          <button className="primary" disabled={busy || !selectedReady.length} onClick={() => void reviewSelected('approve')}>Duyệt {selectedReady.length} ảnh</button>
+          <button className="outline" disabled={busy || !selectedPending.length} onClick={() => void reviewSelected('reject')}>Từ chối {selectedPending.length}</button>
+        </>}
+        {canEdit && <button className="danger-outline" disabled={busy || !visibleProblemIds.length} onClick={() => deleteProblems(visibleProblemIds)}>Xóa {visibleProblemIds.length} ảnh lỗi</button>}
+      </div>
+      {!sections.length && !failedEmptyBatches.length && <div className="empty">{filter === 'PROBLEMS' ? 'Không có ảnh lỗi hoặc thiếu file.' : filter === 'PENDING' ? 'Không có mục nào chờ duyệt.' : 'Chưa có lượt nhập.'}</div>}
+      {failedEmptyBatches.map(batch => <div key={batch.id} className="review-failed-batch"><div><strong>Batch {batch.sourceType.toUpperCase()} tải lỗi</strong><small>{new Date(batch.createdAt).toLocaleString()}</small><p className="error">{batch.error || 'Không tải được ảnh.'}</p></div>{canEdit && <button className="danger-outline" disabled={busy} onClick={() => deleteFailedBatch(batch.id)}>Xóa batch lỗi</button>}</div>)}
+      {sections.map(section => <section key={section.key} className="review-section" aria-label={section.label}>
+        <h3>{section.label} <small>{section.groups.reduce((count, group) => count + group.entries.length, 0)} ảnh · {section.groups.length} nhóm</small></h3>
+        {section.groups.map(group => {
+          const readyIds = group.entries.map(entry => entry.item).filter(isReviewReady).map(item => item.id);
+          const problemIds = group.entries.map(entry => entry.item).filter(hasImportProblem).map(item => item.id);
+          return <section key={group.key} className="review-group" aria-label={group.name}>
+            <div className="review-group-head">
+              <div><strong>{group.name}</strong><small>{group.code} · {group.entries.length} ảnh · {readyIds.length} sẵn sàng{problemIds.length ? ` · ${problemIds.length} lỗi` : ''}</small></div>
+              <div className="review-group-actions">
+                {canReview && <><button className="outline" disabled={busy || !readyIds.length} onClick={() => setSelectedIds(readyIds)}>Chọn nhóm</button><button className="primary" disabled={busy || !readyIds.length} onClick={() => void reviewSelected('approve', readyIds)}>Duyệt nhóm ({readyIds.length})</button></>}
+                {canEdit && !!problemIds.length && <button className="danger-outline" disabled={busy} onClick={() => deleteProblems(problemIds)}>Xóa lỗi ({problemIds.length})</button>}
+              </div>
+            </div>
+            <div className="review-image-grid">{group.entries.map(({ item, batch }) => <article key={item.id} className="review-image-card">
+              <div className="review-image-top">
+                {canReview && item.reviewStatus === 'PENDING' && <input type="checkbox" checked={selectedIds.includes(item.id)} onChange={() => toggle(item.id)} aria-label={`Chọn ${item.name}`} />}
+                <span className={`badge ${item.reviewStatus.toLowerCase()}`}>{item.reviewStatus}</span>
+              </div>
+              <div className="review-image-preview">{item.storageKey ? <a href={`/api/studio/imports/items/${item.id}/media`} target="_blank" rel="noreferrer" aria-label={`Mở ảnh ${item.name}`}><img alt={item.name} src={`/api/studio/imports/items/${item.id}/media`} loading="lazy" /></a> : <span>Chưa có ảnh</span>}</div>
+              <div className="review-image-info"><strong title={item.name}>{item.name}</strong><small>{item.logicalId} · {item.mediaState}</small><small>{batch.sourceType.toUpperCase()} · {new Date(batch.createdAt).toLocaleString()}</small>{item.error && <p className="error" role="alert">{item.error}</p>}{item.markdown && <details><summary>Xem tài liệu</summary><pre>{item.markdown}</pre></details>}{item.normalizedData && Object.keys(item.normalizedData).length > 0 && <details><summary>Thuộc tính</summary><pre>{JSON.stringify(item.normalizedData, null, 2)}</pre></details>}</div>
+              <div className="review-image-actions">{canReview && item.reviewStatus === 'PENDING' && <>{item.mediaState === 'PENDING_BINARY' && <label className="outline">Tải ảnh còn thiếu<input type="file" accept="image/png,image/jpeg,image/webp" className="file-input-hidden" disabled={busy} onChange={event => { const file = event.target.files?.[0]; if (file) void upload(item.id, file); event.target.value = ''; }} /></label>}<button disabled={busy} onClick={() => void review(item.id, 'reject')}>Từ chối</button><button className="primary" disabled={busy || !isReviewReady(item)} onClick={() => void review(item.id, 'approve')}>Duyệt</button></>}{canEdit && item.reviewStatus !== 'APPROVED' && <button className="danger-outline" disabled={busy} onClick={() => remove(item)}>Xóa nháp</button>}</div>
+            </article>)}</div>
+          </section>;
+        })}
+      </section>)}
     </>}
     {status && <p role="status">{status}</p>}{error && <p className="error" role="alert">{error}</p>}
   </section>;
