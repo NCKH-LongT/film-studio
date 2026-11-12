@@ -38,7 +38,7 @@ pending_tag() {
   printf '%s\n' "$value"
 }
 validate_env() {
-  local file="$1" jwt postgres s3 frontend
+  local file="$1" jwt postgres s3 frontend firebase_bucket firebase_key
   jwt="$(read_value FILM_JWT_SECRET "$file")"
   [[ -n "$jwt" ]] || jwt="$(read_value JWT_SECRET "$file")"
   postgres="$(read_value FILM_POSTGRES_PASSWORD "$file")"
@@ -47,11 +47,28 @@ validate_env() {
   [[ -n "$s3" ]] || s3="$(read_value S3_SECRET_KEY "$file")"
   frontend="$(read_value FILM_FRONTEND_URL "$file")"
   [[ -n "$frontend" ]] || frontend="$(read_value FRONTEND_URL "$file")"
+  firebase_bucket="$(read_value FIREBASE_STORAGE_BUCKET "$file")"
+  firebase_key="$(read_value FIREBASE_SERVICE_ACCOUNT_JSON_BASE64 "$file")"
   [[ "${#jwt}" -ge 32 ]] || { echo 'Add JWT_SECRET (at least 32 characters) to filmstudio-prod-env' >&2; return 1; }
   [[ "$postgres" =~ ^[a-zA-Z0-9_-]+$ ]] || { echo 'POSTGRES_PASSWORD must use letters, digits, _ or -' >&2; return 1; }
   [[ "$postgres" != film_dev_only && "$postgres" != film ]] || { echo 'Replace the development PostgreSQL password in filmstudio-prod-env' >&2; return 1; }
   [[ "${#s3}" -ge 8 ]] || { echo 'Add S3_SECRET_KEY (at least 8 characters) to filmstudio-prod-env' >&2; return 1; }
   [[ -n "$frontend" ]] || { echo 'Add FRONTEND_URL to filmstudio-prod-env' >&2; return 1; }
+  if [[ -n "$firebase_bucket" || -n "$firebase_key" ]]; then
+    [[ -n "$firebase_bucket" && -n "$firebase_key" ]] || { echo 'Set both FIREBASE_STORAGE_BUCKET and FIREBASE_SERVICE_ACCOUNT_JSON_BASE64 in filmstudio-prod-env' >&2; return 1; }
+    if ! FIREBASE_KEY_FOR_VALIDATION="$firebase_key" node - "$firebase_bucket" <<'NODE'
+const bucket = process.argv[2], encoded = process.env.FIREBASE_KEY_FOR_VALIDATION;
+try {
+  if (!/^[a-z0-9][a-z0-9._-]{2,200}$/.test(bucket)) throw Error();
+  const key = JSON.parse(Buffer.from(encoded, 'base64').toString('utf8'));
+  if (key.type !== 'service_account' || !key.client_email || !key.private_key) throw Error();
+} catch { process.exitCode = 1; }
+NODE
+    then
+      echo 'Firebase bucket or service-account JSON base64 is invalid in filmstudio-prod-env' >&2
+      return 1
+    fi
+  fi
   if ! node - "$frontend" <<'NODE'
 const value = process.argv[2];
 try {

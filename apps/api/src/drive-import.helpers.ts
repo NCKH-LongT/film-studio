@@ -28,7 +28,7 @@ export function driveCategory(name: string): DriveImage['type'] | null {
   const value = plain(name).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().replace(/^(thu muc|folder) /, '');
   if (['nhan vat', 'character', 'characters'].includes(value)) return 'CHARACTER';
   if (['prop', 'props', 'dao cu'].includes(value)) return 'PROP';
-  if (['boi canh', 'location', 'locations', 'background', 'backgrounds'].includes(value)) return 'LOCATION';
+  if (['boi canh', 'location', 'locations', 'background', 'backgrounds', 'backgroundscene', 'background scene', 'background scenes'].includes(value)) return 'LOCATION';
   return null;
 }
 

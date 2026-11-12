@@ -1,5 +1,7 @@
 # Nhập bộ ảnh assets từ Google Drive
 
+Nếu Google chặn tải bytes từ IP server, dùng luồng **tải thư mục về máy → giải nén → Review Inbox → Tải thư mục / tệp**. Hướng dẫn đầy đủ và Firebase Storage: [FIREBASE_IMAGE_WORKFLOW.md](FIREBASE_IMAGE_WORKFLOW.md).
+
 ## Chuẩn bị thư mục
 
 Chia sẻ **thư mục gốc** ở chế độ **Anyone with the link / Viewer** và bảo đảm các thư mục, ảnh bên trong kế thừa quyền xem. Cấu trúc khuyến nghị:

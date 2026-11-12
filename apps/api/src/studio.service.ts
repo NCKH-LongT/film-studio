@@ -1,13 +1,14 @@
 import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { AssetType, Prisma, Role } from '@prisma/client';
 import { CreateBucketCommand, DeleteObjectCommand, GetObjectCommand, HeadBucketCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
-import { assetInput, exportManifest, parseAssetDocument, parseImagePromptCatalog, parseReferenceFileName, projectInput, projectUpdateInput, safeRelativePath, sha256 } from '@film/schemas';
+import { assetInput, exportManifest, parseAssetDocument, parseImagePromptCatalog, parseReferenceFileName, referenceFileName, projectInput, projectUpdateInput, safeRelativePath, sha256 } from '@film/schemas';
 import { compare, hash } from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { randomBytes } from 'node:crypto';
 import { Db } from './db';
 import { readZip } from './zip';
 import { matchDriveCatalogEntry } from './drive-import.helpers';
+import { FirebaseStorageService } from './firebase-storage.service';
 
 type Actor = { sub: string; email: string };
 const rank: Record<Role, number> = { VIEWER: 0, REVIEWER: 1, EDITOR: 2, OWNER: 3 };
@@ -16,7 +17,7 @@ const rank: Record<Role, number> = { VIEWER: 0, REVIEWER: 1, EDITOR: 2, OWNER: 3
 export class StudioService {
   private s3 = new S3Client({ region: 'us-east-1', endpoint: process.env.S3_ENDPOINT || 'http://localhost:43190', forcePathStyle: true, credentials: { accessKeyId: process.env.S3_ACCESS_KEY || 'filmdev', secretAccessKey: process.env.S3_SECRET_KEY || 'filmdevpassword' } });
   private bucket = process.env.S3_BUCKET || 'film-studio';
-  constructor(@Inject(Db) private db: Db) {}
+  constructor(@Inject(Db) private db: Db, @Inject(FirebaseStorageService) private firebase: FirebaseStorageService) {}
 
   private secret() { const s = process.env.JWT_SECRET; if (!s || s.length < 32) throw new Error('JWT_SECRET must have at least 32 characters'); return s; }
   async register(email: string, password: string, name: string) {
@@ -103,6 +104,50 @@ export class StudioService {
     return this.db.importBatch.upsert({ where: { projectId_sourceType_idempotencyKey: { projectId, sourceType, idempotencyKey } }, update: {}, create: { projectId, sourceType, idempotencyKey } });
   }
   async listBatches(userId: string, projectId: string) { await this.project(userId, projectId); return this.db.importBatch.findMany({ where: { projectId }, include: { items: true }, orderBy: { createdAt: 'desc' } }); }
+  async importGeneratedImage(userId: string, projectId: string, raw: { catalogCode?: string; variant?: string; prompt?: string; description?: string; idempotencyKey?: string }, file: Express.Multer.File) {
+    const project = await this.project(userId, projectId, 'EDITOR');
+    if (!file?.buffer || file.size > Number(process.env.MAX_UPLOAD_MB || 50) * 1048576) throw new BadRequestException('Thiếu ảnh hoặc ảnh quá lớn');
+    if (!file.buffer.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))) throw new BadRequestException('Ảnh tạo từ Work phải là PNG');
+    const code = raw?.catalogCode?.toUpperCase();
+    if (!code || !/^[CPBF]\d{2}$/.test(code)) throw new BadRequestException('Cần mã ảnh C/P/B/F');
+    const bible = project.bible && typeof project.bible === 'object' && !Array.isArray(project.bible) ? project.bible as Record<string, unknown> : {};
+    const stored = bible.imagePromptCatalog && typeof bible.imagePromptCatalog === 'object' && !Array.isArray(bible.imagePromptCatalog) ? bible.imagePromptCatalog as Record<string, unknown> : {};
+    const entries = typeof stored.sourceText === 'string' ? parseImagePromptCatalog(stored.sourceText).entries : [];
+    const entry = entries.find(value => value.code === code);
+    if (!entry) throw new BadRequestException(`Chưa có mã ${code} trong bộ prompt đã lưu`);
+    if ((raw.prompt || '').length > 10000 || (raw.description || '').length > 5000) throw new BadRequestException('Prompt hoặc mô tả quá dài');
+    let fileName: string;
+    try { fileName = referenceFileName(entry.name, raw.variant || 'default'); }
+    catch { throw new BadRequestException('Biến thể ảnh không hợp lệ'); }
+    const idempotencyKey = raw.idempotencyKey || '';
+    const batch = await this.createBatch(userId, projectId, 'mcp', idempotencyKey);
+    const item = await this.addItem(userId, batch.id, { logicalId: `MIMG_${sha256(`${code}:${fileName}:${idempotencyKey}`).slice(0, 32)}`, type: entry.kind, name: entry.name, metadata: { groupLogicalId: code, groupName: entry.name, catalogCode: code, fileName, variant: raw.variant || 'default', prompt: raw.prompt || entry.body, description: raw.description || '', source: 'chatgpt-work' }, requiresBinary: true });
+    const uploaded = await this.uploadItem(userId, item.id, { ...file, originalname: fileName });
+    return { batchId: batch.id, itemId: uploaded.id, mediaState: uploaded.mediaState, firebasePath: (uploaded.normalizedData as Record<string, unknown>)?.firebasePath || null, reviewStatus: uploaded.reviewStatus };
+  }
+  async importLocalImage(userId: string, projectId: string, raw: { relativePath?: string; batchKey?: string }, file: Express.Multer.File) {
+    const project = await this.project(userId, projectId, 'EDITOR');
+    const path = raw?.relativePath || '';
+    try { safeRelativePath(path); } catch { throw new BadRequestException('Đường dẫn ảnh không an toàn'); }
+    if (!file?.buffer || file.size > Number(process.env.MAX_UPLOAD_MB || 50) * 1048576 || !/\.(png|jpe?g|webp)$/i.test(path)) throw new BadRequestException('Chọn ảnh PNG, JPEG hoặc WebP dưới giới hạn tải lên');
+    const key = raw?.batchKey || '';
+    if (!/^[A-Za-z0-9_-]{8,160}$/.test(key)) throw new BadRequestException('Batch key không hợp lệ');
+    const bible = project.bible && typeof project.bible === 'object' && !Array.isArray(project.bible) ? project.bible as Record<string, unknown> : {};
+    const stored = bible.imagePromptCatalog && typeof bible.imagePromptCatalog === 'object' && !Array.isArray(bible.imagePromptCatalog) ? bible.imagePromptCatalog as Record<string, unknown> : {};
+    const entries = typeof stored.sourceText === 'string' ? parseImagePromptCatalog(stored.sourceText).entries : [];
+    if (!entries.length) throw new BadRequestException('Hãy nạp bộ prompt ảnh C/P/B/F trước khi nhập thư mục đã tải từ Drive');
+    const parts = path.split('/');
+    const fileName = parts.at(-1)!;
+    const group = parts.at(-2) || '';
+    const entry = entries.find(value => value.name === group || value.name.split(',')[0]?.trim() === group) || entries.find(value => !!parseReferenceFileName(fileName, value.name));
+    if (!entry) throw new BadRequestException(`Không tìm thấy mã C/P/B/F cho ảnh ${path}`);
+    const parsed = parseReferenceFileName(fileName, entry.name);
+    if (!parsed) throw new BadRequestException(`Tên tệp ${fileName} không khớp mục prompt ${entry.code}: ${entry.name}`);
+    const batch = await this.createBatch(userId, projectId, 'web', key);
+    const item = await this.addItem(userId, batch.id, { logicalId: `LIMG_${sha256(`${entry.code}:${path}`).slice(0, 32)}`, type: entry.kind, name: entry.name, metadata: { groupLogicalId: entry.code, groupName: entry.name, catalogCode: entry.code, fileName, variant: parsed.variant, versionTag: parsed.versionTag, relativePath: path, prompt: entry.body, description: entry.body, source: 'drive-download' }, requiresBinary: true });
+    const uploaded = await this.uploadItem(userId, item.id, { ...file, originalname: fileName });
+    return { batchId: batch.id, itemId: uploaded.id, mediaState: uploaded.mediaState, reviewStatus: uploaded.reviewStatus };
+  }
   async importZip(userId: string, projectId: string, file: Express.Multer.File) {
     await this.project(userId, projectId, 'EDITOR');
     if (!file?.buffer || file.size > 50 * 1048576) throw new BadRequestException('ZIP missing or too large');
@@ -174,7 +219,8 @@ export class StudioService {
     if (item.storageKey === key) return item;
     if (item.storageKey) throw new ConflictException('Import item already has different binary');
     await this.ensureBucket(); await this.s3.send(new PutObjectCommand({ Bucket: this.bucket, Key: key, Body: b, ContentType: mime, Metadata: { sha256: checksum } }));
-    return this.db.importItem.update({ where: { id: itemId }, data: { storageKey: key, mediaState: 'READY', contentSha: sha256(item.contentSha + checksum) } });
+    const firebasePath = await this.firebase.uploadImage({ projectId: item.batch.projectId, itemId, logicalId: item.logicalId, type: item.type, fileName: file.originalname || `${item.logicalId}.png`, bytes: b, mime, checksum, catalog: typeof metadata.catalogCode === 'string' ? metadata.catalogCode : undefined, prompt: typeof metadata.prompt === 'string' ? metadata.prompt : undefined, description: typeof metadata.description === 'string' ? metadata.description : undefined });
+    return this.db.importItem.update({ where: { id: itemId }, data: { storageKey: key, mediaState: 'READY', contentSha: sha256(item.contentSha + checksum), normalizedData: { ...metadata, ...(firebasePath ? { firebasePath } : {}) } as Prisma.InputJsonValue } });
   }
   async reviewItem(userId: string, itemId: string, action: 'approve'|'reject') {
     const item = await this.db.importItem.findUnique({ where: { id: itemId }, include: { batch: true } }); if (!item) throw new NotFoundException();
@@ -198,8 +244,8 @@ export class StudioService {
         metadata = { ...metadata, groupLogicalId: entry.code, catalogCode: entry.code, ...(parsed ? { variant: parsed.variant, versionTag: parsed.versionTag } : {}) };
       }
       if (!Object.values(AssetType).includes(type as AssetType)) throw new BadRequestException('Unsupported asset type');
-      const groupId = item.batch.sourceType === 'drive' && typeof metadata.groupLogicalId === 'string' && (/^DRV_[a-f0-9]{24}$/.test(metadata.groupLogicalId) || /^[CPBF]\d{2}$/.test(metadata.groupLogicalId)) ? metadata.groupLogicalId : item.logicalId;
-      const groupName = item.batch.sourceType === 'drive' && typeof metadata.groupName === 'string' ? metadata.groupName : item.name;
+      const groupId = typeof metadata.groupLogicalId === 'string' && (/^DRV_[a-f0-9]{24}$/.test(metadata.groupLogicalId) || /^[CPBF]\d{2}$/.test(metadata.groupLogicalId)) ? metadata.groupLogicalId : item.logicalId;
+      const groupName = typeof metadata.groupName === 'string' ? metadata.groupName : item.name;
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${item.batch.projectId + ':' + groupId}))`;
       let asset = await tx.asset.findUnique({ where: { projectId_logicalId: { projectId: item.batch.projectId, logicalId: groupId } }, include: { versions: { orderBy: { versionNo: 'desc' }, take: 1 } } });
       if (!asset) asset = await tx.asset.create({ data: { projectId: item.batch.projectId, logicalId: groupId, type: type as AssetType, name: groupName }, include: { versions: { orderBy: { versionNo: 'desc' }, take: 1 } } });

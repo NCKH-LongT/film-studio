@@ -84,6 +84,7 @@ These are cold snapshots of the PostgreSQL, Redis and object-store Compose volum
 - [Source architecture and development guide (Vietnamese)](docs/CODE_GUIDE.md)
 - [Local usage guide (Vietnamese)](docs/USER_GUIDE.md)
 - [Google Drive asset import](docs/DRIVE_ASSET_IMPORT.md)
+- [Firebase image storage and ChatGPT Work upload](docs/FIREBASE_IMAGE_WORKFLOW.md)
 - [Job monitor and temporary Redis logs](docs/JOB_MONITOR.md)
 - [Bộ prompt ảnh theo mã và cảnh](docs/IMAGE_PROMPT_CATALOG.md)
 - [Nhập kịch bản và bộ prompt ảnh thành bản đồ sản xuất](docs/PRODUCTION_TWO_FILE_IMPORT.md)

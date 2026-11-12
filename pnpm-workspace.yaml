@@ -9,6 +9,8 @@ allowBuilds:
   prisma: true
   msgpackr-extract: false
   ffmpeg-static: true
+  "@firebase/util": false
+  protobufjs: false
 minimumReleaseAgeExclude:
   - "@ai-sdk/anthropic@4.0.102"
   - "@ai-sdk/gateway@4.0.142"

@@ -3,6 +3,7 @@ import { DeleteObjectsCommand, ListObjectsV2Command, S3Client } from '@aws-sdk/c
 import { Db } from './db';
 import { StudioService } from './studio.service';
 import { jobTelemetry } from '@film/job-telemetry';
+import { FirebaseStorageService } from './firebase-storage.service';
 
 const mediaPrefixes = ['imports', 'ai-candidates', 'takes', 'frames', 'renders'];
 
@@ -10,7 +11,7 @@ const mediaPrefixes = ['imports', 'ai-candidates', 'takes', 'frames', 'renders']
 export class ProjectDeletionService {
   private s3 = new S3Client({ region: 'us-east-1', endpoint: process.env.S3_ENDPOINT || 'http://localhost:43190', forcePathStyle: true, credentials: { accessKeyId: process.env.S3_ACCESS_KEY || 'filmdev', secretAccessKey: process.env.S3_SECRET_KEY || 'filmdevpassword' } });
   private bucket = process.env.S3_BUCKET || 'film-studio';
-  constructor(@Inject(Db) private db: Db, @Inject(StudioService) private studio: StudioService) {}
+  constructor(@Inject(Db) private db: Db, @Inject(StudioService) private studio: StudioService, @Inject(FirebaseStorageService) private firebase: FirebaseStorageService) {}
 
   private async clearMedia(projectId: string) {
     let deleted = 0;
@@ -51,6 +52,7 @@ export class ProjectDeletionService {
       await tx.project.update({ where: { id: projectId }, data: { deletingAt: new Date() } });
     });
     const deletedMedia = await this.clearMedia(projectId);
+    await this.firebase.deleteProject(projectId);
     await jobTelemetry.purgeProject(projectId);
     await this.db.$transaction(async tx => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${projectId + ':delete'}))`;

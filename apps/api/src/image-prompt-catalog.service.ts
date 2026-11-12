@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { Db } from './db';
 import { StudioService } from './studio.service';
 import { ProductionImportService } from './production-import.service';
+import { FirebaseStorageService } from './firebase-storage.service';
 
 type StoredCatalog = ImagePromptCatalog & { revision: number; sourceText: string };
 const inputSchema = z.object({ text: z.string().trim().min(1).max(150000), expectedRevision: z.number().int().min(0) }).strict();
@@ -17,7 +18,7 @@ function extract(bible: Prisma.JsonValue | null): StoredCatalog | null {
 
 @Injectable()
 export class ImagePromptCatalogService {
-  constructor(@Inject(Db) private db: Db, @Inject(StudioService) private studio: StudioService, @Inject(ProductionImportService) private productionImport: ProductionImportService) {}
+  constructor(@Inject(Db) private db: Db, @Inject(StudioService) private studio: StudioService, @Inject(ProductionImportService) private productionImport: ProductionImportService, @Inject(FirebaseStorageService) private firebase: FirebaseStorageService) {}
   async submitDraft(userId: string, projectId: string, raw: unknown) {
     const project = await this.studio.project(userId, projectId, 'EDITOR');
     const body = z.object({ text: z.string().min(1).max(150000), idempotencyKey: z.string().min(8).max(160) }).strict().parse(raw);
@@ -59,6 +60,7 @@ export class ImagePromptCatalogService {
       await tx.generationJob.update({ where: { id }, data: { status: 'APPROVED' } });
       return { status: 'APPROVED', revision: catalog.revision, entries: catalog.entries.length, scenes: catalog.scenes.length };
     });
+    await this.firebase.syncCatalog(job.projectId, (job.result as { text: string }).text);
     try { return { ...saved, mapping: await this.productionImport.resolve(userId, job.projectId) }; }
     catch (error) { return { ...saved, mappingError: error instanceof Error ? error.message : 'Không thể tạo bản đồ ảnh' }; }
   }
@@ -83,6 +85,7 @@ export class ImagePromptCatalogService {
       await tx.project.update({ where: { id: projectId }, data: { bible: { ...bible, imagePromptCatalog: catalog } as Prisma.InputJsonValue } });
       return catalog;
     });
+    await this.firebase.syncCatalog(projectId, body.text);
     try { return { ...catalog, mapping: await this.productionImport.resolve(userId, projectId) }; }
     catch (error) { return { ...catalog, mappingError: error instanceof Error ? error.message : 'Không thể tạo bản đồ ảnh' }; }
   }

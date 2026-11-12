@@ -14,6 +14,7 @@ describe('public Drive asset import', () => {
     expect(driveCategory('Nhân vật')).toBe('CHARACTER');
     expect(driveCategory('Thư mục nhân vật')).toBe('CHARACTER');
     expect(driveCategory('Bối cảnh')).toBe('LOCATION');
+    expect(driveCategory('BackgroundScene')).toBe('LOCATION');
     expect(driveCategory('Đạo cụ')).toBe('PROP');
     expect(driveCategory('Props')).toBe('PROP');
     expect(driveCategory('Other')).toBeNull();

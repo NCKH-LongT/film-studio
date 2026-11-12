@@ -3,6 +3,10 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { registerAppResource, registerAppTool, RESOURCE_MIME_TYPE } from '@modelcontextprotocol/ext-apps/server';
 import { readFileSync } from 'node:fs';
+import { lookup } from 'node:dns/promises';
+import { isIP } from 'node:net';
+import { createHash } from 'node:crypto';
+import { request as httpsRequest } from 'node:https';
 import { z } from 'zod';
 import { OAuthGateway } from './oauth.js';
 
@@ -23,8 +27,51 @@ const app = express(); app.use(express.json({ limit: '1mb' }), express.urlencode
 const oauth = publicOrigin ? new OAuthGateway(publicOrigin, apiUrl, process.env.REDIS_URL || 'redis://localhost:43183') : null;
 oauth?.install(app);
 
+function publicAddress(address: string) {
+  const ip = address.toLowerCase();
+  if (isIP(ip) === 4) {
+    const a = Number(ip.split('.')[0]), b = Number(ip.split('.')[1]);
+    return !(a === 0 || a === 10 || a === 127 || a === 169 && b === 254 || a === 172 && b >= 16 && b <= 31 || a === 192 && b === 168 || a >= 224);
+  }
+  if (ip.startsWith('::ffff:')) return publicAddress(ip.slice(7));
+  return isIP(ip) === 6 && !/^(::|::1$|f[cd]|fe[89ab])/i.test(ip);
+}
+async function downloadWorkFile(rawUrl: string) {
+  let url = new URL(rawUrl);
+  for (let hop = 0; hop < 4; hop++) {
+    if (url.protocol !== 'https:' || url.port && url.port !== '443' || url.username || url.password || isIP(url.hostname)) throw new Error('File URL must use a public HTTPS hostname');
+    const addresses = await lookup(url.hostname, { all: true });
+    if (!addresses.length || addresses.some(value => !publicAddress(value.address))) throw new Error('File URL resolves to a private address');
+    const pinned = addresses[0]!;
+    const outcome = await new Promise<{ bytes?: Buffer; redirect?: string }>((resolve, reject) => {
+      const request = httpsRequest(url, { signal: AbortSignal.timeout(45_000), lookup: (_host, _options, callback) => callback(null, pinned.address, pinned.family) }, response => {
+        const status = response.statusCode || 0;
+        if ([301, 302, 303, 307, 308].includes(status)) {
+          const location = response.headers.location;
+          response.resume();
+          if (!location) reject(new Error('File redirect has no location'));
+          else resolve({ redirect: location });
+          return;
+        }
+        if (status !== 200) { response.resume(); reject(new Error(`ChatGPT file download failed (HTTP ${status})`)); return; }
+        const limit = 50 * 1048576;
+        if (Number(response.headers['content-length'] || 0) > limit) { response.destroy(); reject(new Error('Image exceeds 50 MB')); return; }
+        const chunks: Buffer[] = []; let total = 0;
+        response.on('data', (chunk: Buffer) => { total += chunk.length; if (total > limit) { response.destroy(); reject(new Error('Image exceeds 50 MB')); } else chunks.push(chunk); });
+        response.on('end', () => resolve({ bytes: Buffer.concat(chunks) }));
+        response.on('error', reject);
+      });
+      request.on('error', reject);
+      request.end();
+    });
+    if (outcome.redirect) { url = new URL(outcome.redirect, url); continue; }
+    if (outcome.bytes) return outcome.bytes;
+  }
+  throw new Error('Too many file redirects');
+}
+
 function serverFor(token: string) {
-  const server = new McpServer({ name: 'film-studio', version: '0.1.0' }, { instructions: 'Read project state first. For flat Google Drive folders named after image prompt entries, check film_get_image_prompt_catalog. If absent, submit the full C/P/B/F prompt text with film_submit_image_prompt_catalog and ask the user to approve it in AI Studio before queuing Drive import. Then call film_queue_drive_import and poll film_get_import_status. Users approve downloaded images in Review Inbox. Submit scripts and metadata only as drafts.' });
+  const server = new McpServer({ name: 'film-studio', version: '0.1.0' }, { instructions: 'Read project state and the approved C/P/B/F image prompt catalog first. For generated PNG files available as ChatGPT file attachments, call film_upload_generated_image with the actual file and matching catalog code; it stores the binary and creates a Review Inbox item. Never claim an image was uploaded without a successful tool result. If the file is unavailable to tools, ask the user to attach it or import a downloaded folder in Film Studio Web. For public Drive folders, call film_queue_drive_import and poll film_get_import_status. Users approve downloaded images in Review Inbox. Submit scripts and metadata only as drafts.' });
   const authMeta = { securitySchemes: [{ type: 'oauth2', scopes: ['film:read', 'film:draft'] }] };
   async function call(path: string, method = 'GET', body?: unknown) {
     const r = await fetch(`${apiUrl}/v1/${path}`, { method, headers: { authorization: token, 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -35,6 +82,15 @@ function serverFor(token: string) {
       catch { throw new Error(`Film Studio API returned invalid JSON (HTTP ${r.status})`); }
     }
     if (!r.ok) throw new Error(typeof data?.message === 'string' ? data.message : `Film Studio API HTTP ${r.status}`);
+    return data;
+  }
+  async function callImage(path: string, body: Record<string, string>, bytes: Buffer) {
+    const form = new FormData();
+    for (const [key, value] of Object.entries(body)) form.set(key, value);
+    form.set('file', new Blob([new Uint8Array(bytes)], { type: 'image/png' }), 'generated.png');
+    const response = await fetch(`${apiUrl}/v1/${path}`, { method: 'POST', headers: { authorization: token }, body: form, signal: AbortSignal.timeout(90_000) });
+    const data = await response.json().catch(() => ({})) as { message?: string };
+    if (!response.ok) throw new Error(data.message || `Film Studio API HTTP ${response.status}`);
     return data;
   }
   const result = (data: unknown) => ({ content: [{ type: 'text' as const, text: JSON.stringify(data) }] });
@@ -80,6 +136,19 @@ function serverFor(token: string) {
   });
   server.registerTool('film_compose_image_prompt', { description: 'Compose one reference or scene image prompt from the project catalog, including exact filenames and missing approved references. This does not generate or save image bytes.', inputSchema: { projectId: z.string(), code: z.string().optional(), scene: z.string().optional(), variant: z.string().optional() }, annotations: { readOnlyHint: true }, _meta: authMeta }, async ({ projectId, ...body }) => result(await call(`projects/${encodeURIComponent(projectId)}/image-prompts/compose`, 'POST', body)));
   server.registerTool('film_push_asset_metadata', { description: 'Submit asset Markdown as a draft review item. Images without file bytes remain PENDING_BINARY.', inputSchema: { projectId: z.string(), logicalId: z.string(), type: z.enum(['CHARACTER','PROP','LOCATION','COSTUME']), name: z.string(), markdown: z.string(), requiresBinary: z.boolean().default(false), idempotencyKey: z.string() }, annotations: { readOnlyHint: false, destructiveHint: false }, _meta: authMeta }, async x => { const b = await call(`projects/${encodeURIComponent(x.projectId)}/imports`, 'POST', { sourceType: 'mcp', idempotencyKey: x.idempotencyKey }); return result(await call(`imports/batches/${b.id}/items`, 'POST', { logicalId: x.logicalId, type: x.type, name: x.name, markdown: x.markdown, requiresBinary: x.requiresBinary })); });
+  server.registerTool('film_upload_generated_image', {
+    description: 'Upload one actual PNG file from ChatGPT Work to the Film Studio project. Requires a file attachment and an existing approved C/P/B/F prompt catalog code. The server stores the binary in Firebase Storage when configured, records prompt and asset metadata at the project root, and puts the image in Review Inbox. It is not approved automatically. Use film_get_import_status afterwards.',
+    inputSchema: { projectId: z.string(), catalogCode: z.string().regex(/^[CPBF]\d{2}$/i), variant: z.string().max(110).optional(), prompt: z.string().max(10000).optional(), description: z.string().max(5000).optional(), file: z.object({ download_url: z.string().url(), file_id: z.string().min(1), mime_type: z.string().optional(), file_name: z.string().optional() }).strict() },
+    annotations: { readOnlyHint: false, destructiveHint: false },
+    _meta: { ...authMeta, 'openai/fileParams': ['file'] }
+  }, async ({ projectId, catalogCode, variant, prompt, description, file }) => {
+    if (file.mime_type && file.mime_type !== 'image/png') throw new Error('Attach a PNG image');
+    const bytes = await downloadWorkFile(file.download_url);
+    if (!bytes.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))) throw new Error('Downloaded file is not a PNG image');
+    const idempotencyKey = createHash('sha256').update(`${projectId}:${catalogCode.toUpperCase()}:${variant || 'default'}:${file.file_id}`).digest('hex');
+    const uploaded = await callImage(`projects/${encodeURIComponent(projectId)}/generated-images`, { catalogCode: catalogCode.toUpperCase(), variant: variant || 'default', prompt: prompt || '', description: description || '', idempotencyKey }, bytes);
+    return result({ ...uploaded, nextStep: 'Review the image in Film Studio Web → Review Inbox; after approval it can map to scene and shot references.' });
+  });
   server.registerTool('film_submit_film_plan', {
     description: 'Send a structured film story and scene outline as a reviewable draft. The user approves it in Film Studio Web; this tool never creates approved scenes.',
     inputSchema: {
