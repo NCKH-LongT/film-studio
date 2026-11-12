@@ -1,0 +1,16 @@
+《Sân ga ánh đèn》
+Outline: Mira tìm thấy chiếc đèn lồng ở sân ga vắng và quyết định mang nó về.
+Character Bios: Mira Vale — người giữ đèn lồng, mặc áo khoác xanh.
+Episode 1: Sân ga đêm
+Scene 1-1 Night EXT. Sân ga
+Characters: Mira Vale
+△ Mira bước đến chiếc đèn lồng trên sân ga vắng.
+Mira Vale: Mình đã tìm thấy nó.
+Shot 1-1-01 | 00:00-00:05
+Image: Mira bước vào khung hình, sân ga phía sau.
+Motion: Máy quay tiến chậm theo Mira.
+Refs: Sân ga__night.png | Mira Vale__B.png
+Shot 1-1-02 | 00:05-00:10
+Image: Mira nhấc chiếc đèn lồng đồng.
+Motion: Cận cảnh bàn tay và chiếc đèn lồng.
+Refs: Mira Vale__B.png | Đèn lồng đồng.png

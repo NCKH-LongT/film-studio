@@ -62,6 +62,7 @@ export function AiStudioPanel({ projectId, brief, onPlanApplied, onImageReadyFor
       <div className="brief-two"><label>Số tập<input type="number" min={1} max={24} value={episodeCount} onChange={event => setEpisodeCount(Number(event.target.value))} /></label><label>Phút mỗi tập<input type="number" min={1} max={600} value={episodeMinutes} onChange={event => setEpisodeMinutes(Number(event.target.value))} /></label></div>
       <label>Ngôn ngữ lời thoại<input value={dialogueLanguage} maxLength={40} onChange={event => setDialogueLanguage(event.target.value)} /></label>
       <button className="outline" type="button" disabled={busy || episodeCount < 1 || episodeCount > 24 || episodeMinutes < 1 || !dialogueLanguage.trim()} onClick={() => void copyByteplusPrompt()}>Sao chép prompt kịch bản</button>
+      <a className="outline template-download" href="/templates/byteplus-script-sample.txt" download>Tải kịch bản BytePlus mẫu</a>
       <label>Dán kịch bản ChatGPT trả về<textarea value={scriptText} maxLength={100000} rows={10} onChange={event => setScriptText(event.target.value)} placeholder={'《Tên phim》\nOutline: ...\nCharacter Bios: ...\nEpisode 1\nScene 1-1 Day EXT. Riverside Plaza\nCharacters: Jack, Emily\n△ Hành động...\nJack (Happy): Lời thoại...'} /></label>
       <button className="primary" type="button" disabled={busy || !scriptText.trim()} onClick={() => void submitByteplus()}>Kiểm tra và gửi bản nháp</button>{scriptStatus && <p role="status">{scriptStatus}</p>}
     </section>

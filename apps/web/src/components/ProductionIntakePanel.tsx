@@ -27,8 +27,8 @@ export function ProductionIntakePanel({ projectId, onImported }: { projectId: st
     <p className="eyebrow">PRODUCTION INTAKE</p><h2>Nhập kịch bản và bộ prompt ảnh</h2>
     <p>Chọn hai tệp văn bản cùng phim. Hệ thống kiểm tra số tập, thời lượng, mã cảnh và mã ảnh trước khi tạo bản đồ sản xuất.</p>
     <div className="brief-two">
-      <label>Kịch bản (.txt/.md)<input type="file" accept=".txt,.md,text/plain,text/markdown" onChange={event => { setScriptFile(event.target.files?.[0] || null); setPreview(null); }} /></label>
-      <label>Bộ prompt ảnh (.txt/.md)<input type="file" accept=".txt,.md,text/plain,text/markdown" onChange={event => { setImageFile(event.target.files?.[0] || null); setPreview(null); }} /></label>
+      <div><label>Kịch bản (.txt/.md)<input type="file" accept=".txt,.md,text/plain,text/markdown" onChange={event => { setScriptFile(event.target.files?.[0] || null); setPreview(null); }} /></label><a className="outline template-download" href="/templates/production-script-sample.txt" download>Tải kịch bản mẫu</a></div>
+      <div><label>Bộ prompt ảnh (.txt/.md)<input type="file" accept=".txt,.md,text/plain,text/markdown" onChange={event => { setImageFile(event.target.files?.[0] || null); setPreview(null); }} /></label><a className="outline template-download" href="/templates/image-prompt-catalog-sample.txt" download>Tải bộ prompt ảnh mẫu</a></div>
     </div>
     <div className="inline-form"><button className="outline" disabled={busy || !scriptFile || !imageFile} onClick={() => void submit('preview')}>Kiểm tra hai tệp</button><button className="primary" disabled={busy || !preview || !scriptFile || !imageFile} onClick={() => void submit('import')}>{busy ? 'Đang xử lý…' : 'Tạo bản đồ sản xuất'}</button></div>
     {preview && <div className="catalog-summary"><strong>{preview.title}</strong><span>{preview.part} · {preview.episodes} tập · {preview.scenes} cảnh · {preview.durationSec} giây · {preview.designs} thiết kế · {preview.plannedReferences} lượt tham chiếu</span></div>}

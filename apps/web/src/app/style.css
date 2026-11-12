@@ -17,6 +17,8 @@
 .drive-importer { margin-bottom: 24px; }
 .drive-import-form { display: flex; align-items: end; gap: 12px; margin-top: 16px; }
 .drive-import-form label { flex: 1; min-width: 0; }
+.drive-import-form .drive-prompt-field { flex: 1; min-width: 0; }
+.template-download { justify-self: start; margin-top: 8px; }
 .drive-import-form input { width: 100%; }
 .drive-import-status { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; border-top: 1px solid #34393d; margin-top: 16px; padding-top: 12px; }
 .drive-import-status p { width: 100%; color: #f97066; margin: 0; }
