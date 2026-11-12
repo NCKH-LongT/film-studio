@@ -3,6 +3,9 @@ import { readFileSync } from 'node:fs';
 import { parseImagePromptCatalog } from '../packages/schemas/src/image-prompts';
 import { composeSeedancePortraitWorkflow } from '../apps/api/src/seedance-portrait-prompt';
 import { originalSeedreamUrl } from '../apps/media-worker/src/trusted-seedream';
+import { seedreamImageSource } from '../packages/schemas/src/seedream-source';
+import { videoImageProvenance } from '../apps/api/src/video-image-provenance';
+import { vi } from 'vitest';
 
 const catalog = parseImagePromptCatalog(readFileSync('apps/web/public/templates/image-prompt-catalog-sample.txt', 'utf8'));
 
@@ -23,5 +26,20 @@ describe('Seedance portrait workflow', () => {
     expect(originalSeedreamUrl({ storageKey: 'imports/project/item/different-sha' }, job, now)).toBeNull();
     expect(originalSeedreamUrl({ storageKey: 'imports/project/item/binary-sha' }, { ...job, result: { ...job.result, trustedTextToImage: false } }, now)).toBeNull();
     expect(originalSeedreamUrl({ storageKey: 'imports/project/item/binary-sha' }, job, now + 24 * 3600 * 1000)).toBeNull();
+    expect(seedreamImageSource({ storageKey: 'imports/project/item/binary-sha' }, job, now)).toMatchObject({ source: 'seedream_text_to_image', transfer: 'original_url', reason: 'available' });
+    expect(seedreamImageSource({ storageKey: 'imports/project/item/binary-sha' }, job, now + 24 * 3600 * 1000)).toMatchObject({ source: 'seedream_text_to_image', transfer: 'base64', reason: 'url_expired' });
+    expect(seedreamImageSource({ storageKey: 'imports/project/item/binary-sha' }, { ...job, result: { ...job.result, trustedTextToImage: false } }, now)).toMatchObject({ source: 'seedream_image_to_image', transfer: 'base64' });
+  });
+  it('reports an older pinned image and its actual Seedream origin without exposing the URL', async () => {
+    const old = { id: 'old', assetId: 'character', versionNo: 1, storageKey: 'imports/p/old/old-sha', metadata: { fileName: 'Martin.png' }, sourceKind: 'drive', asset: { name: 'Martin' } };
+    const current = { id: 'current', assetId: 'character', versionNo: 2, storageKey: 'imports/p/current/new-sha', metadata: { fileName: 'Martin.png', generationJobId: 'seedream-job' }, sourceKind: 'ai', asset: { name: 'Martin' } };
+    const db = {
+      assetVersion: { findMany: vi.fn().mockResolvedValueOnce([old, current]).mockResolvedValueOnce([current, old]) },
+      generationJob: { findMany: vi.fn().mockResolvedValue([{ id: 'seedream-job', model: 'dola-seedream-5-0-flash-260915', result: { originalUrl: 'https://example.com/new.png', originalCreatedAt: new Date().toISOString(), trustedTextToImage: true, sha256: 'new-sha' } }]) }
+    };
+    const result = await videoImageProvenance(db as never, 'project', ['old', 'current']);
+    expect(result[0]).toMatchObject({ assetVersionId: 'old', sourceKind: 'drive', transfer: 'base64', latestVersionId: 'current', isCurrent: false });
+    expect(result[1]).toMatchObject({ assetVersionId: 'current', source: 'seedream_text_to_image', transfer: 'original_url', isCurrent: true });
+    expect(JSON.stringify(result)).not.toContain('https://example.com');
   });
 });

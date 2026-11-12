@@ -181,6 +181,8 @@
 .job-reference-images li { margin: 8px 0; }
 .job-reference-images li.rejected { color: #efa8a8; }
 .job-reference-images li strong { display: block; font-size: 11px; }
+.video-image-source { display: block; color: #b9d0c3; font-size: 11px; margin-top: 4px; overflow-wrap: anywhere; }
+.video-image-outdated { display: block; color: #f0b29c; font-size: 11px; margin-top: 4px; }
 .catalog-ref-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 10px; margin: 14px 0; }
 .catalog-ref-grid div { border: 1px solid #34393d; border-radius: 8px; padding: 6px; overflow-wrap: anywhere; }
 .catalog-ref-grid img { display: block; width: 100%; height: 100px; object-fit: contain; }

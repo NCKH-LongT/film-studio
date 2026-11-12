@@ -2,6 +2,7 @@ import { Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { JobKind, jobTelemetry } from '@film/job-telemetry';
 import { Db } from './db';
 import { StudioService } from './studio.service';
+import { videoImageProvenance } from './video-image-provenance';
 
 type MonitoredJob = { id: string; kind: JobKind; status: string; title: string; detail: string; createdAt: Date; updatedAt?: Date; error?: string | null; progress?: number; stage?: string };
 const safeError = (value?: string | null) => value?.replace(/https?:\/\/\S+/gi, '[URL]').replace(/(key|token|password|secret)\s*[:=]\s*\S+/gi, '$1=[REDACTED]').slice(0, 300) || null;
@@ -68,12 +69,11 @@ export class JobMonitorService {
       const selected = input.options;
       const options = selected && typeof selected === 'object' && !Array.isArray(selected) ? selected as Record<string, unknown> : {};
       const imageIds = generation?.targetType === 'video' && Array.isArray(input.imageVersionIds) ? input.imageVersionIds.filter((value): value is string => typeof value === 'string') : [];
-      const versions = imageIds.length ? await this.db.assetVersion.findMany({ where: { id: { in: imageIds }, asset: { projectId } }, select: { id: true, metadata: true, asset: { select: { name: true } } } }) : [];
-      const byId = new Map(versions.map(version => [version.id, version]));
-      const referenceImages = imageIds.map((id, index) => {
-        const version = byId.get(id);
-        const metadata = version?.metadata && typeof version.metadata === 'object' && !Array.isArray(version.metadata) ? version.metadata as Record<string, unknown> : {};
-        return { contentIndex: index + 1, assetVersionId: id, fileName: typeof metadata.fileName === 'string' ? metadata.fileName : version?.asset.name || 'Ảnh đã duyệt' };
+      const sentSources = Array.isArray(input.imageSources) ? input.imageSources.filter((value): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)) : [];
+      const sentById = new Map(sentSources.filter(value => typeof value.assetVersionId === 'string').map(value => [value.assetVersionId as string, value]));
+      const referenceImages = (await videoImageProvenance(this.db, projectId, imageIds)).map((image, index) => {
+        const sent = sentById.get(image.assetVersionId);
+        return { contentIndex: index + 1, ...image, transferRecorded: !!sent, ...(sent && typeof sent.source === 'string' && typeof sent.transfer === 'string' && typeof sent.reason === 'string' ? { source: sent.source, transfer: sent.transfer, reason: sent.reason } : {}) };
       });
       const outcome = generation?.result && typeof generation.result === 'object' && !Array.isArray(generation.result) ? generation.result as Record<string, unknown> : {};
       work = { workflow: generation?.workflow, provider: generation?.provider, model: generation?.model, targetType: generation?.targetType, targetId: generation?.targetId, ...options, referenceImages, ...(generation?.workflow === 'asset_album' ? { totalImages: outcome.total, completedImages: outcome.completed, lastFileName: outcome.lastFileName } : {}), ...(typeof input.albumJobId === 'string' ? { albumJobId: input.albumJobId } : {}), canResume: job.status === 'FAILED' && !!generation?.providerJobId, estimatedCost: generation?.estimatedCost, actualCost: generation?.actualCost };

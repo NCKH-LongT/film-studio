@@ -2,6 +2,7 @@ import { BadRequestException, Inject, Injectable, NotFoundException } from '@nes
 import { Db } from './db';
 import { StudioService } from './studio.service';
 import { bytePlusVideoCapabilities, bytePlusVideoModels } from '@film/schemas';
+import { videoImageProvenance } from './video-image-provenance';
 
 type Provider = 'viggle' | 'kling' | 'seedance';
 const guides: Record<Provider, { workflow: string; guidance: string; docs: string }> = {
@@ -61,6 +62,8 @@ export class ProductionVideoService {
     const paidEnabled = process.env.ENABLE_PAID_PROVIDERS === 'true';
     const balancedImageIds = [...new Set(['character', 'prop', 'background', 'effect'].flatMap(role => attachments.filter(item => item.role === role && item.assetVersionId).slice(0, 1).map(item => item.assetVersionId!)).concat(imageIds))];
     const submissionImageIds = provider === 'kling' || provider === 'seedance' && bytePlusCapabilities?.imageMode === 'first_frame' ? primaryImageId ? [primaryImageId] : [] : provider === 'viggle' ? balancedImageIds.length ? balancedImageIds.slice(0, 4) : primaryImageId ? [primaryImageId] : [] : balancedImageIds.length ? balancedImageIds.slice(0, maxSeedanceImages) : primaryImageId ? [primaryImageId] : [];
-    return { provider, ...guides[provider], projectId: project.id, sceneId: shot.sceneId, shotId, sourceStale: shot.status === 'STALE', scriptVersionId: approvedScript?.id || null, durationSec, aspectRatio, providerModel: provider === 'seedance' ? bytePlusModel : provider === 'kling' ? 'kling-3.0' : 'viggle-h3', prompt, attachments, firstFrameAssetVersionId: firstFrame?.assetVersionId || null, lastFrameAssetVersionId: lastFrame?.assetVersionId || null, submissionImageIds, availableImageIds: [...new Set([...imageIds, ...shot.scene.links.filter(link => link.assetVersion.storageKey).map(link => link.assetVersionId), ...(firstFrame ? [firstFrame.assetVersionId] : [])])], maxReferenceImages: provider === 'viggle' ? 4 : provider === 'seedance' ? maxSeedanceImages : 1, missingPrerequisites: [...new Set(missingPrerequisites)], readyForManualHandoff: !missingPrerequisites.length, automaticSubmissionAvailable: configured && paidEnabled && !missingPrerequisites.length, providerConfigured: configured, paidEnabled };
+    const availableImageIds = [...new Set([...imageIds, ...shot.scene.links.filter(link => link.assetVersion.storageKey).map(link => link.assetVersionId), ...(firstFrame ? [firstFrame.assetVersionId] : [])])];
+    const imageProvenance = await videoImageProvenance(this.db, project.id, availableImageIds);
+    return { provider, ...guides[provider], projectId: project.id, sceneId: shot.sceneId, shotId, sourceStale: shot.status === 'STALE', scriptVersionId: approvedScript?.id || null, durationSec, aspectRatio, providerModel: provider === 'seedance' ? bytePlusModel : provider === 'kling' ? 'kling-3.0' : 'viggle-h3', prompt, attachments, firstFrameAssetVersionId: firstFrame?.assetVersionId || null, lastFrameAssetVersionId: lastFrame?.assetVersionId || null, submissionImageIds, availableImageIds, imageProvenance, maxReferenceImages: provider === 'viggle' ? 4 : provider === 'seedance' ? maxSeedanceImages : 1, missingPrerequisites: [...new Set(missingPrerequisites)], readyForManualHandoff: !missingPrerequisites.length, automaticSubmissionAvailable: configured && paidEnabled && !missingPrerequisites.length, providerConfigured: configured, paidEnabled };
   }
 }

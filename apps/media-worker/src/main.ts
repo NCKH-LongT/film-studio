@@ -11,7 +11,7 @@ import { Readable } from 'node:stream';
 import { jobTelemetry } from '@film/job-telemetry';
 import { downloadProviderVideo, generatePaidVideo, type PaidProvider } from './video-providers';
 import type { PaidVideoOptions } from '@film/schemas';
-import { originalSeedreamUrl } from './trusted-seedream';
+import { seedreamImageSource } from '@film/schemas';
 const ffmpeg = require('ffmpeg-static') as string; const ffprobe = require('ffprobe-static').path as string;
 const exec = promisify(execFile); const db = new PrismaClient();
 const u = new URL(process.env.REDIS_URL || 'redis://localhost:43183');
@@ -39,12 +39,15 @@ async function generate(jobId: string) {
       const images=await Promise.all(ids.map(id=>download(byId.get(id)!)));
       const candidateJobs = await db.generationJob.findMany({where:{id:{in:versions.map(version=>(version.metadata as {generationJobId?:string})?.generationJobId).filter((id):id is string=>!!id)},projectId:job.projectId,workflow:'asset_image',provider:'byteplus'}});
       const candidateById = new Map(candidateJobs.map(candidate=>[candidate.id,candidate]));
-      const trustedImageUrls=ids.map(id=>{
+      const imageSources=ids.map(id=>{
         const version=versions.find(item=>item.id===id);
         const sourceId=(version?.metadata as {generationJobId?:string}|null)?.generationJobId;
         const sourceJob=sourceId?candidateById.get(sourceId):undefined;
-        return originalSeedreamUrl(version, sourceJob);
+        const source=seedreamImageSource(version, sourceJob);
+        return {assetVersionId:id,source:source.source,transfer:source.transfer,reason:source.reason,originalUrl:source.originalUrl};
       });
+      const trustedImageUrls=imageSources.map(source=>source.originalUrl);
+      if(job.provider==='seedance'&&!job.providerJobId) await db.generationJob.update({where:{id:jobId},data:{input:{...input,imageSources:imageSources.map(({assetVersionId,source,transfer,reason})=>({assetVersionId,source,transfer,reason}))} as Prisma.InputJsonValue}});
       const lastFrame=job.provider!=='seedance'&&input.lastFrameVersionId&&byId.has(input.lastFrameVersionId)?await download(byId.get(input.lastFrameVersionId)!):null;
       if(job.provider==='seedance'&&trustedImageUrls.some(Boolean)) await log('GENERATING',`Gửi ${trustedImageUrls.filter(Boolean).length} URL ảnh gốc Seedream tới ModelArk; các ảnh khác gửi Base64`,20);
       const result=await generatePaidVideo({provider:job.provider as PaidProvider,model:job.model,prompt:input.prompt,durationSec:input.durationSec,aspectRatio:input.aspectRatio||'16:9',options:input.options,jobId:job.id,images,trustedImageUrls:job.provider==='seedance'?trustedImageUrls:undefined,lastFrame,existingTaskId:job.providerJobId,onSubmitted:async id=>{await db.generationJob.update({where:{id:jobId},data:{providerJobId:id}});await log('SUBMITTED',`Provider đã nhận job ${id}`,25);},onProgress:async(message,progress)=>log('PROCESSING',message,progress)});
