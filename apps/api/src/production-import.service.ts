@@ -137,6 +137,21 @@ export class ProductionImportService {
     const references = await this.db.sceneReference.findMany({ where: { design: { projectId } }, include: { design: true } });
     const assets = await this.db.asset.findMany({ where: { projectId }, include: { versions: { where: { storageKey: { not: null } }, orderBy: { versionNo: 'desc' } } } });
     let linked = 0;
+    let updated = 0;
+    const repinned = new Set<string>();
+    for (const asset of assets) {
+      const newestByName = new Map<string, string>();
+      for (const version of asset.versions) {
+        const metadata = version.metadata && typeof version.metadata === 'object' && !Array.isArray(version.metadata) ? version.metadata as Record<string, unknown> : {};
+        const name = typeof metadata.fileName === 'string' ? metadata.fileName : typeof metadata.imageName === 'string' ? metadata.imageName : '';
+        if (!name) continue;
+        const newest = newestByName.get(name);
+        if (newest) {
+          updated += await this.studio.repinApprovedVersion(userId, projectId, version.id, newest);
+          repinned.add(version.id);
+        } else newestByName.set(name, version.id);
+      }
+    }
     for (const ref of references) {
       if (ref.role === 'voice') continue;
       const match = assets.flatMap(asset => asset.versions.map(version => ({ asset, version }))).find(({ asset, version }) => {
@@ -145,10 +160,16 @@ export class ProductionImportService {
       });
       if (!match) continue;
       const existing = await this.db.storyAssetLink.findMany({ where: { sceneId: ref.sceneId, role: ref.role }, include: { assetVersion: { select: { metadata: true } } } });
-      if (!existing.some(link => (link.assetVersion.metadata as Record<string, unknown>)?.fileName === ref.fileName)) { await this.db.storyAssetLink.create({ data: { sceneId: ref.sceneId, assetId: match.asset.id, assetVersionId: match.version.id, role: ref.role } }); linked++; }
+      const matching = existing.filter(link => link.assetId === match.asset.id && (link.assetVersion.metadata as Record<string, unknown>)?.fileName === ref.fileName);
+      if (!matching.length) { await this.db.storyAssetLink.create({ data: { sceneId: ref.sceneId, assetId: match.asset.id, assetVersionId: match.version.id, role: ref.role } }); linked++; }
+      else for (const link of matching) {
+        if (link.assetVersionId === match.version.id || repinned.has(link.assetVersionId)) continue;
+        updated += await this.studio.repinApprovedVersion(userId, projectId, link.assetVersionId, match.version.id);
+        repinned.add(link.assetVersionId);
+      }
     }
     const current = await this.map(userId, projectId);
-    return { linked, unresolved: current?.episodes.flatMap(episode => episode.scenes.flatMap(scene => scene.references)).filter(ref => ref.role !== 'voice' && !ref.assetVersionId).length || 0 };
+    return { linked, updated, unresolved: current?.episodes.flatMap(episode => episode.scenes.flatMap(scene => scene.references)).filter(ref => ref.role !== 'voice' && !ref.assetVersionId).length || 0 };
   }
   async bind(userId: string, projectId: string, referenceId: string, assetVersionId: string, expectedFileName?: string) {
     await this.studio.project(userId, projectId, 'EDITOR');
@@ -163,6 +184,6 @@ export class ProductionImportService {
       if (reference.role === 'voice' || version.asset.logicalId !== reference.design.code && metadata.catalogCode !== reference.design.code || typeof metadata.fileName !== 'string') throw new BadRequestException('Chọn ảnh đã duyệt đúng mã thiết kế');
       return tx.sceneReference.updateMany({ where: { designId: reference.designId, fileName: reference.fileName, role: reference.role }, data: { fileName: metadata.fileName } });
     });
-    return { updated: updated.count, ...await this.resolve(userId, projectId) };
+    return { ...await this.resolve(userId, projectId), updated: updated.count };
   }
 }

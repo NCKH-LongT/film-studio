@@ -290,30 +290,7 @@ export class StudioService {
         await tx.asset.update({ where: { id: asset.id }, data: { masterVersionId: v.id, name: groupName } });
       }
       if (replaceVersionId && approvedVersionId && replaceVersionId !== approvedVersionId) {
-        const [links, frames] = await Promise.all([
-          tx.storyAssetLink.findMany({ where: { assetId: asset.id, assetVersionId: replaceVersionId }, select: { sceneId: true, shotId: true } }),
-          tx.shotFrame.findMany({ where: { assetVersionId: replaceVersionId, role: { in: ['first', 'last'] } }, select: { shotId: true } })
-        ]);
-        await tx.storyAssetLink.updateMany({ where: { assetId: asset.id, assetVersionId: replaceVersionId }, data: { assetVersionId: approvedVersionId } });
-        await tx.shotFrame.updateMany({ where: { assetVersionId: replaceVersionId, role: { in: ['first', 'last'] } }, data: { assetVersionId: approvedVersionId } });
-        const sceneIds = [...new Set(links.map(link => link.sceneId).filter((id): id is string => !!id))];
-        const directIds = [...new Set([...links.map(link => link.shotId), ...frames.map(frame => frame.shotId)].filter((id): id is string => !!id))];
-        const affected = await tx.shot.findMany({ where: { OR: [{ id: { in: directIds } }, { sceneId: { in: sceneIds } }] }, select: { id: true } });
-        const shotIds = new Set(affected.map(shot => shot.id));
-        let frontier = [...shotIds];
-        while (frontier.length) {
-          const edges = await tx.frameDependency.findMany({ where: { fromShotId: { in: frontier } }, select: { toShotId: true } });
-          frontier = edges.map(edge => edge.toShotId).filter(id => !shotIds.has(id));
-          for (const id of frontier) shotIds.add(id);
-        }
-        if (shotIds.size) {
-          const affectedIds = [...shotIds];
-          const pendingTakes = await tx.videoTake.findMany({ where: { shotId: { in: affectedIds }, status: 'PENDING' }, select: { id: true, storageKey: true } });
-          staleTakeKeys.push(...pendingTakes.map(take => ({ id: take.id, key: take.storageKey })));
-          await tx.videoTake.updateMany({ where: { shotId: { in: affectedIds }, status: 'PENDING' }, data: { status: 'REJECTED' } });
-          await tx.shotFrame.updateMany({ where: { shotId: { in: affectedIds }, role: 'actual_last' }, data: { status: 'STALE' } });
-          await tx.shot.updateMany({ where: { id: { in: affectedIds } }, data: { status: 'STALE', approvedVideoTakeId: null } });
-        }
+        await this.repointVersion(tx, asset.id, replaceVersionId, approvedVersionId, staleTakeKeys);
       }
       if (approvedVersionId && item.storageKey && typeof metadata.catalogCode === 'string' && typeof metadata.fileName === 'string') {
         const references = await tx.sceneReference.findMany({ where: { design: { projectId: item.batch.projectId, code: metadata.catalogCode }, fileName: metadata.fileName, role: { not: 'voice' } } });
@@ -325,14 +302,63 @@ export class StudioService {
       await tx.importItem.update({ where: { id: itemId }, data: { reviewStatus: 'APPROVED', type, normalizedData: metadata as Prisma.InputJsonValue } });
       return { assetId: asset.id, versionNo: duplicate?.versionNo || (last?.versionNo || 0) + 1 };
     }, { timeout: 30000 });
+    await this.cleanupStaleTakes(staleTakeKeys);
+    return result;
+  }
+  private async repointVersion(tx: Prisma.TransactionClient, assetId: string, oldId: string, newId: string, staleTakeKeys: { id: string; key: string }[]) {
+    const [links, frames] = await Promise.all([
+      tx.storyAssetLink.findMany({ where: { assetId, assetVersionId: oldId }, select: { sceneId: true, shotId: true } }),
+      tx.shotFrame.findMany({ where: { assetVersionId: oldId, role: { in: ['first', 'last'] } }, select: { shotId: true } })
+    ]);
+    if (!links.length && !frames.length) return 0;
+    await tx.storyAssetLink.updateMany({ where: { assetId, assetVersionId: oldId }, data: { assetVersionId: newId } });
+    await tx.shotFrame.updateMany({ where: { assetVersionId: oldId, role: { in: ['first', 'last'] } }, data: { assetVersionId: newId } });
+    const sceneIds = [...new Set(links.map(link => link.sceneId).filter((id): id is string => !!id))];
+    const directIds = [...new Set([...links.map(link => link.shotId), ...frames.map(frame => frame.shotId)].filter((id): id is string => !!id))];
+    const affected = await tx.shot.findMany({ where: { OR: [{ id: { in: directIds } }, { sceneId: { in: sceneIds } }] }, select: { id: true } });
+    const shotIds = new Set(affected.map(shot => shot.id));
+    let frontier = [...shotIds];
+    while (frontier.length) {
+      const edges = await tx.frameDependency.findMany({ where: { fromShotId: { in: frontier } }, select: { toShotId: true } });
+      frontier = edges.map(edge => edge.toShotId).filter(id => !shotIds.has(id));
+      for (const id of frontier) shotIds.add(id);
+    }
+    if (shotIds.size) {
+      const affectedIds = [...shotIds];
+      const pendingTakes = await tx.videoTake.findMany({ where: { shotId: { in: affectedIds }, status: 'PENDING' }, select: { id: true, storageKey: true } });
+      staleTakeKeys.push(...pendingTakes.map(take => ({ id: take.id, key: take.storageKey })));
+      await tx.videoTake.updateMany({ where: { shotId: { in: affectedIds }, status: 'PENDING' }, data: { status: 'REJECTED' } });
+      await tx.shotFrame.updateMany({ where: { shotId: { in: affectedIds }, role: 'actual_last' }, data: { status: 'STALE' } });
+      await tx.shot.updateMany({ where: { id: { in: affectedIds } }, data: { status: 'STALE', approvedVideoTakeId: null } });
+    }
+    return links.length + frames.length;
+  }
+  private async cleanupStaleTakes(staleTakeKeys: { id: string; key: string }[]) {
     for (const take of staleTakeKeys) {
       try {
         const shared = await this.db.videoTake.findFirst({ where: { storageKey: take.key, id: { not: take.id }, status: { in: ['APPROVED', 'PENDING'] } }, select: { id: true } });
-        if (!shared) await this.s3.send(new DeleteObjectCommand({ Bucket: this.bucket, Key: take.key }));
+        if (take.key && !shared) await this.s3.send(new DeleteObjectCommand({ Bucket: this.bucket, Key: take.key }));
         await this.db.videoTake.updateMany({ where: { id: take.id, status: 'REJECTED', storageKey: take.key }, data: { storageKey: '' } });
       } catch (error) { console.error('Stale take cleanup deferred', take.id, error); }
     }
-    return result;
+  }
+  async repinApprovedVersion(userId: string, projectId: string, oldId: string, newId: string) {
+    await this.project(userId, projectId, 'REVIEWER');
+    if (oldId === newId) return 0;
+    const staleTakeKeys: { id: string; key: string }[] = [];
+    const updated = await this.db.$transaction(async tx => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${projectId + ':asset-repin'}))`;
+      const [oldVersion, newVersion] = await Promise.all([
+        tx.assetVersion.findUnique({ where: { id: oldId }, include: { asset: true } }),
+        tx.assetVersion.findUnique({ where: { id: newId }, include: { asset: true } })
+      ]);
+      if (!oldVersion?.storageKey || !newVersion?.storageKey || oldVersion.assetId !== newVersion.assetId || oldVersion.asset.projectId !== projectId || newVersion.asset.projectId !== projectId || oldVersion.versionNo >= newVersion.versionNo) throw new ConflictException('Phiên bản ảnh không thuộc cùng asset đã duyệt');
+      const filename = (metadata: Prisma.JsonValue) => metadata && typeof metadata === 'object' && !Array.isArray(metadata) ? (metadata as Record<string, unknown>).fileName || (metadata as Record<string, unknown>).imageName : null;
+      if (filename(oldVersion.metadata) !== filename(newVersion.metadata)) throw new ConflictException('Hai phiên bản ảnh không cùng tên');
+      return this.repointVersion(tx, oldVersion.assetId, oldId, newId, staleTakeKeys);
+    }, { timeout: 30000 });
+    await this.cleanupStaleTakes(staleTakeKeys);
+    return updated;
   }
   async reviewReadyBatch(userId: string, batchId: string) {
     const batch = await this.db.importBatch.findUnique({ where: { id: batchId } });
