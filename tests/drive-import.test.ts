@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { collectDriveImages, driveCategory, driveLogicalIds, episodeHint, parseDriveFolderLink, PublicDriveClient, sceneHint, type DriveFile } from '../apps/api/src/drive-import.helpers';
+import { collectDriveImages, DriveAccessBlockedError, driveCategory, driveLogicalIds, episodeHint, parseDriveFolderLink, PublicDriveClient, sceneHint, type DriveFile } from '../apps/api/src/drive-import.helpers';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -72,5 +72,13 @@ describe('public Drive asset import', () => {
     vi.stubGlobal('fetch', fetchMock);
     await expect(new PublicDriveClient('key').image({ id: 'image-id', name: 'large.png', mimeType: 'image/png', size: '12' }, 10)).rejects.toThrow('vượt quá');
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+  it('identifies Drive key errors when Google sends a non-JSON 403', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('<html>Forbidden</html>', { status: 403, headers: { 'content-type': 'text/html' } })));
+    await expect(new PublicDriveClient('server-key').folder('folder-id')).rejects.toThrow('Google Drive HTTP 403 (files.get): Google không trả lỗi JSON (text/html). Kiểm tra GOOGLE_DRIVE_API_KEY');
+  });
+  it('stops on the Google automated-queries block', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('<html><title>Sorry...</title><p>... but your computer or network may be sending automated queries.</p></html>', { status: 403, headers: { 'content-type': 'text/html' } })));
+    await expect(new PublicDriveClient('server-key').image({ id: 'image-id', name: 'image.png', mimeType: 'image/png' }, 1024)).rejects.toBeInstanceOf(DriveAccessBlockedError);
   });
 });

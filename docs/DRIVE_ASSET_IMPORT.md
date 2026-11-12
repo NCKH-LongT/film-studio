@@ -36,12 +36,20 @@ Với Jenkins trên cùng server, thêm dòng này vào **Secret File `filmstudi
 
 ## Sử dụng
 
-1. Vào project → **Review Inbox → Nhập bộ ảnh từ Google Drive** và dán URL dạng `https://drive.google.com/drive/folders/FOLDER_ID` (có thể kèm `resourcekey`). Với cấu trúc bộ ảnh ngay dưới gốc, chọn thêm tệp prompt ảnh C/P/B/F trong cùng form; nếu đã lưu catalog trong AI Studio thì không cần chọn lại.
+1. Vào project → **Review Inbox → Google Drive** và dán URL dạng `https://drive.google.com/drive/folders/FOLDER_ID` (có thể kèm `resourcekey`). Với cấu trúc bộ ảnh ngay dưới gốc, chọn thêm tệp prompt ảnh C/P/B/F trong cùng form; nếu đã lưu catalog trong AI Studio thì không cần chọn lại.
 2. Bấm **Tải bộ ảnh**. Job chạy qua Redis; màn hình tự cập nhật trạng thái `QUEUED`, `PROCESSING`, `READY`, `PARTIAL` hoặc `FAILED`.
 3. Xem từng ảnh trong Review Inbox rồi bấm **Approve** hoặc **Reject**. Nếu ảnh của bộ nằm ngay dưới gốc chưa có mã C/P/B/F, nạp catalog trong AI Studio hoặc chọn tệp ở form Drive trước khi duyệt. Tên thư mục cần khớp mục catalog; tên không khớp sẽ được báo cụ thể. Ảnh tải lỗi hiện `PENDING_BINARY`; có thể tải tệp thủ công vào item đó rồi duyệt, hoặc sửa quyền Drive và chạy lại cùng URL.
 4. Vào **Asset Library** để xem ba nhóm Nhân vật / Bối cảnh / Props. Mỗi thẻ là một bộ ảnh; bấm ảnh để phóng to và xem tên, thuộc tính, gợi ý tập/cảnh, tập đang dùng. Trong Script Studio, chọn đúng ảnh khi gắn vào scene; ở shot, chọn đúng ảnh cho first/last frame.
 
 Dán lại cùng URL sẽ quét để lấy ảnh mới và cập nhật phân loại cho ảnh chờ duyệt nếu vừa thêm catalog. Ảnh đã tải không tải lại; ảnh đã duyệt không tạo phiên bản trùng. Nếu nội dung file Drive đổi, checksum/modified time tạo một item mới và cần duyệt lại. Phiên bản đã duyệt vẫn bất biến và các liên kết scene/shot cũ tiếp tục ghim vào phiên bản cũ.
+
+## Khi Google Drive trả HTTP 403
+
+Mở được thư mục trong trình duyệt không xác nhận API key của **API container** dùng được. Production lấy `GOOGLE_DRIVE_API_KEY` từ Secret File Jenkins `filmstudio-prod-env`, khác với `.env` local. Kiểm tra lỗi thực tế từ trong container trước khi đổi quyền chia sẻ. Nếu `files.get` hoặc `files.list` đều 403, kiểm tra key có trong container, Google Drive API đã bật, API restrictions cho phép Google Drive API, và application restrictions phù hợp với **IP public đi ra của server**. Key giới hạn HTTP referrer của website không phù hợp với request Node.js từ server; không thêm referrer giả vào code. Nếu chỉ một ảnh lỗi, kiểm tra quyền tải của chính ảnh đó và `resourcekey` trong link chia sẻ.
+
+Với thư mục Martin `1qzz1NbsePBfXoTtqoxTCvSOBoFjwIjki`, kiểm tra ngày 12/11/2026: API container production đọc được 145 ảnh/59 nhóm nhưng `files.get?alt=media` trả HTML 403 với thông báo Google phát hiện **truy vấn tự động từ mạng của server**; trên máy local, cùng thư mục và ảnh mẫu tải được. Đây là chặn theo mạng ở bước tải bytes, không phải lỗi chia sẻ thư mục. Hệ thống nhận diện thông báo này, dừng ngay batch thay vì gửi tiếp hàng trăm yêu cầu có thể làm tình trạng nặng hơn. Kiểm tra các dịch vụ khác trên cùng IP public, proxy/VPN hoặc lưu lượng bất thường; trao đổi với nhà cung cấp server nếu IP dùng chung hay đang bị Google hạn chế. Trong lúc chờ, có thể tải ảnh trên máy có quyền truy cập rồi đưa vào **Review Inbox → Tải tệp / ZIP** theo từng asset; gói ZIP hoặc Local Bridge cần `manifests/export-manifest.json` đúng định dạng theo hướng dẫn import. Không tự động đổi IP/proxy để né cơ chế chặn của Google.
+
+Sau khi sửa Secret File (nếu lỗi thực sự do key), chạy lại Jenkins để tạo API container với key mới rồi nhập lại cùng URL. Trang Review Inbox giữ lỗi Google trả về; từ bản có chẩn đoán mới, lỗi không phải JSON sẽ chỉ rõ thao tác `files.get`/`files.list` và Content-Type. Không gửi giá trị API key hoặc URL có tham số `key=` khi nhờ hỗ trợ.
 
 ## API và source
 

@@ -4,6 +4,12 @@ import { sha256, parseReferenceFileName, type ImagePromptEntry } from '@film/sch
 export type DriveFolderLink = { id: string; resourceKey?: string };
 export type DriveFile = { id: string; name: string; mimeType: string; size?: string; md5Checksum?: string; modifiedTime?: string; description?: string; resourceKey?: string; capabilities?: { canDownload?: boolean } };
 export type DriveImage = { file: DriveFile; type: 'CHARACTER' | 'PROP' | 'LOCATION' | 'IMAGE'; groupId: string; groupName: string; path: string[]; catalogCode?: string; variant?: string; versionTag?: string | null };
+export class DriveAccessBlockedError extends Error {
+  constructor() {
+    super('Google đang chặn tải ảnh từ mạng của server vì phát hiện truy vấn tự động. Tạm dừng nhập Drive, kiểm tra lưu lượng/IP với nhà cung cấp server hoặc dùng tải tệp/ZIP trên web.');
+    this.name = 'DriveAccessBlockedError';
+  }
+}
 const folderMime = 'application/vnd.google-apps.folder';
 export { folderMime };
 const plain = (value: string) => value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'D');
@@ -104,8 +110,14 @@ export class PublicDriveClient {
     const headers = keys.length ? { 'X-Goog-Drive-Resource-Keys': [...new Set(keys)].join(',') } : undefined;
     const response = await fetch(url, { headers, signal: AbortSignal.timeout(30_000) });
     if (!response.ok) {
-      const body = await response.json().catch(() => ({})) as { error?: { message?: string } };
-      throw new Error(`Google Drive HTTP ${response.status}: ${(body.error?.message || 'Không thể đọc thư mục hoặc ảnh công khai').slice(0, 240)}`);
+      const raw = await response.text();
+      if (response.status === 403 && /(?:computer|network)\s+may\s+be\s+sending\s+automated\s+queries/i.test(raw)) throw new DriveAccessBlockedError();
+      let body: { error?: { message?: string; errors?: { reason?: string }[] } } = {};
+      try { body = JSON.parse(raw); } catch { /* Google can return an HTML error page. */ }
+      const reason = body.error?.errors?.[0]?.reason;
+      const message = body.error?.message || reason || `Google không trả lỗi JSON (${response.headers.get('content-type') || 'không rõ Content-Type'}). Kiểm tra GOOGLE_DRIVE_API_KEY trong API container và quyền dùng Drive API`;
+      const operation = id ? 'files.get' : 'files.list';
+      throw new Error(`Google Drive HTTP ${response.status} (${operation}): ${message.slice(0, 240)}`);
     }
     return response;
   }

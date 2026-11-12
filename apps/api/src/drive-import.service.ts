@@ -4,7 +4,7 @@ import { Queue, Worker } from 'bullmq';
 import { driveImportInput, parseImagePromptCatalog, sha256 } from '@film/schemas';
 import { Db } from './db';
 import { StudioService } from './studio.service';
-import { collectDriveImages, driveLogicalIds, episodeHint, parseDriveFolderLink, PublicDriveClient, sceneHint } from './drive-import.helpers';
+import { collectDriveImages, DriveAccessBlockedError, driveLogicalIds, episodeHint, parseDriveFolderLink, PublicDriveClient, sceneHint } from './drive-import.helpers';
 
 type DriveJob = { batchId: string; userId: string; rootId: string; resourceKey?: string };
 
@@ -85,6 +85,7 @@ export class DriveImportService implements OnModuleDestroy {
           await this.db.importItem.update({ where: { id: item.id }, data: { error: null } });
           downloaded++;
         } catch (error) {
+          if (error instanceof DriveAccessBlockedError) throw error;
           const message = error instanceof Error ? error.message : String(error);
           await this.db.importItem.update({ where: { id: item.id }, data: { error: message.slice(0, 300) } });
           failures.push(`${image.file.name}: ${message}`);
@@ -94,6 +95,7 @@ export class DriveImportService implements OnModuleDestroy {
       return { images: images.length, downloaded, failed: failures.length };
     } catch (error) {
       await this.db.importBatch.update({ where: { id: job.batchId }, data: { status: 'FAILED', error: (error instanceof Error ? error.message : String(error)).slice(0, 500) } });
+      if (error instanceof DriveAccessBlockedError) return { images: 0, downloaded: 0, failed: 1 };
       throw error;
     }
   }
