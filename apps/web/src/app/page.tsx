@@ -10,6 +10,8 @@ import { ReviewInboxPanel, type Batch } from '../components/ReviewInboxPanel';
 import { ProjectDeleteDialog } from '../components/ProjectDeleteDialog';
 import { JobMonitorPanel } from '../components/JobMonitorPanel';
 import { AdminUsersPanel } from '../components/AdminUsersPanel';
+import { AdminResourcesPanel } from '../components/AdminResourcesPanel';
+import { ProviderKeysPanel } from '../components/ProviderKeysPanel';
 
 type Project = ProjectBrief & { id: string; workspaceId: string; deletingAt?: string | null; episodes?: { id: string; number: number; title: string }[] };
 type Membership = { workspaceId: string; role: 'OWNER' | 'EDITOR' | 'REVIEWER' | 'VIEWER'; workspace: { id: string; name: string } };
@@ -30,6 +32,7 @@ export default function Home() {
   const [assets, setAssets] = useState<Asset[]>([]);
   const [imageSeed, setImageSeed] = useState<{ projectId: string; logicalId: string; name: string; type: string; prompt: string; sourceVersionId: string } | null>(null);
   const [tab, setTab] = useState<MainTab>('overview');
+  const [utility, setUtility] = useState<'keys' | 'resources' | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Project | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -43,6 +46,13 @@ export default function Home() {
     } catch { setUser(null); }
   }, []);
   useEffect(() => { void reload(); }, [reload]);
+  useEffect(() => {
+    const id = new URLSearchParams(window.location.search).get('project');
+    if (id && projects.length && selected?.id !== id) {
+      const project = projects.find(item => item.id === id);
+      if (project) { setSelected(project); setTab('overview'); setUtility(null); }
+    }
+  }, [projects, selected?.id]);
   const loadProject = useCallback(async (id: string) => {
     const [project, imports, library] = await Promise.all([
       api<Project>(`projects/${id}`),
@@ -100,7 +110,7 @@ export default function Home() {
     setBatches([]); setAssets([]); setTab('overview');
     await reload();
   };
-  const logout = () => run(async () => { await fetch('/api/auth/logout', { method: 'POST' }); setUser(null); setSelected(null); setProjects([]); });
+  const logout = () => run(async () => { await fetch('/api/auth/logout', { method: 'POST' }); setUser(null); setSelected(null); setProjects([]); setUtility(null); });
   const role = user?.memberships.find(member => member.workspaceId === selected?.workspaceId)?.role;
   const canReview = role === 'OWNER' || role === 'EDITOR' || role === 'REVIEWER';
   const canEdit = role === 'OWNER' || role === 'EDITOR';
@@ -116,14 +126,15 @@ export default function Home() {
 
   return <div className="app-shell">
     <aside className="sidebar"><div className="logo"><span className="brand-mark">F</span><span>Film Studio<small>PRODUCTION WORKSPACE</small></span></div>
-      <div className="nav-label">WORKSPACE</div><button className={`nav ${!selected ? 'active' : ''}`} onClick={() => setSelected(null)}>▦ &nbsp; Dashboard</button>
-      <div className="nav-label">PROJECTS</div>{projects.map(project => <button key={project.id} className={`nav ${selected?.id === project.id ? 'active' : ''}`} onClick={() => { if (project.deletingAt) { setDeleteTarget(project); return; } setSelected(project); setTab('overview'); }}><span className="project-dot" /> {project.name}{project.deletingAt ? ' · đang xóa' : ''}</button>)}
+      <div className="nav-label">WORKSPACE</div><button className={`nav ${!selected && !utility ? 'active' : ''}`} onClick={() => { setSelected(null); setUtility(null); }}>▦ &nbsp; Dashboard</button>
+      <div className="nav-label">PROJECTS</div>{projects.map(project => <button key={project.id} className={`nav ${selected?.id === project.id && !utility ? 'active' : ''}`} onClick={() => { if (project.deletingAt) { setDeleteTarget(project); return; } setSelected(project); setTab('overview'); setUtility(null); }}><span className="project-dot" /> {project.name}{project.deletingAt ? ' · đang xóa' : ''}</button>)}
+      <div className="nav-label">CÀI ĐẶT</div><button className={`nav ${utility === 'keys' ? 'active' : ''}`} onClick={() => setUtility('keys')}>⌁ &nbsp; API keys của tôi</button>{user.role === 'ADMIN' && <button className={`nav ${utility === 'resources' ? 'active' : ''}`} onClick={() => setUtility('resources')}>▤ &nbsp; Tài nguyên hệ thống</button>}
       <div className="sidebar-bottom"><span>{user.email}</span><button onClick={() => void logout()}>Sign out</button></div>
     </aside>
-    <main className="main"><header className="topbar"><div className="crumb">Workspace <span>/</span> {selected?.name || 'Dashboard'}</div><div className="top-actions"><span className="status-dot" /> Local pilot</div></header>
+    <main className="main"><header className="topbar"><div className="crumb">Workspace <span>/</span> {utility === 'keys' ? 'API keys' : utility === 'resources' ? 'Tài nguyên' : selected?.name || 'Dashboard'}</div><div className="top-actions"><span className="status-dot" /> Local pilot</div></header>
       <div className="content">
         {error && <div className="error-banner" role="alert">{error}<button onClick={() => setError('')}>Đóng</button></div>}
-        {!selected ? <>
+        {utility === 'keys' ? <ProviderKeysPanel /> : utility === 'resources' && user.role === 'ADMIN' ? <AdminResourcesPanel /> : !selected ? <>
           <div className="hero"><p className="eyebrow">YOUR STUDIO</p><h1>Bring your story to life.</h1><p>Keep scripts, visual assets and approvals in one place.</p></div>
           <div className="section-head"><div><p className="eyebrow">OVERVIEW</p><h2>Projects</h2></div><span>{projects.length} dự án</span></div>
           <div className="project-grid">{projects.map(project => <div className="project-card" key={project.id}><button className="project-card-open" disabled={!!project.deletingAt} onClick={() => { setSelected(project); setTab('overview'); }}><div className="project-art">✦</div><strong>{project.name}</strong><span>{project.language.toUpperCase()} · {project.aspectRatio}</span><span className="card-link">{project.deletingAt ? 'Đang dọn dữ liệu' : 'Mở dự án →'}</span></button>{project.deletingAt && user.memberships.find(member => member.workspaceId === project.workspaceId)?.role === 'OWNER' && <button className="outline" onClick={() => setDeleteTarget(project)}>Hoàn tất xóa</button>}</div>)}<div className="new-card project-create"><span className="plus">＋</span><strong>Tạo phim mới</strong><ProjectBriefForm initial={emptyBrief} submitLabel="Tạo phim" onSubmit={createProject} /></div></div>

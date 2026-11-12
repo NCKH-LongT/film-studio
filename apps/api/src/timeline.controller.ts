@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Headers, Inject, Param, Post, Put, Query, Res, UploadedFile, UseInterceptors } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Headers, Inject, Param, Post, Put, Query, Res, UploadedFile, UseInterceptors } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import type { Response } from 'express';
 import { Readable } from 'node:stream';
@@ -10,6 +10,9 @@ export class TimelineController {
   constructor(@Inject(StudioService) private studio:StudioService,@Inject(TimelineService) private timeline:TimelineService){}
   private user(a:string){return this.studio.actor(a).sub;}
   @Get('projects/:id/approved-takes') takes(@Headers('authorization') a:string,@Param('id') id:string){return this.timeline.takes(this.user(a),id);}
+  @Get('projects/:id/take-versions') takeVersions(@Headers('authorization') a:string,@Param('id') id:string){return this.timeline.takeVersions(this.user(a),id);}
+  @Get('projects/:id/timeline/versions') versions(@Headers('authorization') a:string,@Param('id') id:string){return this.timeline.versions(this.user(a),id);}
+  @Delete('projects/:id/timeline/versions/:versionId') deleteVersion(@Headers('authorization') a:string,@Param('id') id:string,@Param('versionId') versionId:string){return this.timeline.deleteVersion(this.user(a),id,versionId);}
   @Get('projects/:id/timeline') get(@Headers('authorization') a:string,@Param('id') id:string){return this.timeline.get(this.user(a),id);}
   @Post('projects/:id/timeline/music') @UseInterceptors(FileInterceptor('file',{limits:{fileSize:30*1048576}})) music(@Headers('authorization') a:string,@Param('id') id:string,@UploadedFile() file:Express.Multer.File){return this.timeline.uploadMusic(this.user(a),id,file);}
   @Get('projects/:id/timeline/music') async musicMedia(@Headers('authorization') a:string,@Headers('range') range:string|undefined,@Param('id') id:string,@Query('key') key:string,@Res() res:Response){const o=await this.timeline.musicMedia(this.user(a),id,key,range);res.status(o.ContentRange?206:200);res.setHeader('Content-Type',o.ContentType||'audio/mpeg');res.setHeader('Cache-Control','private, no-store');res.setHeader('Accept-Ranges','bytes');if(o.ContentRange)res.setHeader('Content-Range',o.ContentRange);if(o.ContentLength)res.setHeader('Content-Length',o.ContentLength);(o.Body as Readable).pipe(res);}

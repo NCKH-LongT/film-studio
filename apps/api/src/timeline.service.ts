@@ -16,6 +16,7 @@ import { Queue } from "bullmq";
 import { Db } from "./db";
 import { StudioService } from "./studio.service";
 import { jobTelemetry } from "@film/job-telemetry";
+import { StorageQuotaService } from './storage-quota.service';
 
 type Clip = {
   takeId: string;
@@ -23,11 +24,14 @@ type Clip = {
   durationSec: number;
   zoomStart?: number;
   zoomEnd?: number;
+  volume?: number;
+  muted?: boolean;
+  volumePoints?: { atSec: number; volume: number }[];
 };
 type Timeline = {
   clips: Clip[];
   subtitles?: { startSec: number; endSec: number; text: string }[];
-  music?: { storageKey: string; name: string; volume: number } | null;
+  music?: { storageKey: string; name: string; volume: number; volumePoints?: { atSec: number; volume: number }[] } | null;
 };
 @Injectable()
 export class TimelineService {
@@ -44,6 +48,7 @@ export class TimelineService {
   constructor(
     @Inject(Db) private db: Db,
     @Inject(StudioService) private studio: StudioService,
+    @Inject(StorageQuotaService) private storageQuota: StorageQuotaService,
   ) {
     const u = new URL(process.env.REDIS_URL || "redis://localhost:43183");
     this.queue = new Queue("film-renders", {
@@ -60,6 +65,22 @@ export class TimelineService {
       include: { shot: { select: { id: true, stableId: true } } },
       orderBy: { createdAt: "desc" },
     });
+  }
+  async takeVersions(userId: string, projectId: string) {
+    await this.studio.project(userId, projectId);
+    return this.db.videoTake.findMany({ where: { shot: { scene: { episode: { projectId } } } }, include: { shot: { select: { id: true, stableId: true } } }, orderBy: { createdAt: 'desc' } });
+  }
+  async versions(userId: string, projectId: string) {
+    await this.studio.project(userId, projectId);
+    return this.db.timelineVersion.findMany({ where: { projectId }, orderBy: { versionNo: 'desc' }, select: { id: true, versionNo: true, createdAt: true, renders: { select: { id: true, status: true } } } });
+  }
+  async deleteVersion(userId: string, projectId: string, versionId: string) {
+    await this.studio.project(userId, projectId, 'EDITOR');
+    const version = await this.db.timelineVersion.findFirst({ where: { id: versionId, projectId }, include: { renders: { select: { id: true } } } });
+    if (!version) throw new NotFoundException('Phiên bản timeline không tồn tại');
+    if (version.renders.length) throw new BadRequestException('Phiên bản đã có render; không thể xóa lịch sử đầu vào của bản phim');
+    await this.db.timelineVersion.delete({ where: { id: versionId } });
+    return { deleted: true };
   }
   async get(userId: string, projectId: string) {
     await this.studio.project(userId, projectId);
@@ -87,14 +108,15 @@ export class TimelineService {
     if (!ext)
       throw new BadRequestException("Chỉ hỗ trợ MP3, WAV, M4A hoặc AAC");
     const key = `audio/${projectId}/${randomUUID()}.${ext}`;
-    await this.s3.send(
+    const reserved = await this.storageQuota.reserve(projectId, file.size);
+    try { await this.s3.send(
       new PutObjectCommand({
         Bucket: process.env.S3_BUCKET || "film-studio",
         Key: key,
         Body: file.buffer,
         ContentType: file.mimetype,
       }),
-    );
+    ); } catch (error) { if (reserved) await this.storageQuota.release(projectId, file.size); throw error; }
     return {
       storageKey: key,
       name: file.originalname.slice(0, 120),
@@ -164,6 +186,8 @@ export class TimelineService {
         )
       )
         throw new BadRequestException("Zoom keyframe phải từ 1 đến 2");
+      if (clip.volume !== undefined && (!Number.isFinite(clip.volume) || clip.volume < 0 || clip.volume > 2) || clip.muted !== undefined && typeof clip.muted !== 'boolean') throw new BadRequestException('Âm lượng clip không hợp lệ');
+      this.validatePoints(clip.volumePoints, clip.durationSec);
       total += clip.durationSec;
     }
     if (total > 300)
@@ -196,6 +220,7 @@ export class TimelineService {
         music.volume > 1
       )
         throw new BadRequestException("Nhạc nền không hợp lệ");
+      this.validatePoints(music.volumePoints, total);
       try {
         await this.s3.send(
           new HeadObjectCommand({
@@ -221,6 +246,11 @@ export class TimelineService {
         status: "APPROVED",
       },
     });
+  }
+  private validatePoints(points: { atSec: number; volume: number }[] | undefined, duration: number) {
+    if (points === undefined) return;
+    if (!Array.isArray(points) || points.length > 32 || points.some(point => !Number.isFinite(point?.atSec) || point.atSec < 0 || point.atSec > duration || !Number.isFinite(point?.volume) || point.volume < 0 || point.volume > 2)) throw new BadRequestException('Điểm âm lượng không hợp lệ');
+    if (new Set(points.map(point => point.atSec)).size !== points.length) throw new BadRequestException('Điểm âm lượng không được trùng thời gian');
   }
   async render(
     userId: string,

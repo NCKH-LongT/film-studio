@@ -28,6 +28,7 @@ export function currentVersions(asset: Asset) {
 
 export function AssetLibrary({ projectId, assets, onAdd, onRegenerate, onOpenAi }: { projectId: string; assets: Asset[]; onAdd: () => void; onRegenerate?: (asset: Asset, version: AssetVersion) => void; onOpenAi?: () => void }) {
   const [selected, setSelected] = useState<{ asset: Asset; version: AssetVersion } | null>(null);
+  const [selectedAlbum, setSelectedAlbum] = useState<Asset | null>(null);
   const [album, setAlbum] = useState<AlbumPlan | null>(null);
   const [albumBusy, setAlbumBusy] = useState(false);
   const [albumError, setAlbumError] = useState('');
@@ -78,11 +79,11 @@ export function AssetLibrary({ projectId, assets, onAdd, onRegenerate, onOpenAi 
     finally { setAlbumBusy(false); }
   }
   useEffect(() => {
-    if (!selected && !album) return;
-    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') { setSelected(null); setAlbum(null); } };
+    if (!selected && !album && !selectedAlbum) return;
+    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') { setSelected(null); setAlbum(null); setSelectedAlbum(null); } };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [selected, album]);
+  }, [selected, album, selectedAlbum]);
   return <>
     <div className="section-head"><div><p className="eyebrow">APPROVED REFERENCES</p><h2>Asset Library</h2><p className="muted">{assets.length} bộ asset · {assets.reduce((sum, asset) => sum + currentVersions(asset).length, 0)} ảnh hiện hành</p></div><button className="primary" onClick={onAdd}>+ Thêm assets</button></div>
     {albumBusy && !album && <p role="status">Đang đọc bộ ảnh...</p>}
@@ -95,15 +96,16 @@ export function AssetLibrary({ projectId, assets, onAdd, onRegenerate, onOpenAi 
         <div className="section-head"><h3>{section.title}</h3><span>{members.length} bộ · {members.reduce((sum, asset) => sum + currentVersions(asset).length, 0)} ảnh</span></div>
         {members.length ? <div className="asset-grid">{members.map(asset => <article className="asset-card asset-album" key={asset.id}>
           <div className="asset-album-head"><div><small>{asset.type}</small><h3>{asset.name}</h3><p>{currentVersions(asset).length} ảnh hiện hành · {asset.logicalId}</p></div>{onRegenerate && ['CHARACTER', 'PROP', 'LOCATION'].includes(asset.type) && <button className="outline" type="button" disabled={albumBusy} onClick={() => void openAlbum(asset)}>Tạo lại bộ ảnh</button>}</div>
-          <div className="asset-thumbnails">{currentVersions(asset).map(version => <button className="asset-thumbnail" key={version.id} onClick={() => setSelected({ asset, version })} aria-label={`Xem ${meta(version, 'imageName') || asset.name}`}>
+          <div className="asset-thumbnails">{currentVersions(asset).slice(0, 4).map(version => <button className="asset-thumbnail" key={version.id} onClick={() => setSelected({ asset, version })} aria-label={`Xem ${meta(version, 'imageName') || asset.name}`}>
             <span className="asset-thumbnail-image">{version.storageKey ? <img src={`${imageUrl(version)}?size=thumb`} alt={meta(version, 'imageName') || asset.name} loading="lazy" decoding="async" /> : <span>✦</span>}</span>
             <strong>{meta(version, 'imageName') || (asset.versions.length > 1 ? `Bản ${version.versionNo}` : asset.name)}</strong>
             <small>{meta(version, 'sceneHint') || `Version ${version.versionNo}`}</small>
             <small>{usage(version)}</small>
-          </button>)}</div>{asset.versions.filter(version => version.storageKey).length > currentVersions(asset).length && <details className="asset-history"><summary>Lịch sử ảnh ({asset.versions.filter(version => version.storageKey).length - currentVersions(asset).length})</summary><div className="asset-history-list">{asset.versions.filter(version => version.storageKey && !currentVersions(asset).some(current => current.id === version.id)).map(version => <button type="button" key={version.id} className="outline" onClick={() => setSelected({ asset, version })}>{meta(version, 'fileName') || asset.name} · bản {version.versionNo}</button>)}</div></details>}
+          </button>)}</div>{currentVersions(asset).length > 4 && <button type="button" className="outline asset-open-album" onClick={() => setSelectedAlbum(asset)}>Xem toàn bộ {currentVersions(asset).length} ảnh</button>}{asset.versions.filter(version => version.storageKey).length > currentVersions(asset).length && <details className="asset-history"><summary>Lịch sử ảnh ({asset.versions.filter(version => version.storageKey).length - currentVersions(asset).length})</summary><div className="asset-history-list">{asset.versions.filter(version => version.storageKey && !currentVersions(asset).some(current => current.id === version.id)).map(version => <button type="button" key={version.id} className="outline" onClick={() => setSelected({ asset, version })}>{meta(version, 'fileName') || asset.name} · bản {version.versionNo}</button>)}</div></details>}
         </article>)}</div> : <div className="empty">Chưa có bộ ảnh nào.</div>}
       </section>;
     })}
+    {selectedAlbum && <div className="asset-modal-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) setSelectedAlbum(null); }}><div className="panel asset-gallery-dialog" role="dialog" aria-modal="true" aria-label={`Bộ ảnh ${selectedAlbum.name}`}><div className="section-head"><h2>{selectedAlbum.name} · {currentVersions(selectedAlbum).length} ảnh</h2><button type="button" className="outline" onClick={() => setSelectedAlbum(null)} autoFocus>Đóng</button></div><div className="asset-thumbnails">{currentVersions(selectedAlbum).map(version => <button type="button" className="asset-thumbnail" key={version.id} onClick={() => { setSelected({ asset: selectedAlbum, version }); setSelectedAlbum(null); }}><span className="asset-thumbnail-image"><img src={`${imageUrl(version)}?size=thumb`} alt={meta(version, 'imageName') || selectedAlbum.name} loading="lazy" /></span><strong>{meta(version, 'imageName') || meta(version, 'fileName') || selectedAlbum.name}</strong><small>{usage(version)}</small></button>)}</div></div></div>}
     {selected && <div className="asset-modal-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) setSelected(null); }}>
       <div className="asset-modal" role="dialog" aria-modal="true" aria-label={`Ảnh ${meta(selected.version, 'imageName') || selected.asset.name}`}>
         <button className="asset-modal-close" onClick={() => setSelected(null)} autoFocus aria-label="Đóng ảnh">×</button>

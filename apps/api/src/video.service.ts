@@ -39,6 +39,8 @@ export class VideoService {
     }
     const durationSec = options?.durationSec ?? b.durationSec!;
     const approved=await this.db.scriptVersion.findFirst({where:{episodeId:shot.scene.episodeId,status:'APPROVED'},orderBy:{versionNo:'desc'}});if(!approved)throw new BadRequestException('Approve script before video generation');
+    const sceneRevision = await this.db.scene.findUnique({ where: { id: shot.sceneId }, select: { updatedAt: true } });
+    if (sceneRevision && sceneRevision.updatedAt > approved.createdAt) throw new ConflictException('Cảnh hoặc shot đã thay đổi; duyệt lại kịch bản trước khi tạo video');
     const first=await this.db.shotFrame.findUnique({where:{shotId_role:{shotId,role:'first'}}});if(!paid&&(!first||first.status!=='READY'))throw new BadRequestException('First frame required');
     const last=await this.db.shotFrame.findUnique({where:{shotId_role:{shotId,role:'last'}}});
     const projectId=shot.scene.episode.projectId;
@@ -48,19 +50,47 @@ export class VideoService {
     const lastFrameVersionId = pack && (options?.provider==='kling'||options?.provider==='viggle'&&options.imageMode==='first_frame') && selectedImages[0]===pack.firstFrameAssetVersionId ? pack.lastFrameAssetVersionId : null;
     const input=pack ? {prompt:paidPrompt,durationSec,aspectRatio:pack.aspectRatio,options,firstFrameVersionId:options?.provider==='seedance'&&bytePlusCapabilities?.imageMode!=='first_frame'||options?.provider==='viggle'&&options.imageMode==='references'?null:selectedImages[0],lastFrameVersionId:options?.provider==='seedance'?null:lastFrameVersionId,imageVersionIds:selectedImages,scriptVersionId:approved.id} : {prompt:b.prompt,durationSec,firstFrameVersionId:first!.assetVersionId,lastFrameVersionId:last?.assetVersionId,scriptVersionId:approved.id};
     const viggleRate=options?.provider==='viggle'?({ '480p':1,'768p':1,'1080p':2,'2k':3,'4k':5 } as const)[options.resolution]:0;
-    const job=await this.db.generationJob.upsert({where:{projectId_idempotencyKey:{projectId,idempotencyKey:b.idempotencyKey}},update:{},create:{projectId,targetType:'video',targetId:shotId,provider:b.provider,model,workflow:pack ? 'provider_image_to_video':'first_last_frame',input:input as Prisma.InputJsonValue,idempotencyKey:b.idempotencyKey,...(options?.provider==='viggle'?{estimatedCost:(durationSec*viggleRate+Number(options.enhance))*0.01}:paid?{}:{estimatedCost:0})}});
+    const job=await this.db.$transaction(async tx => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${projectId + ':' + b.idempotencyKey}))`;
+      const existing = await tx.generationJob.findUnique({ where: { projectId_idempotencyKey: { projectId, idempotencyKey: b.idempotencyKey } } });
+      if (existing) return existing;
+      if (paid) {
+        const quota = await tx.userQuota.findUnique({ where: { userId } });
+        if (quota?.maxVideoSeconds !== null && quota?.maxVideoSeconds !== undefined) {
+          const claimed = await tx.userQuota.updateMany({ where: { userId, usedVideoSeconds: { lte: quota.maxVideoSeconds - durationSec } }, data: { usedVideoSeconds: { increment: durationSec } } });
+          if (!claimed.count) throw new ConflictException('Đã hết hạn mức giây tạo video');
+        }
+      }
+      return tx.generationJob.create({data:{projectId,targetType:'video',targetId:shotId,provider:b.provider,model,workflow:pack ? 'provider_image_to_video':'first_last_frame',input:input as Prisma.InputJsonValue,idempotencyKey:b.idempotencyKey,actorUserId:userId,...(options?.provider==='viggle'?{estimatedCost:(durationSec*viggleRate+Number(options.enhance))*0.01}:paid?{}:{estimatedCost:0})}});
+    });
     if(job.targetId!==shotId||job.provider!==b.provider||job.model!==model)throw new ConflictException('Idempotency key belongs to another video request');
     if(job.status==='QUEUED') await jobTelemetry.append(projectId,'generation',job.id,'QUEUED','Đã xếp hàng tạo video shot',0);
     if(job.status==='QUEUED') await this.queue.add('generate',{jobId:job.id},{jobId:job.id,attempts:paid?1:2,backoff:{type:'exponential',delay:2000},removeOnComplete:100,removeOnFail:100});
     return job;
   }
   async takes(userId: string, shotId: string) { await this.shot(userId,shotId);return this.db.videoTake.findMany({where:{shotId},orderBy:{createdAt:'desc'}}); }
+  async context(userId: string, takeId: string) {
+    const take = await this.db.videoTake.findUnique({ where: { id: takeId }, include: { shot: { include: { scene: { include: { episode: true } } } } } });
+    if (!take) throw new NotFoundException('Take không tồn tại');
+    await this.studio.project(userId, take.shot.scene.episode.projectId);
+    const job = await this.db.generationJob.findFirst({ where: { projectId: take.shot.scene.episode.projectId, targetId: take.shotId, result: { path: ['takeId'], equals: takeId } }, orderBy: { createdAt: 'desc' } });
+    const input = job?.input as { prompt?: string; options?: unknown; imageVersionIds?: string[] } | undefined;
+    return { takeId, shotId: take.shotId, sceneId: take.shot.sceneId, stableId: take.shot.stableId, takeStatus: take.status, durationSec: take.durationSec, provider: job?.provider || null, model: job?.model || null, prompt: input?.prompt || '', options: input?.options || null, imageVersionIds: input?.imageVersionIds || [], generationJobId: job?.id || null };
+  }
   async resume(userId: string, jobId: string) {
     const job=await this.db.generationJob.findUnique({where:{id:jobId}});
     if(!job||job.targetType!=='video')throw new NotFoundException('Video job not found');
     await this.shot(userId,job.targetId,'EDITOR');
     if(!job.providerJobId||job.status!=='FAILED')throw new ConflictException('Only failed provider jobs with a saved task ID can be resumed safely');
     if(process.env.ENABLE_PAID_PROVIDERS!=='true')throw new BadRequestException('Paid providers disabled');
+    const duration = Number((job.input as { durationSec?: number })?.durationSec || 0);
+    if (job.actorUserId && duration) {
+      const quota = await this.db.userQuota.findUnique({ where: { userId: job.actorUserId } });
+      if (quota?.maxVideoSeconds !== null && quota?.maxVideoSeconds !== undefined) {
+        const claimed = await this.db.userQuota.updateMany({ where: { userId: job.actorUserId, usedVideoSeconds: { lte: quota.maxVideoSeconds - duration } }, data: { usedVideoSeconds: { increment: duration } } });
+        if (!claimed.count) throw new ConflictException('Đã hết hạn mức giây tạo video');
+      }
+    }
     const changed=await this.db.generationJob.updateMany({where:{id:jobId,status:'FAILED',providerJobId:{not:null}},data:{status:'QUEUED',error:null}});
     if(!changed.count)throw new ConflictException('Job was already resumed');
     await jobTelemetry.append(job.projectId,'generation',jobId,'RETRY','Tiếp tục theo dõi task ID đã gửi; không tạo yêu cầu tính phí mới',0);
@@ -72,22 +102,43 @@ export class VideoService {
     const take = await this.db.videoTake.findUnique({ where: { id: takeId } });
     if (!take) throw new NotFoundException('Take không tồn tại');
     await this.shot(userId, take.shotId, 'REVIEWER');
+    const projectId = (await this.db.shot.findUnique({ where: { id: take.shotId }, select: { scene: { select: { episode: { select: { projectId: true } } } } } }))!.scene.episode.projectId;
+    const versions = await this.db.timelineVersion.findMany({ where: { projectId }, select: { id: true, tracks: true } });
+    if (versions.some(version => ((version.tracks as { clips?: { takeId?: string }[] })?.clips || []).some(clip => clip.takeId === takeId))) throw new ConflictException('Take đang được dùng trong timeline đã lưu; xóa hoặc thay phiên bản timeline trước');
     return this.db.$transaction(async tx => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${takeId + ':review'}))`;
       const current = await tx.videoTake.findUnique({ where: { id: takeId } });
       if (!current) throw new NotFoundException('Take không tồn tại');
-      if (current.status !== 'REJECTED') throw new ConflictException('Chỉ xóa được take đã từ chối');
+      if (current.status === 'PENDING') throw new ConflictException('Take đang chờ duyệt; hãy duyệt hoặc từ chối trước');
       let deletedMedia = false;
       if (current.storageKey) {
-        const shared = await tx.videoTake.findFirst({ where: { storageKey: current.storageKey, id: { not: takeId }, status: { in: ['APPROVED', 'PENDING'] } }, select: { id: true } });
+        const shared = await tx.videoTake.findFirst({ where: { storageKey: current.storageKey, id: { not: takeId } }, select: { id: true } });
         if (!shared) {
           await this.s3.send(new DeleteObjectCommand({ Bucket: this.bucket, Key: current.storageKey }));
           deletedMedia = true;
         }
       }
       await tx.videoTake.delete({ where: { id: takeId } });
+      const shot = await tx.shot.findUnique({ where: { id: take.shotId }, select: { approvedVideoTakeId: true } });
+      if (shot?.approvedVideoTakeId === takeId) {
+        const replacement = await tx.videoTake.findFirst({ where: { shotId: take.shotId, status: 'APPROVED' }, orderBy: { createdAt: 'desc' }, select: { id: true } });
+        await tx.shot.update({ where: { id: take.shotId }, data: { approvedVideoTakeId: replacement?.id || null, status: replacement ? 'READY' : 'STALE' } });
+      }
       return { deleted: true, deletedMedia };
     }, { timeout: 30000 });
+  }
+  async deleteMany(userId: string, projectId: string, ids: string[]) {
+    await this.studio.project(userId, projectId, 'REVIEWER');
+    if (!Array.isArray(ids) || !ids.length || ids.length > 50 || ids.some(id => typeof id !== 'string')) throw new BadRequestException('Chọn 1–50 take');
+    const unique = [...new Set(ids)];
+    const takes = await this.db.videoTake.findMany({ where: { id: { in: unique }, shot: { scene: { episode: { projectId } } } }, select: { id: true } });
+    if (takes.length !== unique.length) throw new NotFoundException('Có take không thuộc dự án');
+    const deleted: string[] = [], failed: { id: string; message: string }[] = [];
+    for (const id of unique) {
+      try { await this.deleteRejected(userId, id); deleted.push(id); }
+      catch (error) { failed.push({ id, message: error instanceof Error ? error.message : 'Không xóa được take' }); }
+    }
+    return { deleted, failed };
   }
   async review(userId: string, takeId: string, action:'approve'|'reject') {
     if(action!=='approve'&&action!=='reject')throw new BadRequestException('Invalid review action');

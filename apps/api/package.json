@@ -12,6 +12,7 @@
     "@aws-sdk/client-s3": "^3.900.0",
     "@film/job-telemetry": "workspace:*",
     "@film/schemas": "workspace:*",
+    "@film/storage-quota": "workspace:*",
     "@nestjs/common": "12.4.2",
     "@nestjs/core": "12.4.2",
     "@nestjs/platform-express": "12.4.2",

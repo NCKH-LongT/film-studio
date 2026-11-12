@@ -9,6 +9,7 @@ import { Db } from './db';
 import { readZip } from './zip';
 import { matchDriveCatalogEntry } from './drive-import.helpers';
 import { FirebaseStorageService } from './firebase-storage.service';
+import { StorageQuotaService } from './storage-quota.service';
 
 type Actor = { sub: string; email: string };
 const rank: Record<Role, number> = { VIEWER: 0, REVIEWER: 1, EDITOR: 2, OWNER: 3 };
@@ -18,7 +19,7 @@ const primaryAdminEmail = 'truonglongkt2021@gmail.com';
 export class StudioService {
   private s3 = new S3Client({ region: 'us-east-1', endpoint: process.env.S3_ENDPOINT || 'http://localhost:43190', forcePathStyle: true, credentials: { accessKeyId: process.env.S3_ACCESS_KEY || 'filmdev', secretAccessKey: process.env.S3_SECRET_KEY || 'filmdevpassword' } });
   private bucket = process.env.S3_BUCKET || 'film-studio';
-  constructor(@Inject(Db) private db: Db, @Inject(FirebaseStorageService) private firebase: FirebaseStorageService) {}
+  constructor(@Inject(Db) private db: Db, @Inject(FirebaseStorageService) private firebase: FirebaseStorageService, @Inject(StorageQuotaService) private storageQuota: StorageQuotaService) {}
 
   private secret() { const s = process.env.JWT_SECRET; if (!s || s.length < 32) throw new Error('JWT_SECRET must have at least 32 characters'); return s; }
   private async requireAdmin(userId: string) {
@@ -97,7 +98,16 @@ export class StudioService {
   }
   async me(userId: string) { return this.db.user.findUnique({ where: { id: userId }, select: { id: true, email: true, role: true, memberships: { include: { workspace: true } } } }); }
   async listProjects(userId: string) { return this.db.project.findMany({ where: { workspace: { members: { some: { userId } } } }, orderBy: { updatedAt: 'desc' } }); }
-  async createProject(userId: string, workspaceId: string, raw: unknown) { await this.member(userId, workspaceId, 'EDITOR'); const input = projectInput.parse(raw); return this.db.project.create({ data: { workspaceId, ...input } }); }
+  async createProject(userId: string, workspaceId: string, raw: unknown) {
+    await this.member(userId, workspaceId, 'EDITOR');
+    const input = projectInput.parse(raw);
+    return this.db.$transaction(async tx => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${userId + ':projects'}))`;
+      const quota = await tx.userQuota.findUnique({ where: { userId } });
+      if (quota?.maxProjects !== null && quota?.maxProjects !== undefined && await tx.project.count({ where: { createdByUserId: userId } }) >= quota.maxProjects) throw new ConflictException('Đã đạt giới hạn tạo dự án');
+      return tx.project.create({ data: { workspaceId, createdByUserId: userId, ...input } });
+    });
+  }
   async updateProject(userId: string, id: string, raw: unknown) { await this.project(userId, id, 'EDITOR'); const input = projectUpdateInput.parse(raw); return this.db.project.update({ where: { id }, data: input }); }
   async getProject(userId: string, id: string) { await this.project(userId, id); return this.db.project.findUnique({ where: { id }, include: { episodes: { orderBy: { number: 'asc' } }, _count: { select: { assets: true, imports: true, jobs: true } } } }); }
   async updateBible(userId: string, id: string, bible: unknown) { await this.project(userId, id, 'EDITOR'); return this.db.project.update({ where: { id }, data: { bible: bible as Prisma.InputJsonValue } }); }
@@ -283,9 +293,19 @@ export class StudioService {
     }
     if (item.storageKey === key) return item;
     if (item.storageKey) throw new ConflictException('Import item already has different binary');
-    await this.ensureBucket(); await this.s3.send(new PutObjectCommand({ Bucket: this.bucket, Key: key, Body: b, ContentType: mime, Metadata: { sha256: checksum } }));
-    const firebasePath = await this.firebase.uploadImage({ projectId: item.batch.projectId, itemId, logicalId: item.logicalId, type: item.type, fileName: file.originalname || `${item.logicalId}.png`, bytes: b, mime, checksum, catalog: typeof metadata.catalogCode === 'string' ? metadata.catalogCode : undefined, prompt: typeof metadata.prompt === 'string' ? metadata.prompt : undefined, description: typeof metadata.description === 'string' ? metadata.description : undefined });
-    return this.db.importItem.update({ where: { id: itemId }, data: { storageKey: key, mediaState: 'READY', error: null, contentSha: sha256(item.contentSha + checksum), normalizedData: { ...metadata, ...(firebasePath ? { firebasePath } : {}) } as Prisma.InputJsonValue } });
+    const projectStorage = await this.db.project.findUnique({ where: { id: item.batch.projectId }, select: { createdByUserId: true, firebaseBucket: true } });
+    const firebaseOwnerId = projectStorage?.createdByUserId || userId;
+    const firebaseEnabled = !!projectStorage?.firebaseBucket || this.firebase.enabled() || !!await this.db.userProviderKey.findUnique({ where: { userId_provider: { userId: firebaseOwnerId, provider: 'firebase' } }, select: { userId: true } });
+    const reserved = await this.storageQuota.reserve(item.batch.projectId, b.length * (firebaseEnabled ? 2 : 1));
+    try {
+      await this.ensureBucket(); await this.s3.send(new PutObjectCommand({ Bucket: this.bucket, Key: key, Body: b, ContentType: mime, Metadata: { sha256: checksum } }));
+      const firebasePath = await this.firebase.uploadImage({ projectId: item.batch.projectId, itemId, logicalId: item.logicalId, type: item.type, fileName: file.originalname || `${item.logicalId}.png`, bytes: b, mime, checksum, catalog: typeof metadata.catalogCode === 'string' ? metadata.catalogCode : undefined, prompt: typeof metadata.prompt === 'string' ? metadata.prompt : undefined, description: typeof metadata.description === 'string' ? metadata.description : undefined }, userId);
+      return await this.db.importItem.update({ where: { id: itemId }, data: { storageKey: key, mediaState: 'READY', error: null, contentSha: sha256(item.contentSha + checksum), normalizedData: { ...metadata, ...(firebasePath ? { firebasePath } : {}) } as Prisma.InputJsonValue } });
+    } catch (error) {
+      if (reserved) await this.storageQuota.release(item.batch.projectId, b.length * (firebaseEnabled ? 2 : 1));
+      await this.s3.send(new DeleteObjectCommand({ Bucket: this.bucket, Key: key })).catch(() => undefined);
+      throw error;
+    }
   }
   async reviewItem(userId: string, itemId: string, action: 'approve'|'reject', supersedeNewer = false) {
     const item = await this.db.importItem.findUnique({ where: { id: itemId }, include: { batch: true } }); if (!item) throw new NotFoundException();

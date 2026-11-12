@@ -6,7 +6,7 @@ import { ProductionController } from './production.controller';
 import { ProductionService } from './production.service';
 import { ScriptTransferService } from './script-transfer.service';
 import { DeviceGuard } from './device.guard';
-import { APP_GUARD } from '@nestjs/core';
+import { APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import { GenerationController } from './generation.controller';
 import { GenerationService } from './generation.service';
 import { VideoController } from './video.controller';
@@ -28,6 +28,13 @@ import { JobMonitorService } from './job-monitor.service';
 import { FirebaseStorageService } from './firebase-storage.service';
 import { ProjectOverviewController } from './project-overview.controller';
 import { ProjectOverviewService } from './project-overview.service';
+import { ShotWorkService } from './shot-work.service';
+import { StatsRefreshInterceptor } from './stats-refresh.interceptor';
+import { AccountSettingsService } from './account-settings.service';
+import { AccountSettingsController } from './account-settings.controller';
+import { AdminResourcesService } from './admin-resources.service';
+import { AdminResourcesController } from './admin-resources.controller';
+import { StorageQuotaService } from './storage-quota.service';
 
-@Module({ controllers: [StudioController, ProjectOverviewController, ProductionController, GenerationController, VideoController, TimelineController, AiStudioController, ImagePromptCatalogController, ProductionImportController, ProductionVideoController, JobMonitorController], providers: [Db, FirebaseStorageService, StudioService, ProjectOverviewService, ProjectDeletionService, DriveImportService, ImagePromptCatalogService, ProductionImportService, ProductionVideoService, ProductionService, ScriptTransferService, GenerationService, VideoService, TimelineService, AiStudioService, JobMonitorService, { provide: APP_GUARD, useClass: DeviceGuard }] })
+@Module({ controllers: [StudioController, ProjectOverviewController, ProductionController, GenerationController, VideoController, TimelineController, AiStudioController, ImagePromptCatalogController, ProductionImportController, ProductionVideoController, JobMonitorController, AccountSettingsController, AdminResourcesController], providers: [Db, FirebaseStorageService, StudioService, ProjectOverviewService, ProjectDeletionService, DriveImportService, ImagePromptCatalogService, ProductionImportService, ProductionVideoService, ProductionService, ScriptTransferService, ShotWorkService, GenerationService, VideoService, TimelineService, AiStudioService, JobMonitorService, AccountSettingsService, AdminResourcesService, StorageQuotaService, StatsRefreshInterceptor, { provide: APP_GUARD, useClass: DeviceGuard }, { provide: APP_INTERCEPTOR, useExisting: StatsRefreshInterceptor }] })
 export class AppModule {}

@@ -2,6 +2,7 @@ import { Worker } from "bullmq";
 import { PrismaClient } from "@prisma/client";
 import {
   GetObjectCommand,
+  HeadObjectCommand,
   PutObjectCommand,
   S3Client,
 } from "@aws-sdk/client-s3";
@@ -13,6 +14,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { jobTelemetry } from "@film/job-telemetry";
+import { volumeFilter, type VolumePoint } from "./volume";
+import { releaseProjectBytes, reserveProjectBytes } from '@film/storage-quota';
 
 const ffmpeg = require("ffmpeg-static") as string,
   ffprobe = require("ffprobe-static").path as string,
@@ -34,6 +37,13 @@ async function download(key: string) {
   const chunks: Buffer[] = [];
   for await (const c of o.Body as Readable) chunks.push(Buffer.from(c));
   return Buffer.concat(chunks);
+}
+async function storeProjectObject(projectId: string, key: string, bytes: Buffer, contentType: string, checksum?: string) {
+  const existing = await s3.send(new HeadObjectCommand({ Bucket: bucket, Key: key })).catch(error => { if ((error as { $metadata?: { httpStatusCode?: number } }).$metadata?.httpStatusCode === 404) return null; throw error; });
+  if (existing) return;
+  const reserved = await reserveProjectBytes(db, projectId, bytes.length);
+  try { await s3.send(new PutObjectCommand({ Bucket: bucket, Key: key, Body: bytes, ContentType: contentType, ...(checksum ? { Metadata: { sha256: checksum } } : {}) })); }
+  catch (error) { if (reserved) await releaseProjectBytes(db, projectId, bytes.length); throw error; }
 }
 function srtTime(seconds: number) {
   const ms = Math.round(seconds * 1000),
@@ -77,9 +87,12 @@ async function render(renderJobId: string) {
       durationSec: number;
       zoomStart?: number;
       zoomEnd?: number;
+      volume?: number;
+      muted?: boolean;
+      volumePoints?: VolumePoint[];
     }[];
     subtitles?: { startSec: number; endSec: number; text: string }[];
-    music?: { storageKey: string; volume: number } | null;
+    music?: { storageKey: string; volume: number; volumePoints?: VolumePoint[] } | null;
   };
   const dir = await mkdtemp(join(tmpdir(), "film-render-"));
   try {
@@ -151,7 +164,7 @@ async function render(renderJobId: string) {
         "-vf",
         baseFilter + zoomFilter,
         "-af",
-        "apad",
+        `${volumeFilter(clip.muted ? 0 : clip.volume ?? 1, clip.muted ? [] : clip.volumePoints)},apad`,
         "-r",
         String(fps),
         "-c:v",
@@ -224,7 +237,7 @@ async function render(renderJobId: string) {
           "-i",
           music,
           "-filter_complex",
-          `[0:a]volume=1[original];[1:a]volume=${tracks.music.volume}[background];[original][background]amix=inputs=2:duration=first:dropout_transition=0[mixed]`,
+          `[0:a]volume=1[original];[1:a]${volumeFilter(tracks.music.volume, tracks.music.volumePoints)}[background];[original][background]amix=inputs=2:duration=first:dropout_transition=0[mixed]`,
           "-map",
           "0:v:0",
           "-map",
@@ -287,15 +300,7 @@ async function render(renderJobId: string) {
       checksum = createHash("sha256").update(bytes).digest("hex"),
       key = `renders/${job.projectId}/${renderJobId}/${checksum}.mp4`;
     await log("UPLOADING", "Đang lưu phim vào kho media", 92);
-    await s3.send(
-      new PutObjectCommand({
-        Bucket: bucket,
-        Key: key,
-        Body: bytes,
-        ContentType: "video/mp4",
-        Metadata: { sha256: checksum },
-      }),
-    );
+    await storeProjectObject(job.projectId, key, bytes, 'video/mp4', checksum);
     let subtitleKey: string | undefined;
     if (tracks.subtitles?.length) {
       const text = tracks.subtitles
@@ -305,14 +310,7 @@ async function render(renderJobId: string) {
         )
         .join("\n");
       subtitleKey = `renders/${job.projectId}/${renderJobId}/subtitles.srt`;
-      await s3.send(
-        new PutObjectCommand({
-          Bucket: bucket,
-          Key: subtitleKey,
-          Body: Buffer.from(text),
-          ContentType: "text/plain; charset=utf-8",
-        }),
-      );
+      await storeProjectObject(job.projectId, subtitleKey, Buffer.from(text), 'text/plain; charset=utf-8');
     }
     await db.renderJob.update({
       where: { id: renderJobId },
@@ -324,6 +322,7 @@ async function render(renderJobId: string) {
         durationSec: duration,
       },
     });
+    await db.projectStatsSnapshot.updateMany({ where: { projectId: job.projectId }, data: { updatedAt: new Date(0) } });
     await log("READY", `Render hoàn tất (${duration.toFixed(1)} giây)`, 100);
   } catch (error) {
     await db.renderJob.update({

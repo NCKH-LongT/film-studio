@@ -97,7 +97,8 @@ export class AiStudioService {
     const project = await this.studio.project(userId, projectId, 'EDITOR');
     const b = imageRequest.parse(raw);
     if (b.provider === 'mock' && (b.model !== 'mock-image' || b.sourceVersionId) || b.provider === 'byteplus' && b.model !== 'dola-seedream-5-0-flash-260915') throw new BadRequestException('Model tạo ảnh không được hỗ trợ');
-    if (b.provider === 'byteplus' && (process.env.ENABLE_PAID_PROVIDERS !== 'true' || !process.env.BYTEPLUS_API_KEY || b.confirmPaid !== true)) throw new BadRequestException('Cần bật provider có phí, cấu hình BYTEPLUS_API_KEY và xác nhận phí');
+    const ownKey = await this.db.userProviderKey.findFirst({ where: { userId, provider: { in: ['byteplus', 'bytedance'] } }, select: { userId: true } });
+    if (b.provider === 'byteplus' && (process.env.ENABLE_PAID_PROVIDERS !== 'true' || !(ownKey || process.env.BYTEPLUS_API_KEY) || b.confirmPaid !== true)) throw new BadRequestException('Cần bật provider có phí, cấu hình key BytePlus và xác nhận phí');
     if (b.sourceVersionId) {
       const version = await this.db.assetVersion.findUnique({ where: { id: b.sourceVersionId }, include: { asset: true } });
       if (!version || version.asset.projectId !== projectId || version.asset.logicalId !== b.logicalId || version.asset.type !== b.type || !version.storageKey) throw new BadRequestException('Ảnh gốc phải thuộc đúng nhân vật và dự án');
@@ -109,7 +110,7 @@ export class AiStudioService {
     const job = await this.db.generationJob.upsert({ where: { projectId_idempotencyKey: { projectId, idempotencyKey: b.idempotencyKey } }, update: {}, create: {
       projectId, targetType: 'image', targetId: projectId, provider: b.provider, model: b.model, workflow: 'asset_image',
       input: { prompt: b.prompt, logicalId: b.logicalId, name: b.name, type: b.type, ...(b.sourceVersionId ? { sourceVersionId: b.sourceVersionId } : {}), ...(b.replaceVersionId || b.sourceVersionId ? { replaceVersionId: b.replaceVersionId || b.sourceVersionId } : {}), project: { name: project.name, genre: project.genre, visualStyle: project.visualStyle, aspectRatio: project.aspectRatio } } as Prisma.InputJsonValue,
-      idempotencyKey: b.idempotencyKey, estimatedCost: b.provider === 'mock' ? 0 : 0.018
+      idempotencyKey: b.idempotencyKey, actorUserId: userId, estimatedCost: b.provider === 'mock' ? 0 : 0.018
     } });
     if (job.workflow !== 'asset_image' || job.provider !== b.provider || job.model !== b.model || (job.input as { logicalId?: string }).logicalId !== b.logicalId) throw new ConflictException('Idempotency key belongs to another workflow');
     await this.enqueue(job.id, b.provider); return job;
@@ -137,7 +138,7 @@ export class AiStudioService {
   async createAlbum(userId: string, projectId: string, assetId: string, raw: unknown) {
     const body = z.object({ confirmPaid: z.literal(true), useReferenceImage: z.boolean().default(false), idempotencyKey: z.string().min(8).max(160) }).strict().parse(raw);
     const plan = await this.albumPlan(userId, projectId, assetId);
-    if (process.env.ENABLE_PAID_PROVIDERS !== 'true' || !process.env.BYTEPLUS_API_KEY) throw new BadRequestException('Cần bật provider có phí và cấu hình BYTEPLUS_API_KEY');
+    if (process.env.ENABLE_PAID_PROVIDERS !== 'true' || !process.env.BYTEPLUS_API_KEY && !await this.db.userProviderKey.findFirst({ where: { userId, provider: { in: ['byteplus', 'bytedance'] } }, select: { userId: true } })) throw new BadRequestException('Cần bật provider có phí và cấu hình key BytePlus');
     const active = await this.db.generationJob.findFirst({ where: { projectId, targetId: assetId, workflow: 'asset_album', status: { in: ['QUEUED', 'PROCESSING'] } } });
     if (active && active.idempotencyKey !== body.idempotencyKey) throw new ConflictException('Bộ ảnh này đang được tạo; xem tiến độ trong AI Studio');
     const project = await this.studio.project(userId, projectId, 'EDITOR');
@@ -145,7 +146,7 @@ export class AiStudioService {
       where: { projectId_idempotencyKey: { projectId, idempotencyKey: body.idempotencyKey } }, update: {},
       create: { projectId, targetType: 'asset', targetId: assetId, provider: 'byteplus', model: 'dola-seedream-5-0-flash-260915', workflow: 'asset_album',
         input: { images: plan.images, useReferenceImage: body.useReferenceImage, project: { name: project.name, genre: project.genre, visualStyle: project.visualStyle, aspectRatio: project.aspectRatio } } as Prisma.InputJsonValue,
-        result: { total: plan.images.length, completed: 0 }, estimatedCost: 0, idempotencyKey: body.idempotencyKey }
+        result: { total: plan.images.length, completed: 0 }, estimatedCost: 0, idempotencyKey: body.idempotencyKey, actorUserId: userId }
     });
     if (job.workflow !== 'asset_album' || job.targetId !== assetId) throw new ConflictException('Idempotency key thuộc job khác');
     if (job.status === 'FAILED') throw new ConflictException('Job album đã lỗi; dùng nút thử lại để chỉ tạo tiếp ảnh còn thiếu');

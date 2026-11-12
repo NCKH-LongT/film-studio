@@ -2,7 +2,7 @@ import { lookup } from 'node:dns/promises';
 import { bytePlusVideoCapabilities, paidVideoOptionsSchema, type PaidVideoOptions } from '@film/schemas';
 
 export type PaidProvider = 'viggle' | 'kling' | 'seedance';
-export type ProviderInput = { provider: PaidProvider; model: string; prompt: string; durationSec: number; aspectRatio: string; options?: PaidVideoOptions; jobId: string; images: Buffer[]; trustedImageUrls?: (string | null)[]; lastFrame?: Buffer | null; existingTaskId?: string | null; onSubmitted: (id: string) => Promise<void>; onProgress: (message: string, progress: number) => Promise<void> };
+export type ProviderInput = { provider: PaidProvider; model: string; prompt: string; durationSec: number; aspectRatio: string; options?: PaidVideoOptions; jobId: string; apiKey?: string | null; images: Buffer[]; trustedImageUrls?: (string | null)[]; lastFrame?: Buffer | null; existingTaskId?: string | null; onSubmitted: (id: string) => Promise<void>; onProgress: (message: string, progress: number) => Promise<void> };
 
 function imageMime(bytes: Buffer) {
   if (bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) return 'image/png';
@@ -19,8 +19,8 @@ async function jsonRequest(url: string, key: string, init: RequestInit = {}) {
   return data;
 }
 
-function keyFor(provider: PaidProvider) {
-  const key = provider === 'viggle' ? process.env.VIGGLE_API_KEY : provider === 'kling' ? process.env.KLING_API_KEY : process.env.BYTEPLUS_API_KEY || process.env.SEEDANCE_API_KEY;
+function keyFor(provider: PaidProvider, userKey?: string | null) {
+  const key = userKey || (provider === 'viggle' ? process.env.VIGGLE_API_KEY : provider === 'kling' ? process.env.KLING_API_KEY : process.env.BYTEPLUS_API_KEY || process.env.SEEDANCE_API_KEY);
   if (process.env.ENABLE_PAID_PROVIDERS !== 'true' || !key) throw new Error('Provider trả phí chưa được bật hoặc thiếu API key');
   return key;
 }
@@ -28,7 +28,7 @@ function keyFor(provider: PaidProvider) {
 const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
 export async function generatePaidVideo(input: ProviderInput): Promise<{ url: string; providerJobId: string; actualCost?: number }> {
-  const key = keyFor(input.provider);
+  const key = keyFor(input.provider, input.apiKey);
   // Jobs queued before provider options were introduced retain their original settings.
   const options = paidVideoOptionsSchema.parse(input.options ?? (input.provider === 'viggle'
     ? { provider: 'viggle', durationSec: input.durationSec, resolution: '768p', aspectRatio: input.aspectRatio, quality: 'high', imageMode: 'first_frame', enhance: true, watermark: false }

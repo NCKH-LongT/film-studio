@@ -1,5 +1,6 @@
 "use client";
 import { useState } from "react";
+import { TemplateDownloadIcon } from './TemplateDownloadIcon';
 
 type Shot = {
   stableId: string;
@@ -79,13 +80,7 @@ export function ShotImportPanel({
         không bị thay đổi.
       </p>
       <div className="inline-form">
-        <a
-          className="outline"
-          href={`data:application/json;charset=utf-8,${encodeURIComponent(JSON.stringify(template, null, 2))}`}
-          download={`shot-template-${sceneStableId}.json`}
-        >
-          Tải mẫu JSON
-        </a>
+        <TemplateDownloadIcon href={`data:application/json;charset=utf-8,${encodeURIComponent(JSON.stringify(template, null, 2))}`} label={`Tải mẫu JSON shot ${sceneStableId}`} filename={`shot-template-${sceneStableId}.json`} />
         <input
           type="file"
           accept=".json,application/json"

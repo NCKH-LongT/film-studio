@@ -1,0 +1,14 @@
+- tôi muốn tạo mcp để cho chatwork có thể lấy thông tin từng tập và tạo các shot quay theo yêu cầu, sau đó đẩy lên web, và gắn các asset cần thiết vào, có thể chép đè, hoặc xóa shot cũ, có thể get thông tin tập, thông tin shot gôm các asset luôn, để người dùng có thể dễ thao tác.
+- ngoài ra ở phần timeline tôi muốn chỗ tracks có thể kéo thả, bấm dấu cộng thêm nhạc nền, bấm dấu cộng để thêm phụ đề trực tiếp trên tracks, ngoài ra có thể cắt video chèn, xóa, kéo thả các thứ, có chức năng mute video để ghép nhạc nền, có thể tăng giảm âm lượng, tạo point để tăng giảm âm lượng trực tiếp trên timeline.
+- ở timeline khi bấm vào 1 video có thể xem đc thông tin prompt của clip đó, có thể chỉnh sửa prompt, thay đổi asset ( có thể bấm cập nhật asset để lấy asset mới ), và bấm nút để gen lại video chèn lên video cũ, video cũ sẽ được lưu trữ đến khi người dùng muốn xóa.
+- ở timeline có danh sách video theo version từng shot, và có thể xóa, có xóa hàng loạt, và checkbox để xóa những video đã chọn.
+- ở timeline, khi bấm quay lại, nó sẽ quay về chi tiết của film project, không phải về trang dashboard, home.
+- nút xóa dự án sẽ xóa toàn bộ data có trong hệ thống.
+- có 1 menu để quản lý tài nguyên cho admin, admin có thể xem các dự án của user thống kê chi tiết gồm danh sách user, dung lượng, ... để dễ quan sát,  , có thống kê trên toàn hệ thống, để kiểm soát các file không có được map, hoặc file ngầm chưa xóa. các thống kê đầy đủ.
+- các chức năng thống kê nên được lưu lại để get nhanh hơn, không phải là tính toán tại lúc gọi sẽ tốn thời gian và xử lý nhiều, khi nào user có thao tác thì sẽ cập nhật các thông số thống kê.
+- admin có quyền giới hạn user tạo dự án, và dung lượng dự án, giới hạn số lần gọi token, số giây tạo video.
+- user có chức năng dán key của các api bytedance, byteplus, viggle, kling, firebase...
+- trang asset library mỗi section nhân vật, props, bối cảnh nếu có nhiều ảnh sẽ có chức năng bấm vào chi tiết nó ra popup để show các ảnh để tránh bị dài trang web quá. các chức năng trong đó không thay đổi, chỉ thay đổi Ui/UX
+- các nút template thiết kế lại cho gọn nó là icon có ý nghĩa không có viền nút bên ngoài.
+- tab tác vụ cột xem chi tiết 1 job, nên có thể colapse để chừa chỗ cho danh sách job bên trái rộng ra, co giãn được.
+- refactor code để dễ đọc, phát triển, bảo trì code.

@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type CSSProperties } from 'react';
 import { seedanceRejectedImageIndexes } from '@film/schemas';
 import { sourceLabel, type ImageProvenance } from './video-image-source';
 
@@ -26,6 +26,8 @@ export function JobMonitorPanel({ projectId }: { projectId: string }) {
   const [filter, setFilter] = useState<'active' | 'all'>('active');
   const [error, setError] = useState('');
   const [refreshTick, setRefreshTick] = useState(0);
+  const [detailOpen, setDetailOpen] = useState(true);
+  const [detailWidth, setDetailWidth] = useState(50);
   useEffect(() => {
     let stopped = false;
     const controller = new AbortController();
@@ -64,7 +66,8 @@ export function JobMonitorPanel({ projectId }: { projectId: string }) {
     <p className="muted">Theo dõi tiến độ tự động. Log được giữ tạm trong Redis và tự xóa sau thời hạn cấu hình; trạng thái job vẫn được lưu trong dự án.</p>
     <div className="job-controls"><div className="segmented" role="group" aria-label="Lọc job"><button type="button" aria-pressed={filter === 'active'} className={filter === 'active' ? 'active' : ''} onClick={() => setFilter('active')}>Đang chạy ({count})</button><button type="button" aria-pressed={filter === 'all'} className={filter === 'all' ? 'active' : ''} onClick={() => setFilter('all')}>Tất cả ({jobs.length})</button></div><button type="button" className="outline" onClick={() => setRefreshTick(value => value + 1)}>Tải lại</button></div>
     {error && <div role="alert" className="error-banner">{error}</div>}
-    <div className="job-layout"><div className="job-list">
+    <div className="job-panel-actions">{detailOpen && <label className="job-width-control">Rộng cột chi tiết<input type="range" min={35} max={65} step={5} value={detailWidth} onChange={event => setDetailWidth(Number(event.target.value))} aria-label="Điều chỉnh độ rộng cột chi tiết" /></label>}<button type="button" className="outline" aria-expanded={detailOpen} onClick={() => setDetailOpen(value => !value)}>{detailOpen ? 'Ẩn chi tiết ›' : '‹ Hiện chi tiết'}</button></div>
+    <div className={`job-layout ${detailOpen ? '' : 'job-layout-collapsed'}`} style={{ '--job-detail-width': `${detailWidth}%` } as CSSProperties}><div className="job-list">
       {shown.length === 0 && <div className="empty">{filter === 'active' ? 'Chưa có job đang chạy.' : 'Chưa có job nào trong dự án.'}</div>}
       {shown.map(job => <button type="button" key={`${job.kind}:${job.id}`} aria-pressed={selected?.id === job.id && selected.kind === job.kind} className={`job-row ${selected?.id === job.id && selected.kind === job.kind ? 'selected' : ''}`} onClick={() => { setSelected({ kind: job.kind, id: job.id }); setDetail(null); }}>
         <span className="job-row-top"><strong>{job.title}</strong><span className={`job-status ${job.status.toLowerCase()}`}>{statusLabel[job.status] || job.status}</span></span>
@@ -72,7 +75,7 @@ export function JobMonitorPanel({ projectId }: { projectId: string }) {
         <span className="job-stage">{job.stage || (job.status === 'QUEUED' ? 'Đang chờ worker' : 'Chưa có log')} · {job.progress}%</span>
         <span className="job-progress" aria-label={`Tiến độ ${job.progress}%`}><span style={{ width: `${job.progress}%` }} /></span>
       </button>)}
-    </div><div className="panel job-detail">
+    </div>{detailOpen && <div className="panel job-detail">
       {!selected && <p className="muted">Chọn một job để xem công việc và nhật ký.</p>}
       {selected && !detail && <p className="muted">Đang tải chi tiết…</p>}
       {detail && <>
@@ -85,6 +88,6 @@ export function JobMonitorPanel({ projectId }: { projectId: string }) {
         <ol className="job-events">{detail.events.map((event, index) => <li key={`${event.at}:${index}`} className={event.level}><time dateTime={event.at}>{time(event.at)}</time><strong>{event.stage}</strong><span>{event.message}</span>{event.progress !== undefined && <em>{event.progress}%</em>}</li>)}</ol>
         {!detail.events.length && <p className="muted">Job này chưa ghi log, hoặc log đã tự hết hạn.</p>}
       </>}
-    </div></div>
+    </div>}</div>
   </section>;
 }

@@ -82,6 +82,7 @@ These are cold snapshots of the PostgreSQL, Redis and object-store Compose volum
 ## Documents
 
 - [Source architecture and development guide (Vietnamese)](docs/CODE_GUIDE.md)
+- [MCP shot, timeline, quota and resource features](docs/UPDATE_FEATURES.md)
 - [Local usage guide (Vietnamese)](docs/USER_GUIDE.md)
 - [Google Drive asset import](docs/DRIVE_ASSET_IMPORT.md)
 - [Firebase image storage and ChatGPT Work upload](docs/FIREBASE_IMAGE_WORKFLOW.md)

@@ -218,3 +218,4 @@ export * from './production-import.js';
 export * from './production-map.js';
 export * from './seedream-source.js';
 export * from './script-transfer.js';
+export * from './provider-credential';

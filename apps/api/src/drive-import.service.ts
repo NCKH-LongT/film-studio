@@ -5,6 +5,7 @@ import { driveImportInput, parseImagePromptCatalog, sha256 } from '@film/schemas
 import { jobTelemetry } from '@film/job-telemetry';
 import { Db } from './db';
 import { StudioService } from './studio.service';
+import { ProjectOverviewService } from './project-overview.service';
 import { collectDriveImages, DriveAccessBlockedError, driveLogicalIds, episodeHint, parseDriveFolderLink, PublicDriveClient, sceneHint } from './drive-import.helpers';
 
 type DriveJob = { batchId: string; userId: string; rootId: string; resourceKey?: string };
@@ -13,7 +14,7 @@ type DriveJob = { batchId: string; userId: string; rootId: string; resourceKey?:
 export class DriveImportService implements OnModuleDestroy {
   private queue: Queue<DriveJob>;
   private worker: Worker<DriveJob>;
-  constructor(@Inject(Db) private db: Db, @Inject(StudioService) private studio: StudioService) {
+  constructor(@Inject(Db) private db: Db, @Inject(StudioService) private studio: StudioService, @Inject(ProjectOverviewService) private overview: ProjectOverviewService) {
     const redis = new URL(process.env.REDIS_URL || 'redis://localhost:43183');
     const connection = { host: redis.hostname, port: Number(redis.port || 6379), username: redis.username || undefined, password: redis.password || undefined };
     this.queue = new Queue<DriveJob>('film-drive-imports', { connection });
@@ -146,6 +147,8 @@ export class DriveImportService implements OnModuleDestroy {
       await log('FAILED', error instanceof DriveAccessBlockedError ? 'Google từ chối tải ảnh; kiểm tra quyền hoặc giới hạn truy cập Drive' : 'Lượt nhập thất bại; xem lỗi trong chi tiết job', undefined, 'error');
       if (error instanceof DriveAccessBlockedError) return { images: 0, downloaded: 0, failed: 1 };
       throw error;
+    } finally {
+      this.overview.scheduleRefresh(batch.projectId);
     }
   }
 }

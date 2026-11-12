@@ -1,6 +1,6 @@
 import { Worker } from 'bullmq';
 import { PrismaClient, Prisma } from '@prisma/client';
-import { DeleteObjectCommand, GetObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { DeleteObjectCommand, GetObjectCommand, HeadObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -11,7 +11,8 @@ import { Readable } from 'node:stream';
 import { jobTelemetry } from '@film/job-telemetry';
 import { downloadProviderVideo, generatePaidVideo, type PaidProvider } from './video-providers';
 import type { PaidVideoOptions } from '@film/schemas';
-import { seedreamImageSource } from '@film/schemas';
+import { seedreamImageSource, decryptProviderCredential } from '@film/schemas';
+import { releaseProjectBytes, reserveProjectBytes } from '@film/storage-quota';
 const ffmpeg = require('ffmpeg-static') as string; const ffprobe = require('ffprobe-static').path as string;
 const exec = promisify(execFile); const db = new PrismaClient();
 const u = new URL(process.env.REDIS_URL || 'redis://localhost:43183');
@@ -19,6 +20,13 @@ const s3 = new S3Client({ region: 'us-east-1', endpoint: process.env.S3_ENDPOINT
 const bucket = process.env.S3_BUCKET || 'film-studio';
 const sha = (b: Buffer) => createHash('sha256').update(b).digest('hex');
 async function download(key: string) { const o=await s3.send(new GetObjectCommand({Bucket:bucket,Key:key}));const chunks:Buffer[]=[];for await(const chunk of o.Body as Readable)chunks.push(Buffer.from(chunk));return Buffer.concat(chunks); }
+async function storeProjectObject(projectId: string, key: string, bytes: Buffer, contentType: string, checksum: string) {
+  const existing = await s3.send(new HeadObjectCommand({ Bucket: bucket, Key: key })).catch(error => { if ((error as { $metadata?: { httpStatusCode?: number } }).$metadata?.httpStatusCode === 404) return null; throw error; });
+  if (existing) return;
+  const reserved = await reserveProjectBytes(db, projectId, bytes.length);
+  try { await s3.send(new PutObjectCommand({ Bucket: bucket, Key: key, Body: bytes, ContentType: contentType, Metadata: { sha256: checksum } })); }
+  catch (error) { if (reserved) await releaseProjectBytes(db, projectId, bytes.length); throw error; }
+}
 async function generate(jobId: string) {
   const job=await db.generationJob.findUnique({where:{id:jobId}});if(!job)throw new Error('Job missing');if(job.status==='READY'||job.status==='APPROVED')return;
   await db.generationJob.update({where:{id:jobId},data:{status:'PROCESSING'}});
@@ -50,7 +58,9 @@ async function generate(jobId: string) {
       if(job.provider==='seedance'&&!job.providerJobId) await db.generationJob.update({where:{id:jobId},data:{input:{...input,imageSources:imageSources.map(({assetVersionId,source,transfer,reason})=>({assetVersionId,source,transfer,reason}))} as Prisma.InputJsonValue}});
       const lastFrame=job.provider!=='seedance'&&input.lastFrameVersionId&&byId.has(input.lastFrameVersionId)?await download(byId.get(input.lastFrameVersionId)!):null;
       if(job.provider==='seedance'&&trustedImageUrls.some(Boolean)) await log('GENERATING',`Gửi ${trustedImageUrls.filter(Boolean).length} URL ảnh gốc Seedream tới ModelArk; các ảnh khác gửi Base64`,20);
-      const result=await generatePaidVideo({provider:job.provider as PaidProvider,model:job.model,prompt:input.prompt,durationSec:input.durationSec,aspectRatio:input.aspectRatio||'16:9',options:input.options,jobId:job.id,images,trustedImageUrls:job.provider==='seedance'?trustedImageUrls:undefined,lastFrame,existingTaskId:job.providerJobId,onSubmitted:async id=>{await db.generationJob.update({where:{id:jobId},data:{providerJobId:id}});await log('SUBMITTED',`Provider đã nhận job ${id}`,25);},onProgress:async(message,progress)=>log('PROCESSING',message,progress)});
+      const keyRow = job.actorUserId ? await db.userProviderKey.findUnique({ where: { userId_provider: { userId: job.actorUserId, provider: job.provider === 'seedance' ? 'byteplus' : job.provider } } }) || (job.provider === 'seedance' ? await db.userProviderKey.findUnique({ where: { userId_provider: { userId: job.actorUserId, provider: 'bytedance' } } }) : null) : null;
+      const apiKey = keyRow ? decryptProviderCredential(keyRow.encryptedValue) : null;
+      const result=await generatePaidVideo({provider:job.provider as PaidProvider,model:job.model,prompt:input.prompt,durationSec:input.durationSec,aspectRatio:input.aspectRatio||'16:9',options:input.options,jobId:job.id,apiKey,images,trustedImageUrls:job.provider==='seedance'?trustedImageUrls:undefined,lastFrame,existingTaskId:job.providerJobId,onSubmitted:async id=>{await db.generationJob.update({where:{id:jobId},data:{providerJobId:id}});await log('SUBMITTED',`Provider đã nhận job ${id}`,25);},onProgress:async(message,progress)=>log('PROCESSING',message,progress)});
       actualCost=result.actualCost;
       await log('DOWNLOADING','Đang tải video từ provider',75);
       await writeFile(output,await downloadProviderVideo(result.url));
@@ -58,11 +68,12 @@ async function generate(jobId: string) {
     const probe=await exec(ffprobe,['-v','error','-show_entries','format=duration','-of','json',output],{timeout:30000});const duration=Number(JSON.parse(probe.stdout).format.duration);if(!Number.isFinite(duration)||duration<0.8)throw new Error('Invalid output duration');
     const bytes=await readFile(output),checksum=sha(bytes),key=`pending-takes/${job.projectId}/${job.id}/${checksum}.mp4`;
     await log('UPLOADING','Đang lưu clip xem trước trong kho tạm',80);
-    await s3.send(new PutObjectCommand({Bucket:bucket,Key:key,Body:bytes,ContentType:'video/mp4',Metadata:{sha256:checksum}}));
+    await storeProjectObject(job.projectId, key, bytes, 'video/mp4', checksum);
     let take=await db.videoTake.findFirst({where:{shotId:job.targetId,storageKey:key}});if(!take)take=await db.videoTake.create({data:{shotId:job.targetId,storageKey:key,sha256:checksum,durationSec:duration}});
     await db.generationJob.update({where:{id:jobId},data:{status:'READY',result:{takeId:take.id,durationSec:duration,sha256:checksum} as Prisma.InputJsonValue,...(actualCost!==undefined?{actualCost}:{})}});
+    await db.projectStatsSnapshot.updateMany({ where: { projectId: job.projectId }, data: { updatedAt: new Date(0) } });
     await log('READY','Clip đã sẵn sàng để duyệt',100);
-  } catch(error) { await db.generationJob.update({where:{id:jobId},data:{status:'FAILED',error:error instanceof Error?error.message:String(error)}});await log('FAILED','Tạo video thất bại; xem lỗi trong chi tiết job',undefined,'error');throw error; }
+  } catch(error) { const changed=await db.generationJob.updateMany({where:{id:jobId,status:'PROCESSING'},data:{status:'FAILED',error:error instanceof Error?error.message:String(error)}});if(changed.count&&job.actorUserId&&job.provider!=='mock')await db.userQuota.updateMany({where:{userId:job.actorUserId,usedVideoSeconds:{gte:input.durationSec}},data:{usedVideoSeconds:{decrement:input.durationSec}}});await log('FAILED','Tạo video thất bại; xem lỗi trong chi tiết job',undefined,'error');throw error; }
   finally { await rm(dir,{recursive:true,force:true}); }
 }
 const pendingTakeTtlMs = 24 * 60 * 60 * 1000;
@@ -105,7 +116,7 @@ async function extractLast(takeId: string) {
     await exec(ffmpeg,['-hide_banner','-loglevel','error','-sseof','-0.1','-i',video,'-frames:v','1','-update','1','-y',image],{timeout:30000});
     const bytes=await readFile(image),checksum=sha(bytes),key=`frames/${projectId}/${take.shotId}/${checksum}.png`;
     await log('UPLOADING','Đang lưu frame và cập nhật shot',75);
-    await s3.send(new PutObjectCommand({Bucket:bucket,Key:key,Body:bytes,ContentType:'image/png',Metadata:{sha256:checksum}}));
+    await storeProjectObject(projectId, key, bytes, 'image/png', checksum);
     const logicalId=`SHOT_${take.shotId}_ACTUAL_LAST`;
     let asset=await db.asset.findUnique({where:{projectId_logicalId:{projectId,logicalId}},include:{versions:{orderBy:{versionNo:'desc'},take:1}}});
     if(!asset)asset=await db.asset.create({data:{projectId,logicalId,type:'IMAGE',name:`Last frame ${take.shot.stableId}`},include:{versions:{orderBy:{versionNo:'desc'},take:1}}});
@@ -113,6 +124,7 @@ async function extractLast(takeId: string) {
     if(!last||last.sha256!==checksum)version=await db.assetVersion.create({data:{assetId:asset.id,versionNo:(last?.versionNo||0)+1,metadata:{takeId} as Prisma.InputJsonValue,storageKey:key,sha256:checksum,sourceKind:'video-extract'}});
     await db.asset.update({where:{id:asset.id},data:{masterVersionId:version!.id}});
     await db.shotFrame.upsert({where:{shotId_role:{shotId:take.shotId,role:'actual_last'}},update:{assetVersionId:version!.id,status:'READY'},create:{shotId:take.shotId,role:'actual_last',assetVersionId:version!.id}});
+    await db.projectStatsSnapshot.updateMany({ where: { projectId }, data: { updatedAt: new Date(0) } });
     const edges=await db.frameDependency.findMany({where:{fromShotId:take.shotId}});for(const edge of edges)await db.shot.update({where:{id:edge.toShotId},data:{status:'STALE'}});
     await log('READY','Frame cuối đã sẵn sàng',100);
   } catch(error) { await log('FAILED','Không trích được frame cuối',undefined,'error');throw error; }

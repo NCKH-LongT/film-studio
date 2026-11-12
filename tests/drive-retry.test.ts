@@ -70,12 +70,14 @@ describe('retry Drive import batch', () => {
       importItem: { findFirst: vi.fn(async ({ where }: any) => items.get(where.logicalId)), update: vi.fn(async ({ where, data }: any) => ({ ...[...items.values()].find(item => item.id === where.id), ...data })) },
     };
     const studio = { uploadItem: vi.fn(async () => undefined), addItem: vi.fn() };
-    const service = Object.assign(Object.create(DriveImportService.prototype), { db, studio }) as DriveImportService;
+    const overview = { scheduleRefresh: vi.fn() };
+    const service = Object.assign(Object.create(DriveImportService.prototype), { db, studio, overview }) as DriveImportService;
     const result = await (service as any).process({ batchId: 'batch-1', userId: 'editor', rootId: 'abcdefghijk123' });
     expect(result).toMatchObject({ images: 2, downloaded: 1, skipped: 1, failed: 0 });
     expect(download).toHaveBeenCalledTimes(1);
     expect(download).toHaveBeenCalledWith(file2, expect.any(Number));
     expect(studio.uploadItem).toHaveBeenCalledTimes(1);
     expect(studio.uploadItem.mock.calls[0]?.[1]).toBe('item-two');
+    expect(overview.scheduleRefresh).toHaveBeenCalledWith('project-1');
   });
 });

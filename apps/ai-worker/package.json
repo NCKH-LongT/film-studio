@@ -15,6 +15,7 @@
     "@aws-sdk/client-s3": "^3.900.0",
     "@film/job-telemetry": "workspace:*",
     "@film/schemas": "workspace:*",
+    "@film/storage-quota": "workspace:*",
     "@prisma/client": "6.19.0",
     "ai": "7.0.169",
     "bullmq": "^5.58.0",

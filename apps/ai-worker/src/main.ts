@@ -18,7 +18,7 @@ async function runAlbum(job: { id: string; projectId: string; targetId: string; 
     if (!version?.storageKey || version.asset.projectId !== job.projectId || version.asset.id !== job.targetId || version.asset.logicalId !== image.logicalId) throw new Error(`Ảnh nguồn ${image.fileName} không còn thuộc bộ asset`);
     const child = await db.generationJob.upsert({
       where: { projectId_idempotencyKey: { projectId: job.projectId, idempotencyKey: `album-${job.id}-${image.sourceVersionId}` } }, update: {},
-      create: { projectId: job.projectId, targetType: 'image', targetId: image.sourceVersionId, provider: 'byteplus', model: job.model, workflow: 'asset_image',
+      create: { projectId: job.projectId, targetType: 'image', targetId: image.sourceVersionId, provider: 'byteplus', model: job.model, workflow: 'asset_image', actorUserId: (job as { actorUserId?: string | null }).actorUserId,
         input: { prompt: image.prompt, logicalId: image.logicalId, name: image.name, type: image.type, replaceVersionId: image.sourceVersionId, ...(input.useReferenceImage ? { sourceVersionId: image.sourceVersionId } : {}), albumJobId: job.id, project: input.project } as Prisma.InputJsonValue,
         estimatedCost: 0.018, idempotencyKey: `album-${job.id}-${image.sourceVersionId}` }
     });
@@ -29,6 +29,7 @@ async function runAlbum(job: { id: string; projectId: string; targetId: string; 
       try {
         const result = await processAiStudioJob({ ...child, status: 'PROCESSING' }, db);
         await db.generationJob.update({ where: { id: child.id }, data: { status: 'READY', result: result as Prisma.InputJsonValue } });
+        await db.projectStatsSnapshot.updateMany({ where: { projectId: job.projectId }, data: { updatedAt: new Date(0) } });
         await jobTelemetry.append(job.projectId, 'generation', child.id, 'READY', 'Ảnh ứng viên đã sẵn sàng để duyệt', 100).catch(() => undefined);
       } catch (error) {
         await db.generationJob.update({ where: { id: child.id }, data: { status: 'FAILED', error: error instanceof Error ? error.message : String(error) } });
@@ -59,6 +60,7 @@ async function run(jobId: string) {
       await log('GENERATING', job.workflow === 'film_plan' ? 'Đang tạo bản nháp kịch bản' : 'Đang tạo ảnh ứng viên', 20);
       const result = await processAiStudioJob(job, db);
       await db.generationJob.update({ where: { id: jobId }, data: { status: 'READY', result: result as Prisma.InputJsonValue } });
+      if (job.workflow === 'asset_image') await db.projectStatsSnapshot.updateMany({ where: { projectId: job.projectId }, data: { updatedAt: new Date(0) } });
       await log('READY', 'Đã tạo xong; chờ người dùng duyệt kết quả', 100);
       return;
     }
@@ -69,6 +71,13 @@ async function run(jobId: string) {
     if (job.provider === 'mock') text = `${String(packet.content?.action || '')}\n\n[Mock suggestion: ${instruction}]`;
     else {
       if (process.env.ENABLE_PAID_PROVIDERS !== 'true') throw new Error('Paid providers disabled');
+      if (job.actorUserId) {
+        const quota = await db.userQuota.findUnique({ where: { userId: job.actorUserId } });
+        if (quota?.maxTokenCalls !== null && quota?.maxTokenCalls !== undefined) {
+          const claimed = await db.userQuota.updateMany({ where: { userId: job.actorUserId, usedTokenCalls: { lt: quota.maxTokenCalls } }, data: { usedTokenCalls: { increment: 1 } } });
+          if (!claimed.count) throw new Error('Đã hết hạn mức gọi model');
+        }
+      }
       let model;
       if (job.provider === 'gemini') { if (!process.env.GEMINI_API_KEY) throw new Error('GEMINI_API_KEY missing'); model = createGoogleGenerativeAI({ apiKey: process.env.GEMINI_API_KEY })(job.model); }
       else if (job.provider === 'claude') { if (!process.env.ANTHROPIC_API_KEY) throw new Error('ANTHROPIC_API_KEY missing'); model = createAnthropic({ apiKey: process.env.ANTHROPIC_API_KEY })(job.model); }

@@ -21,7 +21,7 @@ export class ProductionVideoService {
     if (selectedModel && (provider !== 'seedance' || selectedModel !== configuredModel && !bytePlusVideoModels.some(model => model.id === selectedModel))) throw new BadRequestException('Model BytePlus không được hỗ trợ trong luồng ảnh tham chiếu');
     const shot = await this.db.shot.findUnique({ where: { id: shotId }, include: {
       scene: { include: { episode: { include: { project: true, versions: { where: { status: 'APPROVED' }, orderBy: { versionNo: 'desc' }, take: 1 } } }, references: { include: { design: true } }, links: { include: { assetVersion: true, asset: true } } } },
-      frames: true,
+      frames: true, links: { include: { assetVersion: true, asset: true } },
     } });
     if (!shot) throw new NotFoundException();
     const project = shot.scene.episode.project;
@@ -29,8 +29,9 @@ export class ProductionVideoService {
     const content = shot.scene.content && typeof shot.scene.content === 'object' && !Array.isArray(shot.scene.content) ? shot.scene.content as Record<string, unknown> : {};
     const shotContent = shot.content && typeof shot.content === 'object' && !Array.isArray(shot.content) ? shot.content as Record<string, unknown> : {};
     const shotFiles = Array.isArray(shotContent.referenceFileNames) ? shotContent.referenceFileNames.filter((value): value is string => typeof value === 'string') : null;
+    const effectiveLinks = [...shot.links, ...shot.scene.links];
     const attachments = shot.scene.references.filter(reference => reference.role !== 'voice' && (!shotFiles || shotFiles.includes(reference.fileName))).sort((a, b) => a.design.code.localeCompare(b.design.code) || a.fileName.localeCompare(b.fileName)).map(reference => {
-      const pinned = shot.scene.links.find(link => link.role === reference.role && link.asset.logicalId === reference.design.code && link.assetVersion.storageKey && (link.assetVersion.metadata as Record<string, unknown>)?.fileName === reference.fileName);
+      const pinned = effectiveLinks.find(link => link.role === reference.role && link.asset.logicalId === reference.design.code && link.assetVersion.storageKey && (link.assetVersion.metadata as Record<string, unknown>)?.fileName === reference.fileName);
       return { code: reference.design.code, name: reference.design.name, role: reference.role, fileName: reference.fileName, variant: reference.variant, designPrompt: reference.design.prompt, assetVersionId: pinned?.assetVersionId || null, mediaPath: pinned ? `/api/studio/assets/versions/${pinned.assetVersionId}/media` : null };
     });
     const missingReferences = shotFiles ? shotFiles.filter(fileName => !attachments.some(item => item.fileName === fileName && item.assetVersionId)) : attachments.filter(item => !item.assetVersionId).map(item => item.fileName);
@@ -43,6 +44,7 @@ export class ProductionVideoService {
     const missingPrerequisites = provider === 'seedance' && bytePlusCapabilities?.imageMode === 'first_frame' ? [] : [...missingReferences];
     const approvedScript = shot.scene.episode.versions[0];
     if (!approvedScript) missingPrerequisites.push('phiên bản kịch bản tập đã duyệt');
+    else if (shot.scene.updatedAt > approvedScript.createdAt) missingPrerequisites.push('duyệt lại kịch bản sau khi sửa shot hoặc cảnh');
     const imageIds = [...new Set(attachments.map(item => item.assetVersionId).filter((id): id is string => !!id))];
     const primaryImageId = firstFrame?.assetVersionId || imageIds[0] || null;
     if (!primaryImageId) missingPrerequisites.push('ảnh đầu hoặc first frame đã duyệt cho shot');
@@ -58,11 +60,12 @@ export class ProductionVideoService {
       `Pace: normal human movement and natural physics. No time-lapse, montage, fast-forward, speed ramp, or sudden camera cut. Begin settled, let the single action unfold, and hold the final pose briefly.`,
       `Preserve the identity, clothing, props and set layout shown in the supplied images. Add voice, captions and readable text in post-production.`,
     ].join('\n\n').slice(0, 1700);
-    const configured = provider === 'kling' ? !!process.env.KLING_API_KEY : provider === 'viggle' ? !!process.env.VIGGLE_API_KEY : !!(process.env.BYTEPLUS_API_KEY || process.env.SEEDANCE_API_KEY) && !!bytePlusCapabilities;
+    const userKey = await this.db.userProviderKey.findFirst({ where: { userId, provider: { in: provider === 'seedance' ? ['byteplus', 'bytedance'] : [provider] } }, select: { encryptedValue: true } });
+    const configured = provider === 'kling' ? !!(userKey || process.env.KLING_API_KEY) : provider === 'viggle' ? !!(userKey || process.env.VIGGLE_API_KEY) : !!(userKey || process.env.BYTEPLUS_API_KEY || process.env.SEEDANCE_API_KEY) && !!bytePlusCapabilities;
     const paidEnabled = process.env.ENABLE_PAID_PROVIDERS === 'true';
     const balancedImageIds = [...new Set(['character', 'prop', 'background', 'effect'].flatMap(role => attachments.filter(item => item.role === role && item.assetVersionId).slice(0, 1).map(item => item.assetVersionId!)).concat(imageIds))];
     const submissionImageIds = provider === 'kling' || provider === 'seedance' && bytePlusCapabilities?.imageMode === 'first_frame' ? primaryImageId ? [primaryImageId] : [] : provider === 'viggle' ? balancedImageIds.length ? balancedImageIds.slice(0, 4) : primaryImageId ? [primaryImageId] : [] : balancedImageIds.length ? balancedImageIds.slice(0, maxSeedanceImages) : primaryImageId ? [primaryImageId] : [];
-    const availableImageIds = [...new Set([...imageIds, ...shot.scene.links.filter(link => link.assetVersion.storageKey).map(link => link.assetVersionId), ...(firstFrame ? [firstFrame.assetVersionId] : [])])];
+    const availableImageIds = [...new Set([...imageIds, ...effectiveLinks.filter(link => link.assetVersion.storageKey).map(link => link.assetVersionId), ...(firstFrame ? [firstFrame.assetVersionId] : [])])];
     const imageProvenance = await videoImageProvenance(this.db, project.id, availableImageIds);
     return { provider, ...guides[provider], projectId: project.id, sceneId: shot.sceneId, shotId, sourceStale: shot.status === 'STALE', scriptVersionId: approvedScript?.id || null, durationSec, aspectRatio, providerModel: provider === 'seedance' ? bytePlusModel : provider === 'kling' ? 'kling-3.0' : 'viggle-h3', prompt, attachments, firstFrameAssetVersionId: firstFrame?.assetVersionId || null, lastFrameAssetVersionId: lastFrame?.assetVersionId || null, submissionImageIds, availableImageIds, imageProvenance, maxReferenceImages: provider === 'viggle' ? 4 : provider === 'seedance' ? maxSeedanceImages : 1, missingPrerequisites: [...new Set(missingPrerequisites)], readyForManualHandoff: !missingPrerequisites.length, automaticSubmissionAvailable: configured && paidEnabled && !missingPrerequisites.length, providerConfigured: configured, paidEnabled };
   }
