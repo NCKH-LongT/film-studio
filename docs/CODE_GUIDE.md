@@ -55,6 +55,8 @@ Quản trị tài khoản dùng role hệ thống `ADMIN`/`USER` trên `User`; q
 
 Xóa project và duyệt hàng loạt dùng `ProjectDeletionService`, `StudioService.reviewItems`, `ProductionService.approveEpisodes`; giao diện tại `ProjectDeleteDialog`, `ReviewInboxPanel`, `ScriptStudio`. Duyệt script tạo snapshot theo tập bao gồm cảnh và shot. Xem [vòng đời project và API](PROJECT_LIFECYCLE_AND_BATCH_REVIEW.md). MCP `film_get_prompt_template` chỉ đọc các mẫu trong `apps/web/public/templates` để Work có thể dùng đúng định dạng nguồn.
 
+Xuất/nhập lại kịch bản của project hiện tại dùng `ScriptTransferService`, schema chung trong `packages/schemas/src/script-transfer.ts` và giao diện `ScriptTransferPanel`. Xem [định dạng JSON và quy trình ghi đè](SCRIPT_TRANSFER.md).
+
 Các model quan trọng: `User`, `Workspace`, `WorkspaceMember`, `Project`, `ImportBatch`, `ImportItem`, `Asset`, `AssetVersion`, `Episode`, `Scene`, `Shot`, `ScriptVersion`, `StoryAssetLink`, `WorkSession`, `ScriptChangeProposal`, `ShotFrame`, `FrameDependency`, `GenerationJob`, `VideoTake`, `TimelineVersion`, `RenderJob` và `AuditLog`.
 
 ## API và schema

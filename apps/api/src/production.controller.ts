@@ -1,12 +1,16 @@
 import { Body, Controller, Delete, Get, Headers, Inject, Param, Post, Put, Query } from '@nestjs/common';
 import { StudioService } from './studio.service';
 import { ProductionService } from './production.service';
+import { ScriptTransferService } from './script-transfer.service';
 
 @Controller()
 export class ProductionController {
-  constructor(@Inject(StudioService) private studio: StudioService, @Inject(ProductionService) private production: ProductionService) {}
+  constructor(@Inject(StudioService) private studio: StudioService, @Inject(ProductionService) private production: ProductionService, @Inject(ScriptTransferService) private scriptTransfer: ScriptTransferService) {}
   private user(a: string) { return this.studio.actor(a).sub; }
   @Get('projects/:id/episodes') episodes(@Headers('authorization') a: string, @Param('id') id: string) { return this.production.episodes(this.user(a), id); }
+  @Get('projects/:id/script-transfer') exportScript(@Headers('authorization') a: string, @Param('id') id: string) { return this.scriptTransfer.export(this.user(a), id); }
+  @Post('projects/:id/script-transfer/preview') previewScript(@Headers('authorization') a: string, @Param('id') id: string, @Body() b: unknown) { return this.scriptTransfer.preview(this.user(a), id, b); }
+  @Post('projects/:id/script-transfer') importScript(@Headers('authorization') a: string, @Param('id') id: string, @Body() b: unknown) { return this.scriptTransfer.import(this.user(a), id, b); }
   @Post('projects/:id/episodes') createEpisode(@Headers('authorization') a: string, @Param('id') id: string, @Body() b: { number: number; title: string }) { return this.production.createEpisode(this.user(a), id, b); }
   @Post('episodes/:id/scenes') createScene(@Headers('authorization') a: string, @Param('id') id: string, @Body() b: unknown) { return this.production.createScene(this.user(a), id, b); }
   @Put('scenes/:id') updateScene(@Headers('authorization') a: string, @Param('id') id: string, @Body() b: { expectedRevision: number; title?: string; content?: Record<string, unknown> }) { return this.production.updateScene(this.user(a), id, b); }

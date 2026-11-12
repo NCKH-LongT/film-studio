@@ -15,7 +15,7 @@ class ZodFilter implements ExceptionFilter {
 
 async function bootstrap() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule, { bodyParser: true });
-  app.useBodyParser('json', { limit: '512kb' });
+  app.useBodyParser('json', { limit: '2mb' });
   app.enableCors({ origin: process.env.FRONTEND_URL || 'http://localhost:43180', credentials: true });
   app.useGlobalFilters(new ZodFilter());
   app.setGlobalPrefix('v1');

@@ -4,6 +4,7 @@ import { StudioService } from './studio.service';
 import { Db } from './db';
 import { ProductionController } from './production.controller';
 import { ProductionService } from './production.service';
+import { ScriptTransferService } from './script-transfer.service';
 import { DeviceGuard } from './device.guard';
 import { APP_GUARD } from '@nestjs/core';
 import { GenerationController } from './generation.controller';
@@ -26,5 +27,5 @@ import { JobMonitorController } from './job-monitor.controller';
 import { JobMonitorService } from './job-monitor.service';
 import { FirebaseStorageService } from './firebase-storage.service';
 
-@Module({ controllers: [StudioController, ProductionController, GenerationController, VideoController, TimelineController, AiStudioController, ImagePromptCatalogController, ProductionImportController, ProductionVideoController, JobMonitorController], providers: [Db, FirebaseStorageService, StudioService, ProjectDeletionService, DriveImportService, ImagePromptCatalogService, ProductionImportService, ProductionVideoService, ProductionService, GenerationService, VideoService, TimelineService, AiStudioService, JobMonitorService, { provide: APP_GUARD, useClass: DeviceGuard }] })
+@Module({ controllers: [StudioController, ProductionController, GenerationController, VideoController, TimelineController, AiStudioController, ImagePromptCatalogController, ProductionImportController, ProductionVideoController, JobMonitorController], providers: [Db, FirebaseStorageService, StudioService, ProjectDeletionService, DriveImportService, ImagePromptCatalogService, ProductionImportService, ProductionVideoService, ProductionService, ScriptTransferService, GenerationService, VideoService, TimelineService, AiStudioService, JobMonitorService, { provide: APP_GUARD, useClass: DeviceGuard }] })
 export class AppModule {}

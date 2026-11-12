@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { GenerationPanel } from './GenerationPanel';
 import { ShotPanel } from './ShotPanel';
 import { ProductionVideoPromptPanel } from './ProductionVideoPromptPanel';
+import { ScriptTransferPanel } from './ScriptTransferPanel';
 
 type Asset = { id: string; logicalId: string; name: string; type: string; versions: { id: string; versionNo: number; storageKey?: string | null; metadata?: Record<string, unknown> | null }[] };
 type Scene = { id: string; stableId: string; title: string; order: number; revision: number; content: { action?: string; dialogue?: string; sourceFormat?: string; sourceSceneNumber?: string; heading?: string; characters?: string[] }; shots: { id: string; stableId: string; order: number; content: Record<string, unknown>; status: string }[]; links: { id: string; role: string; asset: Asset; assetVersion: { id: string; versionNo: number; metadata?: Record<string, unknown> | null } }[] };
@@ -138,6 +139,7 @@ export function ScriptStudio({ projectId, assets, canReview, canEdit }: { projec
     </aside>
     <section className="script-main">
       {error && <div className="error-banner" role="alert">{error}<button onClick={() => setError('')}>Dismiss</button></div>}
+      <ScriptTransferPanel key={projectId} projectId={projectId} canEdit={canEdit} disabled={busy || dirty} onImported={load} />
       {!episode ? <div className="empty">Create an episode to begin writing.</div> : <>
         <div className="script-toolbar"><div><p className="eyebrow">EPISODE {String(episode.number).padStart(2, '0')}</p><h2>{episode.title}</h2><small>{episode.versions[0] ? `Approved v${episode.versions[0].versionNo}` : 'No approved version'} · {episode.scenes.length} scenes</small></div>{canReview && <button className="outline" disabled={busy || dirty || !episode.scenes.length} onClick={() => void approve()}>Duyệt phiên bản tập</button>}</div>
         {!scene ? <div className="empty">Add a scene to this episode.</div> : <>
