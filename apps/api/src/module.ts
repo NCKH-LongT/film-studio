@@ -22,6 +22,8 @@ import { ProductionImportController } from './production-import.controller';
 import { ProductionVideoService } from './production-video.service';
 import { ProductionVideoController } from './production-video.controller';
 import { ProjectDeletionService } from './project-deletion.service';
+import { JobMonitorController } from './job-monitor.controller';
+import { JobMonitorService } from './job-monitor.service';
 
-@Module({ controllers: [StudioController, ProductionController, GenerationController, VideoController, TimelineController, AiStudioController, ImagePromptCatalogController, ProductionImportController, ProductionVideoController], providers: [Db, StudioService, ProjectDeletionService, DriveImportService, ImagePromptCatalogService, ProductionImportService, ProductionVideoService, ProductionService, GenerationService, VideoService, TimelineService, AiStudioService, { provide: APP_GUARD, useClass: DeviceGuard }] })
+@Module({ controllers: [StudioController, ProductionController, GenerationController, VideoController, TimelineController, AiStudioController, ImagePromptCatalogController, ProductionImportController, ProductionVideoController, JobMonitorController], providers: [Db, StudioService, ProjectDeletionService, DriveImportService, ImagePromptCatalogService, ProductionImportService, ProductionVideoService, ProductionService, GenerationService, VideoService, TimelineService, AiStudioService, JobMonitorService, { provide: APP_GUARD, useClass: DeviceGuard }] })
 export class AppModule {}

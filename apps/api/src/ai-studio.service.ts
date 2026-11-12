@@ -10,6 +10,7 @@ import { Db } from './db';
 import { StudioService } from './studio.service';
 import { ProductionImportService } from './production-import.service';
 import { ImagePromptCatalogService } from './image-prompt-catalog.service';
+import { jobTelemetry } from '@film/job-telemetry';
 
 const planRequest = z.object({
   provider: z.literal('mock'), model: z.literal('mock-plan'),
@@ -32,6 +33,8 @@ export class AiStudioService {
     this.queue = new Queue('film-generations', { connection: { host: url.hostname, port: Number(url.port || 6379) } });
   }
   private async enqueue(jobId: string, provider: string) {
+    const job = await this.db.generationJob.findUnique({ where: { id: jobId }, select: { projectId: true, status: true } });
+    if (job?.status === 'QUEUED') await jobTelemetry.append(job.projectId, 'generation', jobId, 'QUEUED', 'Đã xếp hàng tạo nội dung', 0);
     await this.queue.add('generate', { jobId }, { jobId, attempts: provider === 'mock' ? 3 : 1, backoff: { type: 'exponential', delay: 2000 }, removeOnComplete: 100, removeOnFail: 100 });
   }
   async submitMcpPlan(userId: string, projectId: string, raw: unknown) {

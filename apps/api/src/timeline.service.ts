@@ -4,6 +4,7 @@ import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { Queue } from 'bullmq';
 import { Db } from './db';
 import { StudioService } from './studio.service';
+import { jobTelemetry } from '@film/job-telemetry';
 
 type Clip={takeId:string;trimStartSec:number;durationSec:number};
 type Timeline={clips:Clip[];subtitles?:{startSec:number;endSec:number;text:string}[]};
@@ -26,7 +27,9 @@ export class TimelineService {
   async render(userId:string,projectId:string,b:{timelineVersionId:string;idempotencyKey:string}){
     await this.studio.project(userId,projectId,'EDITOR');const timeline=await this.db.timelineVersion.findUnique({where:{id:b.timelineVersionId}});if(!timeline||timeline.projectId!==projectId||timeline.status!=='APPROVED'||!b.idempotencyKey||b.idempotencyKey.length<8)throw new BadRequestException('Invalid render request');
     const job=await this.db.renderJob.upsert({where:{projectId_idempotencyKey:{projectId,idempotencyKey:b.idempotencyKey}},update:{},create:{projectId,timelineVersionId:timeline.id,idempotencyKey:b.idempotencyKey}});
-    await this.queue.add('render',{renderJobId:job.id},{jobId:job.id,attempts:2,backoff:{type:'exponential',delay:3000},removeOnComplete:100,removeOnFail:100});return job;
+    if(job.status==='QUEUED') await jobTelemetry.append(projectId,'render',job.id,'QUEUED','Đã xếp hàng render phim',0);
+    await this.queue.add('render',{renderJobId:job.id},{jobId:job.id,attempts:2,backoff:{type:'exponential',delay:3000},removeOnComplete:100,removeOnFail:100});
+    return job;
   }
   async renders(userId:string,projectId:string){await this.studio.project(userId,projectId);return this.db.renderJob.findMany({where:{projectId},orderBy:{createdAt:'desc'},take:20});}
   async media(userId:string,renderId:string){const job=await this.db.renderJob.findUnique({where:{id:renderId}});if(!job?.storageKey)throw new NotFoundException();await this.studio.project(userId,job.projectId);return this.s3.send(new GetObjectCommand({Bucket:process.env.S3_BUCKET||'film-studio',Key:job.storageKey}));}

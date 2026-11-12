@@ -8,11 +8,12 @@ import { AiStudioPanel } from '../components/AiStudioPanel';
 import { AssetLibrary, type Asset } from '../components/AssetLibrary';
 import { ReviewInboxPanel, type Batch } from '../components/ReviewInboxPanel';
 import { ProjectDeleteDialog } from '../components/ProjectDeleteDialog';
+import { JobMonitorPanel } from '../components/JobMonitorPanel';
 
 type Project = ProjectBrief & { id: string; workspaceId: string; deletingAt?: string | null; episodes?: { id: string; number: number; title: string }[] };
 type Membership = { workspaceId: string; role: 'OWNER' | 'EDITOR' | 'REVIEWER' | 'VIEWER'; workspace: { id: string; name: string } };
 type User = { id: string; email: string; memberships: Membership[] };
-type MainTab = 'overview' | 'imports' | 'assets' | 'script' | 'ai' | 'timeline';
+type MainTab = 'overview' | 'imports' | 'assets' | 'script' | 'ai' | 'timeline' | 'jobs';
 
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`/api/studio/${path}`, { ...init, headers: { ...(init?.body instanceof FormData ? {} : { 'content-type': 'application/json' }), ...init?.headers } });
@@ -110,7 +111,7 @@ export default function Home() {
         </> : <>
           <div className="project-heading"><div><p className="eyebrow">FILM PROJECT</p><h1>{selected.name}</h1><p className="muted">{selected.genre || 'Chưa chọn thể loại'} · {selected.targetDurationMin} phút · {selected.language.toUpperCase()} · {selected.aspectRatio} · {selected.episodes?.length || 0} tập</p></div><div className="heading-actions"><button className="outline" onClick={() => void loadProject(selected.id)}>Tải lại</button>{role === 'OWNER' && <button className="danger-outline" onClick={() => setDeleteTarget(selected)}>Xóa dự án</button>}</div></div>
           <div className="tabs" role="group" aria-label="Chức năng dự án">
-            {([['overview', 'Tổng quan'], ['imports', `Review Inbox (${pendingCount})`], ['assets', `Asset Library (${assets.length})`], ['script', 'Script Studio'], ['ai', 'AI Studio'], ['timeline', 'Timeline']] as [MainTab, string][]).map(([key, label]) => <button key={key} type="button" aria-pressed={tab === key} className={tab === key ? 'active' : ''} onClick={() => setTab(key)}>{label}</button>)}
+            {([['overview', 'Tổng quan'], ['imports', `Review Inbox (${pendingCount})`], ['assets', `Asset Library (${assets.length})`], ['script', 'Script Studio'], ['ai', 'AI Studio'], ['timeline', 'Timeline'], ['jobs', 'Tác vụ']] as [MainTab, string][]).map(([key, label]) => <button key={key} type="button" aria-pressed={tab === key} className={tab === key ? 'active' : ''} onClick={() => setTab(key)}>{label}</button>)}
           </div>
           {tab === 'overview' && <>
             <div className="stats"><div><span>ASSETS</span><strong>{assets.length}</strong><small>Ảnh đã duyệt</small></div><div><span>IMPORT BATCHES</span><strong>{batches.length}</strong><small>Lượt nhập</small></div><div><span>PENDING REVIEW</span><strong>{pendingCount}</strong><small>Chờ quyết định</small></div></div>
@@ -123,6 +124,7 @@ export default function Home() {
           {tab === 'script' && <ScriptStudio projectId={selected.id} assets={assets} canReview={canReview} canEdit={canEdit} />}
           {tab === 'ai' && <AiStudioPanel projectId={selected.id} brief={selected} onPlanApplied={async () => { await loadProject(selected.id); setTab('script'); }} onImageReadyForReview={async () => { await loadProject(selected.id); setTab('imports'); }} />}
           {tab === 'timeline' && <TimelineStudio projectId={selected.id} />}
+          {tab === 'jobs' && <JobMonitorPanel key={selected.id} projectId={selected.id} />}
         </>}
       </div>
     </main>

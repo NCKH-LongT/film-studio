@@ -4,6 +4,7 @@ import { Queue } from 'bullmq';
 import { Db } from './db';
 import { StudioService } from './studio.service';
 import { ProductionService } from './production.service';
+import { jobTelemetry } from '@film/job-telemetry';
 
 @Injectable()
 export class GenerationService {
@@ -18,6 +19,7 @@ export class GenerationService {
     if (!['mock','gemini','claude','grok'].includes(b.provider) || !b.model?.trim() || !b.instruction?.trim() || b.instruction.length > 2000 || !b.idempotencyKey || b.idempotencyKey.length < 8) throw new BadRequestException('Invalid generation request');
     if (b.provider !== 'mock' && (process.env.ENABLE_PAID_PROVIDERS !== 'true' || b.confirmPaid !== true)) throw new BadRequestException('Paid provider disabled or not confirmed');
     const job = await this.db.generationJob.upsert({ where: { projectId_idempotencyKey: { projectId, idempotencyKey: b.idempotencyKey } }, update: {}, create: { projectId, targetType: 'script', targetId: sceneId, provider: b.provider, model: b.model, workflow: 'scene_suggestion', input: { packet, instruction: b.instruction } as Prisma.InputJsonValue, idempotencyKey: b.idempotencyKey } });
+    if (job.status === 'QUEUED') await jobTelemetry.append(projectId, 'generation', job.id, 'QUEUED', 'Đã xếp hàng tạo gợi ý cảnh', 0);
     await this.queue.add('generate', { jobId: job.id }, { jobId: job.id, attempts: b.provider === 'mock' ? 3 : 1, backoff: { type: 'exponential', delay: 2000 }, removeOnComplete: 100, removeOnFail: 100 });
     return job;
   }

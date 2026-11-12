@@ -2,6 +2,7 @@ import { BadRequestException, ConflictException, ForbiddenException, Inject, Inj
 import { DeleteObjectsCommand, ListObjectsV2Command, S3Client } from '@aws-sdk/client-s3';
 import { Db } from './db';
 import { StudioService } from './studio.service';
+import { jobTelemetry } from '@film/job-telemetry';
 
 const mediaPrefixes = ['imports', 'ai-candidates', 'takes', 'frames', 'renders'];
 
@@ -50,6 +51,7 @@ export class ProjectDeletionService {
       await tx.project.update({ where: { id: projectId }, data: { deletingAt: new Date() } });
     });
     const deletedMedia = await this.clearMedia(projectId);
+    await jobTelemetry.purgeProject(projectId);
     await this.db.$transaction(async tx => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${projectId + ':delete'}))`;
       await tx.scriptChangeProposal.deleteMany({ where: { workSession: { projectId } } });

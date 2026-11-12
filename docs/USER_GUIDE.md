@@ -37,6 +37,8 @@ Không chạy đồng thời `pnpm dev` và app containers vì cùng cổng. D�
 6. Ở shot, chọn asset ảnh đã duyệt cho **First frame** và tùy chọn **Last frame**. Shot tiếp theo có thể dùng **Use previous shot's last frame as first**. Khi script đã duyệt và first frame sẵn sàng, nhập prompt rồi **Generate mock take**. Chờ take xuất hiện, xem video và bấm **Select take** để duyệt. Worker trích actual last frame từ take được chọn. Các thay đổi đầu vào liên quan có thể đánh dấu shot/frame phụ thuộc là `STALE`.
 7. Vào **Timeline** → chọn approved take, chỉnh thứ tự/trim, tỷ lệ `16:9` hoặc `9:16`, FPS 24/30. Tùy chọn thêm subtitle với thời điểm bắt đầu/kết thúc; bấm **Save timeline version** rồi **Render MP4**. Khi trạng thái `READY`, xem và tải MP4; nếu có subtitle, tải SRT. Timeline hiện chưa có UI hòa âm/SFX hay proxy preview.
 
+Trong lúc nhập Drive, tạo ảnh/video hoặc render, mở tab **Tác vụ** trong project để xem job đang chạy. Bấm vào một job để xem bước xử lý, tiến độ, lỗi và log. Log tự xóa sau 24 giờ mặc định; [cấu hình và API](JOB_MONITOR.md).
+
 Chủ workspace có thể bấm **Xóa dự án** trong trang phim, nhập đúng tên phim và xác nhận. Hệ thống xóa tập, cảnh, shot, asset, ảnh, video, bản dựng và các bản nháp của dự án khỏi database và MinIO; thao tác này không thể hoàn tác. Tệp gốc trên Google Drive vẫn còn. Nếu việc dọn media bị gián đoạn, project hiện **Đang dọn dữ liệu** trên Dashboard; bấm **Hoàn tất xóa** để thử lại. Dự án còn job nhập Drive, sinh nội dung hoặc render đang chạy phải đợi job kết thúc trước khi xóa. Xem [chi tiết quyền và API](PROJECT_LIFECYCLE_AND_BATCH_REVIEW.md).
 
 ## Nhập bộ ảnh từ Google Drive

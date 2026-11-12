@@ -8,6 +8,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
+import { jobTelemetry } from '@film/job-telemetry';
 const ffmpeg = require('ffmpeg-static') as string; const ffprobe = require('ffprobe-static').path as string;
 const exec = promisify(execFile); const db = new PrismaClient();
 const u = new URL(process.env.REDIS_URL || 'redis://localhost:43183');
@@ -18,25 +19,35 @@ async function download(key: string) { const o=await s3.send(new GetObjectComman
 async function generate(jobId: string) {
   const job=await db.generationJob.findUnique({where:{id:jobId}});if(!job)throw new Error('Job missing');if(job.status==='READY'||job.status==='APPROVED')return;
   await db.generationJob.update({where:{id:jobId},data:{status:'PROCESSING'}});
+  const log=(stage:string,message:string,progress?:number,level:'info'|'error'='info')=>jobTelemetry.append(job.projectId,'generation',jobId,stage,message,progress,level);
+  await log('PROCESSING','Bắt đầu tạo video cho shot',5);
   const input=job.input as {durationSec:number;prompt:string};const dir=await mkdtemp(join(tmpdir(),'film-video-'));
   try {
     const output=join(dir,'take.mp4');
+    await log('GENERATING','Đang tạo clip video',20);
     await exec(ffmpeg,['-hide_banner','-loglevel','error','-f','lavfi','-i','color=c=0x344b5c:s=640x360:r=24','-f','lavfi','-i','anullsrc=channel_layout=stereo:sample_rate=48000','-t',String(input.durationSec),'-c:v','libx264','-pix_fmt','yuv420p','-c:a','aac','-shortest','-y',output],{timeout:120000});
     const probe=await exec(ffprobe,['-v','error','-show_entries','format=duration','-of','json',output],{timeout:30000});const duration=Number(JSON.parse(probe.stdout).format.duration);if(!Number.isFinite(duration)||duration<0.8)throw new Error('Invalid output duration');
     const bytes=await readFile(output),checksum=sha(bytes),key=`takes/${job.projectId}/${job.targetId}/${checksum}.mp4`;
+    await log('UPLOADING','Đang lưu clip vào kho media',80);
     await s3.send(new PutObjectCommand({Bucket:bucket,Key:key,Body:bytes,ContentType:'video/mp4',Metadata:{sha256:checksum}}));
     let take=await db.videoTake.findFirst({where:{shotId:job.targetId,storageKey:key}});if(!take)take=await db.videoTake.create({data:{shotId:job.targetId,storageKey:key,sha256:checksum,durationSec:duration}});
     await db.generationJob.update({where:{id:jobId},data:{status:'READY',result:{takeId:take.id,durationSec:duration,sha256:checksum} as Prisma.InputJsonValue}});
-  } catch(error) { await db.generationJob.update({where:{id:jobId},data:{status:'FAILED',error:error instanceof Error?error.message:String(error)}});throw error; }
+    await log('READY','Clip đã sẵn sàng để duyệt',100);
+  } catch(error) { await db.generationJob.update({where:{id:jobId},data:{status:'FAILED',error:error instanceof Error?error.message:String(error)}});await log('FAILED','Tạo video thất bại; xem lỗi trong chi tiết job',undefined,'error');throw error; }
   finally { await rm(dir,{recursive:true,force:true}); }
 }
 async function extractLast(takeId: string) {
   const take=await db.videoTake.findUnique({where:{id:takeId},include:{shot:{include:{scene:{include:{episode:true}}}}}});if(!take||take.status!=='APPROVED'||take.shot.approvedVideoTakeId!==takeId)return;
+  const projectId=take.shot.scene.episode.projectId;
+  const log=(stage:string,message:string,progress?:number,level:'info'|'error'='info')=>jobTelemetry.append(projectId,'extract',takeId,stage,message,progress,level);
+  await log('PROCESSING','Đang trích ảnh cuối từ video đã duyệt',5);
   const dir=await mkdtemp(join(tmpdir(),'film-frame-'));
   try {
     const video=join(dir,'take.mp4'),image=join(dir,'last.png');await writeFile(video,await download(take.storageKey));
+    await log('EXTRACTING','Đang lấy frame cuối',40);
     await exec(ffmpeg,['-hide_banner','-loglevel','error','-sseof','-0.1','-i',video,'-frames:v','1','-update','1','-y',image],{timeout:30000});
-    const bytes=await readFile(image),checksum=sha(bytes),projectId=take.shot.scene.episode.projectId,key=`frames/${projectId}/${take.shotId}/${checksum}.png`;
+    const bytes=await readFile(image),checksum=sha(bytes),key=`frames/${projectId}/${take.shotId}/${checksum}.png`;
+    await log('UPLOADING','Đang lưu frame và cập nhật shot',75);
     await s3.send(new PutObjectCommand({Bucket:bucket,Key:key,Body:bytes,ContentType:'image/png',Metadata:{sha256:checksum}}));
     const logicalId=`SHOT_${take.shotId}_ACTUAL_LAST`;
     let asset=await db.asset.findUnique({where:{projectId_logicalId:{projectId,logicalId}},include:{versions:{orderBy:{versionNo:'desc'},take:1}}});
@@ -46,8 +57,21 @@ async function extractLast(takeId: string) {
     await db.asset.update({where:{id:asset.id},data:{masterVersionId:version!.id}});
     await db.shotFrame.upsert({where:{shotId_role:{shotId:take.shotId,role:'actual_last'}},update:{assetVersionId:version!.id,status:'READY'},create:{shotId:take.shotId,role:'actual_last',assetVersionId:version!.id}});
     const edges=await db.frameDependency.findMany({where:{fromShotId:take.shotId}});for(const edge of edges)await db.shot.update({where:{id:edge.toShotId},data:{status:'STALE'}});
-  } finally { await rm(dir,{recursive:true,force:true}); }
+    await log('READY','Frame cuối đã sẵn sàng',100);
+  } catch(error) { await log('FAILED','Không trích được frame cuối',undefined,'error');throw error; }
+  finally { await rm(dir,{recursive:true,force:true}); }
 }
 const worker=new Worker('film-video',async job=>{if(job.name==='generate')return generate(job.data.jobId);if(job.name==='extract-last')return extractLast(job.data.takeId);},{connection:{host:u.hostname,port:Number(u.port||6379)},concurrency:2});
-worker.on('failed',(job,error)=>console.error(`Media ${job?.id} failed: ${error.message}`));console.log('Media worker ready');
+worker.on('failed',(job,error)=>{
+  console.error(`Media ${job?.id} failed: ${error.message}`);
+  if(job && job.attemptsMade<(job.opts.attempts||1)) void (async()=>{
+    if(job.name==='generate'){
+      const row=await db.generationJob.findUnique({where:{id:job.data.jobId},select:{projectId:true}});
+      if(row){await db.generationJob.updateMany({where:{id:job.data.jobId,status:'FAILED'},data:{status:'QUEUED'}});await jobTelemetry.append(row.projectId,'generation',job.data.jobId,'RETRY',`Thử lại lần ${job.attemptsMade+1}/${job.opts.attempts}`,0,'warn');}
+    }else if(job.name==='extract-last'){
+      const take=await db.videoTake.findUnique({where:{id:job.data.takeId},include:{shot:{include:{scene:{include:{episode:true}}}}}});
+      if(take)await jobTelemetry.append(take.shot.scene.episode.projectId,'extract',take.id,'RETRY',`Thử lại lần ${job.attemptsMade+1}/${job.opts.attempts}`,0,'warn');
+    }
+  })().catch(console.error);
+});console.log('Media worker ready');
 process.on('SIGINT',async()=>{await worker.close();await db.$disconnect();process.exit(0);});

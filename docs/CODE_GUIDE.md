@@ -30,6 +30,7 @@ pnpm dev
 | [`apps/local-bridge`](../apps/local-bridge) | CLI pair/scan/watch thư mục export; SQLite outbox cho lần đồng bộ tiếp theo. |
 | [`apps/mcp-server`](../apps/mcp-server) | MCP HTTP chỉ cho local development, đọc trạng thái và gửi bản nháp. |
 | [`packages/schemas`](../packages/schemas) | Zod schema dùng chung, parser tài liệu, checksum và kiểm tra đường dẫn. |
+| [`packages/job-telemetry`](../packages/job-telemetry) | Nhật ký tiến độ job trong Redis, giới hạn số dòng và TTL. |
 | [`prisma/schema.prisma`](../prisma/schema.prisma) | Mô hình dữ liệu; [`prisma/migrations`](../prisma/migrations) chứa migration có thứ tự. |
 | [`tests`](../tests) | Unit/schema và hành trình tích hợp với dịch vụ thật. |
 | [`examples`](../examples) | Gói import mẫu không nhạy cảm. |
@@ -47,6 +48,7 @@ Luồng chính: Web/Bridge/MCP → API service → PostgreSQL (trạng thái, re
    - Kịch bản theo mẫu BytePlus từ ChatGPT/Work hoặc văn bản dán thủ công đi qua `parseByteplusScript` trong `packages/schemas`, endpoint `/projects/:id/ai/scripts/byteplus` và cùng luồng review plan. Xem [quy tắc và giới hạn](BYTEPLUS_SCRIPT_WORKFLOW.md).
    - `AiStudioService` nhận plan có cấu trúc từ MCP hoặc prompt Mock để kiểm tra quy trình. `ai-studio-jobs.ts` chỉ tạo dữ liệu mẫu; không gọi OpenAI API. Duyệt plan tạo Episode/Scene và lưu outline vào Film Bible trong transaction; nếu brief project đã đổi thì trả `PROJECT_CHANGED_REGENERATE_PLAN`. Ảnh ứng viên Mock nằm trong S3, có endpoint xem riêng theo quyền project. Metadata ảnh qua MCP thiếu bytes là `PENDING_BINARY`; MCP không có quyền duyệt. Worker AI trong Compose phải dùng `S3_ENDPOINT=http://minio:9000`.
 4. **Timeline:** chỉ lấy take đã duyệt. Lưu timeline tạo `TimelineVersion`, render là `RenderJob`, kết quả MP4/SRT được phục vụ qua API có kiểm tra quyền. Xem `timeline.service.ts`, `render-worker`.
+   - Tab **Tác vụ** dùng `JobMonitorService` đọc trạng thái từ PostgreSQL và log tạm từ Redis. Worker gọi `jobTelemetry.append` theo các mốc xử lý. Log có TTL; xóa project gọi `purgeProject`. Xem [hướng dẫn theo dõi job](JOB_MONITOR.md).
 5. **Quyền và media:** mỗi đường Web/Bridge/MCP phải đi qua cùng service kiểm tra workspace/project. Media lấy qua endpoint có Bearer token hoặc proxy cookie; không đưa S3 key hoặc secret vào URL công khai. MCP local không có tool duyệt, xóa hay xuất bản.
 
 Xóa project và duyệt hàng loạt dùng `ProjectDeletionService`, `StudioService.reviewItems`, `ProductionService.approveEpisodes`; giao diện tại `ProjectDeleteDialog`, `ReviewInboxPanel`, `ScriptStudio`. Duyệt script tạo snapshot theo tập bao gồm cảnh và shot. Xem [vòng đời project và API](PROJECT_LIFECYCLE_AND_BATCH_REVIEW.md). MCP `film_get_prompt_template` chỉ đọc các mẫu trong `apps/web/public/templates` để Work có thể dùng đúng định dạng nguồn.
