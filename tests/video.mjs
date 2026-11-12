@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+const { HeadObjectCommand, S3Client } = createRequire(new URL('../apps/api/package.json', import.meta.url))('@aws-sdk/client-s3');
 const base=process.env.API_URL||'http://localhost:43181';
 async function call(path,token,body,method='GET'){const r=await fetch(`${base}/v1/${path}`,{method,headers:{authorization:`Bearer ${token}`,'content-type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)});return {status:r.status,data:await r.json()};}
 const r=await fetch(`${base}/v1/auth/register`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({email:`video-${Date.now()}@example.test`,password:'safe-test-password',workspaceName:'Video Test'})});const auth=await r.json();assert.equal(r.status,201);const token=auth.accessToken;
@@ -9,7 +11,17 @@ const assets=await call(`projects/${p.data.id}/assets`,token),versionId=assets.d
 await call(`episodes/${e.data.id}/approve`,token,{},'POST');await call(`shots/${shot.data.id}/frames`,token,{role:'first',assetVersionId:versionId},'POST');
 const job=await call(`shots/${shot.data.id}/video-generations`,token,{provider:'mock',model:'mock-video',prompt:'Lia arrives',durationSec:3,idempotencyKey:`take-${Date.now()}`},'POST');assert.equal(job.status,201,JSON.stringify(job.data));
 let takes=[];for(let i=0;i<50;i++){const x=await call(`shots/${shot.data.id}/takes`,token);takes=x.data;if(takes.length)break;await new Promise(resolve=>setTimeout(resolve,250));}assert.equal(takes.length,1);
+assert.ok(takes[0].storageKey.startsWith('pending-takes/'));
 const media=await fetch(`${base}/v1/takes/${takes[0].id}/media`,{headers:{authorization:`Bearer ${token}`}});assert.equal(media.status,200);const bytes=Buffer.from(await media.arrayBuffer());assert.ok(bytes.length>1000);assert.equal(bytes.toString('ascii',4,8),'ftyp');
 const approved=await call(`takes/${takes[0].id}/review`,token,{action:'approve'},'POST');assert.equal(approved.status,201,JSON.stringify(approved.data));
+assert.ok(approved.data.storageKey.startsWith('takes/'));
+const s3=new S3Client({region:'us-east-1',endpoint:process.env.S3_ENDPOINT||'http://localhost:43190',forcePathStyle:true,credentials:{accessKeyId:process.env.S3_ACCESS_KEY||'filmdev',secretAccessKey:process.env.S3_SECRET_KEY||'filmdevpassword'}});
+await s3.send(new HeadObjectCommand({Bucket:process.env.S3_BUCKET||'film-studio',Key:approved.data.storageKey}));
+await assert.rejects(s3.send(new HeadObjectCommand({Bucket:process.env.S3_BUCKET||'film-studio',Key:takes[0].storageKey})),error=>error.$metadata?.httpStatusCode===404);
 let frames=[];for(let i=0;i<50;i++){const x=await call(`shots/${shot.data.id}/frames`,token);frames=x.data;if(frames.some(f=>f.role==='actual_last'))break;await new Promise(resolve=>setTimeout(resolve,250));}assert.ok(frames.some(f=>f.role==='actual_last'));
-console.log(JSON.stringify({ok:true,bytes:bytes.length,checks:['async mock video','private MP4 persistence','take review','actual last frame extraction']}));
+const rejectedJob=await call(`shots/${shot.data.id}/video-generations`,token,{provider:'mock',model:'mock-video',prompt:'Alternate rejected take',durationSec:3,idempotencyKey:`reject-${Date.now()}`},'POST');assert.equal(rejectedJob.status,201,JSON.stringify(rejectedJob.data));
+let rejectedTake;for(let i=0;i<50;i++){const x=await call(`shots/${shot.data.id}/takes`,token);rejectedTake=x.data.find(value=>value.id!==takes[0].id);if(rejectedTake)break;await new Promise(resolve=>setTimeout(resolve,250));}assert.ok(rejectedTake);
+const rejected=await call(`takes/${rejectedTake.id}/review`,token,{action:'reject'},'POST');assert.equal(rejected.status,201,JSON.stringify(rejected.data));
+const missing=await fetch(`${base}/v1/takes/${rejectedTake.id}/media`,{headers:{authorization:`Bearer ${token}`}});assert.equal(missing.status,404);
+await assert.rejects(s3.send(new HeadObjectCommand({Bucket:process.env.S3_BUCKET||'film-studio',Key:rejectedTake.storageKey})),error=>error.$metadata?.httpStatusCode===404);
+console.log(JSON.stringify({ok:true,bytes:bytes.length,checks:['temporary preview MP4','approval moves media to durable storage','actual last frame extraction','reject removes preview']}));

@@ -51,7 +51,7 @@ export function AssetLibrary({ assets, onAdd, onRegenerate }: { assets: Asset[];
           <small>{selected.asset.type} · Version {selected.version.versionNo}</small>
           <h2>{meta(selected.version, 'imageName') || selected.asset.name}</h2>
           <p><strong>Bộ ảnh:</strong> {selected.asset.name}</p>
-          {selected.asset.type === 'CHARACTER' && onRegenerate && <button className="outline" type="button" onClick={() => { onRegenerate(selected.asset, selected.version); setSelected(null); }}>Tạo lại ảnh nhân vật bằng Seedream</button>}
+          {selected.version.storageKey && onRegenerate && <button className="outline" type="button" onClick={() => { onRegenerate(selected.asset, selected.version); setSelected(null); }}>Tạo lại ảnh bằng Seedream</button>}
           {meta(selected.version, 'catalogCode') && <p><strong>Mã prompt:</strong> {meta(selected.version, 'catalogCode')}</p>}
           {meta(selected.version, 'variant') && <p><strong>Biến thể:</strong> {meta(selected.version, 'variant')}{meta(selected.version, 'versionTag') ? ` · ${meta(selected.version, 'versionTag')}` : ''}</p>}
           <p><strong>Tập phim đang dùng:</strong> {usage(selected.version)}</p>

@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { CopyObjectCommand, DeleteObjectCommand, GetObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { Queue } from 'bullmq';
 import { Db } from './db';
 import { StudioService } from './studio.service';
@@ -67,15 +67,38 @@ export class VideoService {
     await this.queue.add('generate',{jobId},{jobId:`resume-${jobId}-${Date.now()}`,attempts:1,removeOnComplete:100,removeOnFail:100});
     return this.db.generationJob.findUnique({where:{id:jobId}});
   }
-  async takeMedia(userId: string, takeId: string) { const take=await this.db.videoTake.findUnique({where:{id:takeId}});if(!take)throw new NotFoundException();await this.shot(userId,take.shotId);return this.s3.send(new GetObjectCommand({Bucket:this.bucket,Key:take.storageKey})); }
+  async takeMedia(userId: string, takeId: string) { const take=await this.db.videoTake.findUnique({where:{id:takeId}});if(!take||take.status==='REJECTED')throw new NotFoundException();await this.shot(userId,take.shotId);if(take.status==='PENDING'&&Date.now()-take.createdAt.getTime()>24*60*60*1000)throw new NotFoundException('Video xem trước đã hết hạn');return this.s3.send(new GetObjectCommand({Bucket:this.bucket,Key:take.storageKey})); }
   async review(userId: string, takeId: string, action:'approve'|'reject') {
     if(action!=='approve'&&action!=='reject')throw new BadRequestException('Invalid review action');
     const take=await this.db.videoTake.findUnique({where:{id:takeId}});if(!take)throw new NotFoundException();const shot=await this.shot(userId,take.shotId,'REVIEWER');
-    if(take.status!=='PENDING')throw new ConflictException('Take already reviewed');
-    if(action==='reject')return this.db.videoTake.update({where:{id:takeId},data:{status:'REJECTED'}});
-    await this.db.$transaction([this.db.videoTake.update({where:{id:takeId},data:{status:'APPROVED'}}),this.db.shot.update({where:{id:take.shotId},data:{approvedVideoTakeId:takeId,status:'READY'}})]);
-    await jobTelemetry.append(shot.scene.episode.projectId,'extract',takeId,'QUEUED','Đã xếp hàng trích frame cuối',0);
-    await this.queue.add('extract-last',{takeId},{jobId:`extract-${takeId}`,attempts:3,backoff:{type:'exponential',delay:2000},removeOnComplete:100,removeOnFail:100});
-    return this.db.videoTake.findUnique({where:{id:takeId}});
+    const oldKey=take.storageKey;
+    const reviewed=await this.db.$transaction(async tx=>{
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${takeId + ':review'}))`;
+      const current=await tx.videoTake.findUnique({where:{id:takeId}});
+      if(!current||current.status!=='PENDING')throw new ConflictException('Take already reviewed');
+      if(Date.now()-current.createdAt.getTime()>24*60*60*1000)throw new ConflictException('Video xem trước đã hết hạn');
+      if(action==='reject')return tx.videoTake.update({where:{id:takeId},data:{status:'REJECTED'}});
+      let storageKey=current.storageKey;
+      if(storageKey.startsWith('pending-takes/')){
+        storageKey=`takes/${shot.scene.episode.projectId}/${take.shotId}/${takeId}.mp4`;
+        await this.s3.send(new CopyObjectCommand({Bucket:this.bucket,CopySource:`${this.bucket}/${current.storageKey.split('/').map(encodeURIComponent).join('/')}`,Key:storageKey,MetadataDirective:'COPY'}));
+      }
+      const approved=await tx.videoTake.update({where:{id:takeId},data:{status:'APPROVED',storageKey}});
+      await tx.shot.update({where:{id:take.shotId},data:{approvedVideoTakeId:takeId,status:'READY'}});
+      return approved;
+    },{timeout:30000});
+    if(action==='approve'&&oldKey.startsWith('pending-takes/')) await this.s3.send(new DeleteObjectCommand({Bucket:this.bucket,Key:oldKey})).catch(error=>console.error('Pending take cleanup failed',takeId,error));
+    if(action==='reject'){
+      try {
+        const shared=await this.db.videoTake.findFirst({where:{storageKey:oldKey,id:{not:takeId},status:{in:['APPROVED','PENDING']}},select:{id:true}});
+        if(!shared)await this.s3.send(new DeleteObjectCommand({Bucket:this.bucket,Key:oldKey}));
+        await this.db.videoTake.updateMany({where:{id:takeId,status:'REJECTED',storageKey:oldKey},data:{storageKey:''}});
+      } catch(error) { console.error('Rejected take cleanup deferred',takeId,error); }
+    }
+    if(action==='approve'){
+      await jobTelemetry.append(shot.scene.episode.projectId,'extract',takeId,'QUEUED','Đã xếp hàng trích frame cuối',0);
+      await this.queue.add('extract-last',{takeId},{jobId:`extract-${takeId}`,attempts:3,backoff:{type:'exponential',delay:2000},removeOnComplete:100,removeOnFail:100});
+    }
+    return action==='reject'?this.db.videoTake.findUnique({where:{id:takeId}}):reviewed;
   }
 }

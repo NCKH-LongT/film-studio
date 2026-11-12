@@ -1,6 +1,6 @@
 import { Worker } from 'bullmq';
 import { PrismaClient, Prisma } from '@prisma/client';
-import { GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { DeleteObjectCommand, GetObjectCommand, ListObjectsV2Command, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -54,14 +54,42 @@ async function generate(jobId: string) {
       await writeFile(output,await downloadProviderVideo(result.url));
     }
     const probe=await exec(ffprobe,['-v','error','-show_entries','format=duration','-of','json',output],{timeout:30000});const duration=Number(JSON.parse(probe.stdout).format.duration);if(!Number.isFinite(duration)||duration<0.8)throw new Error('Invalid output duration');
-    const bytes=await readFile(output),checksum=sha(bytes),key=`takes/${job.projectId}/${job.targetId}/${checksum}.mp4`;
-    await log('UPLOADING','Đang lưu clip vào kho media',80);
+    const bytes=await readFile(output),checksum=sha(bytes),key=`pending-takes/${job.projectId}/${job.id}/${checksum}.mp4`;
+    await log('UPLOADING','Đang lưu clip xem trước trong kho tạm',80);
     await s3.send(new PutObjectCommand({Bucket:bucket,Key:key,Body:bytes,ContentType:'video/mp4',Metadata:{sha256:checksum}}));
     let take=await db.videoTake.findFirst({where:{shotId:job.targetId,storageKey:key}});if(!take)take=await db.videoTake.create({data:{shotId:job.targetId,storageKey:key,sha256:checksum,durationSec:duration}});
     await db.generationJob.update({where:{id:jobId},data:{status:'READY',result:{takeId:take.id,durationSec:duration,sha256:checksum} as Prisma.InputJsonValue,...(actualCost!==undefined?{actualCost}:{})}});
     await log('READY','Clip đã sẵn sàng để duyệt',100);
   } catch(error) { await db.generationJob.update({where:{id:jobId},data:{status:'FAILED',error:error instanceof Error?error.message:String(error)}});await log('FAILED','Tạo video thất bại; xem lỗi trong chi tiết job',undefined,'error');throw error; }
   finally { await rm(dir,{recursive:true,force:true}); }
+}
+const pendingTakeTtlMs = 24 * 60 * 60 * 1000;
+async function cleanPendingTakes() {
+  const cutoff = new Date(Date.now() - pendingTakeTtlMs);
+  for (;;) {
+    const stale = await db.videoTake.findMany({ where: { status: 'PENDING', createdAt: { lt: cutoff } }, select: { id: true }, take: 100 });
+    if (!stale.length) break;
+    for (const take of stale) await db.videoTake.updateMany({ where: { id: take.id, status: 'PENDING', createdAt: { lt: cutoff } }, data: { status: 'REJECTED' } });
+  }
+  for (;;) {
+    const rejected = await db.videoTake.findMany({ where: { status: 'REJECTED', storageKey: { not: '' } }, select: { id: true, storageKey: true }, take: 100 });
+    if (!rejected.length) break;
+    for (const take of rejected) {
+      const shared = await db.videoTake.findFirst({ where: { storageKey: take.storageKey, id: { not: take.id }, status: { in: ['APPROVED', 'PENDING'] } }, select: { id: true } });
+      if (!shared) await s3.send(new DeleteObjectCommand({ Bucket: bucket, Key: take.storageKey }));
+      await db.videoTake.updateMany({ where: { id: take.id, status: 'REJECTED', storageKey: take.storageKey }, data: { storageKey: '' } });
+    }
+  }
+  let token: string | undefined;
+  do {
+    const page = await s3.send(new ListObjectsV2Command({ Bucket: bucket, Prefix: 'pending-takes/', ContinuationToken: token }));
+    for (const object of page.Contents || []) {
+      if (!object.Key || !object.LastModified || object.LastModified >= cutoff) continue;
+      const inUse = await db.videoTake.findFirst({ where: { storageKey: object.Key, status: 'PENDING' }, select: { id: true } });
+      if (!inUse) await s3.send(new DeleteObjectCommand({ Bucket: bucket, Key: object.Key }));
+    }
+    token = page.NextContinuationToken;
+  } while (token);
 }
 async function extractLast(takeId: string) {
   const take=await db.videoTake.findUnique({where:{id:takeId},include:{shot:{include:{scene:{include:{episode:true}}}}}});if(!take||take.status!=='APPROVED'||take.shot.approvedVideoTakeId!==takeId)return;
@@ -101,4 +129,6 @@ worker.on('failed',(job,error)=>{
     }
   })().catch(console.error);
 });console.log('Media worker ready');
-process.on('SIGINT',async()=>{await worker.close();await db.$disconnect();process.exit(0);});
+void cleanPendingTakes().catch(error => console.error('Pending take cleanup failed:', error));
+const cleanupTimer = setInterval(() => { void cleanPendingTakes().catch(error => console.error('Pending take cleanup failed:', error)); }, 60 * 60 * 1000);
+process.on('SIGINT',async()=>{clearInterval(cleanupTimer);await worker.close();await db.$disconnect();process.exit(0);});

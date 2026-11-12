@@ -20,7 +20,7 @@ const imageRequest = z.object({
   provider: z.enum(['mock', 'byteplus']), model: z.string(),
   prompt: z.string().trim().min(1).max(2000), logicalId: z.string().regex(/^[A-Za-z0-9_-]{2,80}$/),
   name: z.string().trim().min(1).max(120), type: z.enum(['CHARACTER','PROP','LOCATION','COSTUME','IMAGE']),
-  sourceVersionId: z.string().optional(), confirmPaid: z.boolean().optional(), idempotencyKey: z.string().min(8)
+  sourceVersionId: z.string().optional(), replaceVersionId: z.string().optional(), confirmPaid: z.boolean().optional(), idempotencyKey: z.string().min(8)
 });
 
 @Injectable()
@@ -100,9 +100,13 @@ export class AiStudioService {
       const version = await this.db.assetVersion.findUnique({ where: { id: b.sourceVersionId }, include: { asset: true } });
       if (!version || version.asset.projectId !== projectId || version.asset.logicalId !== b.logicalId || version.asset.type !== b.type || !version.storageKey) throw new BadRequestException('Ảnh gốc phải thuộc đúng nhân vật và dự án');
     }
+    if (b.replaceVersionId) {
+      const version = await this.db.assetVersion.findUnique({ where: { id: b.replaceVersionId }, include: { asset: true } });
+      if (!version || version.asset.projectId !== projectId || version.asset.logicalId !== b.logicalId || version.asset.type !== b.type || !version.storageKey) throw new BadRequestException('Phiên bản cần thay phải thuộc đúng asset và dự án');
+    }
     const job = await this.db.generationJob.upsert({ where: { projectId_idempotencyKey: { projectId, idempotencyKey: b.idempotencyKey } }, update: {}, create: {
       projectId, targetType: 'image', targetId: projectId, provider: b.provider, model: b.model, workflow: 'asset_image',
-      input: { prompt: b.prompt, logicalId: b.logicalId, name: b.name, type: b.type, ...(b.sourceVersionId ? { sourceVersionId: b.sourceVersionId } : {}), project: { name: project.name, genre: project.genre, visualStyle: project.visualStyle, aspectRatio: project.aspectRatio } } as Prisma.InputJsonValue,
+      input: { prompt: b.prompt, logicalId: b.logicalId, name: b.name, type: b.type, ...(b.sourceVersionId ? { sourceVersionId: b.sourceVersionId } : {}), ...(b.replaceVersionId || b.sourceVersionId ? { replaceVersionId: b.replaceVersionId || b.sourceVersionId } : {}), project: { name: project.name, genre: project.genre, visualStyle: project.visualStyle, aspectRatio: project.aspectRatio } } as Prisma.InputJsonValue,
       idempotencyKey: b.idempotencyKey, estimatedCost: b.provider === 'mock' ? 0 : 0.018
     } });
     if (job.workflow !== 'asset_image' || job.provider !== b.provider || job.model !== b.model || (job.input as { logicalId?: string }).logicalId !== b.logicalId) throw new ConflictException('Idempotency key belongs to another workflow');
@@ -162,7 +166,7 @@ export class AiStudioService {
   }
   private async sendImageToInbox(userId: string, job: { id: string; projectId: string; provider: string; input: Prisma.JsonValue; result: Prisma.JsonValue | null }) {
     const result = job.result as { storageKey?: string; sha256?: string } | null;
-    const input = job.input as { logicalId: string; name: string; type: string; prompt: string };
+    const input = job.input as { logicalId: string; name: string; type: string; prompt: string; replaceVersionId?: string };
     if (!result?.storageKey || !result.sha256) throw new BadRequestException('Image missing');
     const object = await this.s3.send(new GetObjectCommand({ Bucket: this.bucket, Key: result.storageKey }));
     const chunks: Buffer[] = []; let size = 0;
@@ -170,7 +174,10 @@ export class AiStudioService {
     const bytes = Buffer.concat(chunks);
     if (sha256(bytes) !== result.sha256) throw new ConflictException('Image checksum mismatch');
     const batch = await this.studio.createBatch(userId, job.projectId, 'ai', `ai-${job.id}`);
-    const item = await this.studio.addItem(userId, batch.id, { logicalId: input.logicalId, type: input.type, name: input.name, markdown: input.prompt, metadata: { provider: job.provider, generationJobId: job.id }, requiresBinary: true });
+    const replaced = input.replaceVersionId ? await this.db.assetVersion.findUnique({ where: { id: input.replaceVersionId }, include: { asset: true } }) : null;
+    if (input.replaceVersionId && (!replaced || replaced.asset.projectId !== job.projectId || replaced.asset.logicalId !== input.logicalId)) throw new ConflictException('Ảnh gốc đã thay đổi hoặc không còn thuộc dự án');
+    const oldMetadata = replaced?.metadata && typeof replaced.metadata === 'object' && !Array.isArray(replaced.metadata) ? replaced.metadata as Record<string, unknown> : {};
+    const item = await this.studio.addItem(userId, batch.id, { logicalId: input.logicalId, type: input.type, name: input.name, markdown: input.prompt, metadata: { ...oldMetadata, provider: job.provider, generationJobId: job.id, ...(replaced ? { replaceVersionId: replaced.id, originalFileName: `${input.logicalId}.png` } : {}) }, requiresBinary: true });
     await this.studio.uploadItem(userId, item.id, { buffer: bytes, size: bytes.length, originalname: `${input.logicalId}.png` } as Express.Multer.File);
     await this.db.generationJob.updateMany({ where: { id: job.id, status: 'READY' }, data: { status: 'REVIEW' } });
     return { status: 'REVIEW', importItemId: item.id };

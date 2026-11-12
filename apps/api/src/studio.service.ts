@@ -214,7 +214,7 @@ export class StudioService {
     if (typeof metadata.catalogCode === 'string' && typeof metadata.fileName === 'string') {
       const extension = file.originalname?.match(/\.(png|jpe?g|webp)$/i)?.[1]?.toLowerCase();
       const expectedMime = extension === 'png' ? 'image/png' : extension === 'jpg' || extension === 'jpeg' ? 'image/jpeg' : extension === 'webp' ? 'image/webp' : null;
-      if (file.originalname !== metadata.fileName || expectedMime !== mime) throw new BadRequestException(`Ảnh mã ${metadata.catalogCode} cần đúng tên và định dạng ${metadata.fileName}`);
+      if (!(item.batch.sourceType === 'ai' && typeof metadata.replaceVersionId === 'string') && (file.originalname !== metadata.fileName || expectedMime !== mime)) throw new BadRequestException(`Ảnh mã ${metadata.catalogCode} cần đúng tên và định dạng ${metadata.fileName}`);
     }
     if (item.storageKey === key) return item;
     if (item.storageKey) throw new ConflictException('Import item already has different binary');
@@ -228,7 +228,8 @@ export class StudioService {
     if (item.reviewStatus !== 'PENDING') throw new ConflictException('Item already reviewed');
     if (action === 'reject') return this.db.importItem.update({ where: { id: itemId }, data: { reviewStatus: 'REJECTED' } });
     if (item.mediaState === 'PENDING_BINARY') throw new BadRequestException('Image file required before approval');
-    return this.db.$transaction(async tx => {
+    const staleTakeKeys: { id: string; key: string }[] = [];
+    const result = await this.db.$transaction(async tx => {
       let metadata = item.normalizedData && typeof item.normalizedData === 'object' && !Array.isArray(item.normalizedData) ? item.normalizedData as Record<string, unknown> : {};
       let type = item.type.toUpperCase();
       if (item.batch.sourceType === 'drive' && type === 'IMAGE' && !metadata.catalogCode) {
@@ -250,6 +251,11 @@ export class StudioService {
       let asset = await tx.asset.findUnique({ where: { projectId_logicalId: { projectId: item.batch.projectId, logicalId: groupId } }, include: { versions: { orderBy: { versionNo: 'desc' }, take: 1 } } });
       if (!asset) asset = await tx.asset.create({ data: { projectId: item.batch.projectId, logicalId: groupId, type: type as AssetType, name: groupName }, include: { versions: { orderBy: { versionNo: 'desc' }, take: 1 } } });
       if (asset.type !== type) throw new ConflictException('Asset type conflict');
+      const replaceVersionId = item.batch.sourceType === 'ai' && typeof metadata.replaceVersionId === 'string' ? metadata.replaceVersionId : null;
+      if (replaceVersionId) {
+        const original = await tx.assetVersion.findUnique({ where: { id: replaceVersionId }, select: { assetId: true, storageKey: true } });
+        if (!original?.storageKey || original.assetId !== asset.id) throw new ConflictException('Phiên bản ảnh cần thay không còn thuộc asset này');
+      }
       const last = asset.versions[0];
       const duplicate = await tx.assetVersion.findFirst({ where: { assetId: asset.id, sha256: item.contentSha }, select: { id: true, versionNo: true } });
       let approvedVersionId = duplicate?.id;
@@ -257,6 +263,32 @@ export class StudioService {
         const v = await tx.assetVersion.create({ data: { assetId: asset.id, versionNo: (last?.versionNo || 0) + 1, metadata: metadata as Prisma.InputJsonValue, markdown: item.markdown, storageKey: item.storageKey, sha256: item.contentSha, sourceKind: item.batch.sourceType, sourceItemId: item.id } });
         approvedVersionId = v.id;
         await tx.asset.update({ where: { id: asset.id }, data: { masterVersionId: v.id, name: groupName } });
+      }
+      if (replaceVersionId && approvedVersionId && replaceVersionId !== approvedVersionId) {
+        const [links, frames] = await Promise.all([
+          tx.storyAssetLink.findMany({ where: { assetId: asset.id, assetVersionId: replaceVersionId }, select: { sceneId: true, shotId: true } }),
+          tx.shotFrame.findMany({ where: { assetVersionId: replaceVersionId, role: { in: ['first', 'last'] } }, select: { shotId: true } })
+        ]);
+        await tx.storyAssetLink.updateMany({ where: { assetId: asset.id, assetVersionId: replaceVersionId }, data: { assetVersionId: approvedVersionId } });
+        await tx.shotFrame.updateMany({ where: { assetVersionId: replaceVersionId, role: { in: ['first', 'last'] } }, data: { assetVersionId: approvedVersionId } });
+        const sceneIds = [...new Set(links.map(link => link.sceneId).filter((id): id is string => !!id))];
+        const directIds = [...new Set([...links.map(link => link.shotId), ...frames.map(frame => frame.shotId)].filter((id): id is string => !!id))];
+        const affected = await tx.shot.findMany({ where: { OR: [{ id: { in: directIds } }, { sceneId: { in: sceneIds } }] }, select: { id: true } });
+        const shotIds = new Set(affected.map(shot => shot.id));
+        let frontier = [...shotIds];
+        while (frontier.length) {
+          const edges = await tx.frameDependency.findMany({ where: { fromShotId: { in: frontier } }, select: { toShotId: true } });
+          frontier = edges.map(edge => edge.toShotId).filter(id => !shotIds.has(id));
+          for (const id of frontier) shotIds.add(id);
+        }
+        if (shotIds.size) {
+          const affectedIds = [...shotIds];
+          const pendingTakes = await tx.videoTake.findMany({ where: { shotId: { in: affectedIds }, status: 'PENDING' }, select: { id: true, storageKey: true } });
+          staleTakeKeys.push(...pendingTakes.map(take => ({ id: take.id, key: take.storageKey })));
+          await tx.videoTake.updateMany({ where: { shotId: { in: affectedIds }, status: 'PENDING' }, data: { status: 'REJECTED' } });
+          await tx.shotFrame.updateMany({ where: { shotId: { in: affectedIds }, role: 'actual_last' }, data: { status: 'STALE' } });
+          await tx.shot.updateMany({ where: { id: { in: affectedIds } }, data: { status: 'STALE', approvedVideoTakeId: null } });
+        }
       }
       if (approvedVersionId && item.storageKey && typeof metadata.catalogCode === 'string' && typeof metadata.fileName === 'string') {
         const references = await tx.sceneReference.findMany({ where: { design: { projectId: item.batch.projectId, code: metadata.catalogCode }, fileName: metadata.fileName, role: { not: 'voice' } } });
@@ -267,7 +299,15 @@ export class StudioService {
       }
       await tx.importItem.update({ where: { id: itemId }, data: { reviewStatus: 'APPROVED', type, normalizedData: metadata as Prisma.InputJsonValue } });
       return { assetId: asset.id, versionNo: duplicate?.versionNo || (last?.versionNo || 0) + 1 };
-    });
+    }, { timeout: 30000 });
+    for (const take of staleTakeKeys) {
+      try {
+        const shared = await this.db.videoTake.findFirst({ where: { storageKey: take.key, id: { not: take.id }, status: { in: ['APPROVED', 'PENDING'] } }, select: { id: true } });
+        if (!shared) await this.s3.send(new DeleteObjectCommand({ Bucket: this.bucket, Key: take.key }));
+        await this.db.videoTake.updateMany({ where: { id: take.id, status: 'REJECTED', storageKey: take.key }, data: { storageKey: '' } });
+      } catch (error) { console.error('Stale take cleanup deferred', take.id, error); }
+    }
+    return result;
   }
   async reviewReadyBatch(userId: string, batchId: string) {
     const batch = await this.db.importBatch.findUnique({ where: { id: batchId } });

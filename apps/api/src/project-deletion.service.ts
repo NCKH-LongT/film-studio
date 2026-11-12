@@ -5,7 +5,7 @@ import { StudioService } from './studio.service';
 import { jobTelemetry } from '@film/job-telemetry';
 import { FirebaseStorageService } from './firebase-storage.service';
 
-const mediaPrefixes = ['imports', 'ai-candidates', 'takes', 'frames', 'renders'];
+const mediaPrefixes = ['imports', 'ai-candidates', 'pending-takes', 'takes', 'frames', 'renders'];
 
 @Injectable()
 export class ProjectDeletionService {

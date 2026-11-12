@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+const { HeadObjectCommand, S3Client } = createRequire(new URL('../apps/api/package.json', import.meta.url))('@aws-sdk/client-s3');
 
 const base = process.env.API_URL || 'http://localhost:43181';
 const nonce = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -69,6 +71,45 @@ const approvedAsset = await call(`imports/items/${item.id}/review`, token, { act
 assert.equal(approvedAsset.status, 201, JSON.stringify(approvedAsset.data));
 const assets = await call(`projects/${projectId}/assets`, token);
 assert.equal(assets.data.find(asset => asset.logicalId === 'CHAR_LANTERN_001')?.versions.length, 1);
+const originalVersion = assets.data.find(asset => asset.logicalId === 'CHAR_LANTERN_001').versions[0].id;
+const sceneId = episodes.data[0].scenes[0].id;
+const affectedShot = await call(`scenes/${sceneId}/shots`, token, { stableId: 'AI-REPLACEMENT-SHOT', order: 99, content: { description: 'Cô gái cầm đèn', durationSec: 5 } }, 'POST');
+assert.equal(affectedShot.status, 201, JSON.stringify(affectedShot.data));
+const link = await call(`scenes/${sceneId}/assets`, token, { assetVersionId: originalVersion, role: 'character' }, 'POST');
+assert.equal(link.status, 201, JSON.stringify(link.data));
+const frame = await call(`shots/${affectedShot.data.id}/frames`, token, { role: 'first', assetVersionId: originalVersion }, 'POST');
+assert.equal(frame.status, 201, JSON.stringify(frame.data));
+const approvedEpisodeForVideo = await call(`episodes/${episodes.data[0].id}/approve`, token, {}, 'POST');
+assert.equal(approvedEpisodeForVideo.status, 201, JSON.stringify(approvedEpisodeForVideo.data));
+const pendingVideo = await call(`shots/${affectedShot.data.id}/video-generations`, token, { provider: 'mock', model: 'mock-video', prompt: 'Cô gái cầm đèn', durationSec: 2, idempotencyKey: `old-video-${nonce}` }, 'POST');
+assert.equal(pendingVideo.status, 201, JSON.stringify(pendingVideo.data));
+let oldTake;
+for (let attempt = 0; attempt < 60; attempt++) {
+  const response = await call(`shots/${affectedShot.data.id}/takes`, token);
+  oldTake = response.data[0];
+  if (oldTake) break;
+  await new Promise(resolve => setTimeout(resolve, 250));
+}
+assert.equal(oldTake?.status, 'PENDING');
+const regenerated = await call(`projects/${projectId}/ai/images`, token, { provider: 'mock', model: 'mock-image', prompt: 'Chân dung cô gái cầm đèn lồng, bản mới', logicalId: 'CHAR_LANTERN_001', name: 'Cô gái đèn lồng', type: 'CHARACTER', replaceVersionId: originalVersion, idempotencyKey: `replace-${nonce}` }, 'POST');
+assert.equal(regenerated.status, 201, JSON.stringify(regenerated.data));
+await ready(projectId, token, regenerated.data.id);
+const replacementDraft = await call(`ai/jobs/${regenerated.data.id}/review`, token, { action: 'approve' }, 'POST');
+assert.equal(replacementDraft.status, 201, JSON.stringify(replacementDraft.data));
+const replacementApproval = await call(`imports/items/${replacementDraft.data.importItemId}/review`, token, { action: 'approve' }, 'POST');
+assert.equal(replacementApproval.status, 201, JSON.stringify(replacementApproval.data));
+const refreshedAssets = await call(`projects/${projectId}/assets`, token);
+const newVersion = refreshedAssets.data.find(asset => asset.logicalId === 'CHAR_LANTERN_001').masterVersionId;
+assert.notEqual(newVersion, originalVersion);
+const refreshedEpisodes = await call(`projects/${projectId}/episodes`, token);
+assert.equal(refreshedEpisodes.data[0].scenes[0].links.find(value => value.id === link.data.id)?.assetVersionId, newVersion);
+assert.equal(refreshedEpisodes.data[0].scenes[0].shots[0].status, 'STALE');
+const refreshedFrame = await call(`shots/${affectedShot.data.id}/frames`, token);
+assert.equal(refreshedFrame.data.find(value => value.role === 'first').assetVersionId, newVersion);
+const staleTake = await call(`shots/${affectedShot.data.id}/takes`, token);
+assert.equal(staleTake.data.find(value => value.id === oldTake.id)?.status, 'REJECTED');
+const s3 = new S3Client({ region: 'us-east-1', endpoint: process.env.S3_ENDPOINT || 'http://localhost:43190', forcePathStyle: true, credentials: { accessKeyId: process.env.S3_ACCESS_KEY || 'filmdev', secretAccessKey: process.env.S3_SECRET_KEY || 'filmdevpassword' } });
+await assert.rejects(s3.send(new HeadObjectCommand({ Bucket: process.env.S3_BUCKET || 'film-studio', Key: oldTake.storageKey })), error => error.$metadata?.httpStatusCode === 404);
 const byteplusProject = await call('projects', token, { workspaceId: me.data.memberships[0].workspaceId, name: 'Thành phố cũ', synopsis: 'Một người trở lại quê nhà.', genre: 'Tâm lý', targetDurationMin: 20, audience: '16+', visualStyle: 'Hiện thực', language: 'vi', aspectRatio: '16:9' }, 'POST');
 assert.equal(byteplusProject.status, 201);
 const byteplusText = `《Thành phố cũ》\nOutline: Một người trở lại quê nhà để tìm em gái.\nCharacter Bios: An, 30, bác sĩ.\nEpisode 1\nScene 1-1 Night EXT. Railway Station\nCharacters: An, Mai\n△ An bước xuống tàu.\nAn (Lo lắng): Mai đang ở đâu?\nMai (OS): Em ở đây.`;
@@ -88,4 +129,4 @@ const byteplusEpisodes = await call(`projects/${byteplusProject.data.id}/episode
 assert.equal(byteplusEpisodes.data[0].scenes[0].content.heading, 'Night EXT. Railway Station');
 assert.deepEqual(byteplusEpisodes.data[0].scenes[0].content.characters, ['An', 'Mai']);
 assert.equal(byteplusEpisodes.data[0].scenes[0].content.sourceFormat, 'byteplus');
-console.log(JSON.stringify({ ok: true, projectId, checks: ['project brief create/update', 'paid gate', 'plan idempotency and review', 'stale brief conflict', 'three saved scenes', 'image preview authorization', 'AI Review Inbox', 'approved asset', 'BytePlus draft validation, RBAC, idempotency and approval'] }));
+console.log(JSON.stringify({ ok: true, projectId, checks: ['project brief create/update', 'paid gate', 'plan idempotency and review', 'stale brief conflict', 'three saved scenes', 'image preview authorization', 'AI Review Inbox', 'approved asset', 'regenerated image syncs scene link and marks shot stale', 'BytePlus draft validation, RBAC, idempotency and approval'] }));
