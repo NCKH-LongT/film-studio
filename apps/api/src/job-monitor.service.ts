@@ -60,8 +60,8 @@ export class JobMonitorService {
       const tracks = render?.timelineVersion.tracks as { clips?: unknown[] } | undefined;
       work = { clips: tracks?.clips?.length || 0, aspectRatio: render?.timelineVersion.aspectRatio, fps: render?.timelineVersion.fps, durationSec: render?.durationSec };
     } else if (kind === 'generation') {
-      const generation = await this.db.generationJob.findUnique({ where: { id: jobId }, select: { workflow: true, provider: true, model: true, targetType: true, targetId: true, estimatedCost: true, actualCost: true } });
-      work = { workflow: generation?.workflow, provider: generation?.provider, model: generation?.model, targetType: generation?.targetType, targetId: generation?.targetId, estimatedCost: generation?.estimatedCost, actualCost: generation?.actualCost };
+      const generation = await this.db.generationJob.findUnique({ where: { id: jobId }, select: { workflow: true, provider: true, model: true, targetType: true, targetId: true, providerJobId: true, estimatedCost: true, actualCost: true } });
+      work = { workflow: generation?.workflow, provider: generation?.provider, model: generation?.model, targetType: generation?.targetType, targetId: generation?.targetId, canResume: job.status === 'FAILED' && !!generation?.providerJobId, estimatedCost: generation?.estimatedCost, actualCost: generation?.actualCost };
     }
     return { ...job, stage: trace.events.at(-1)?.stage || job.stage || null, progress: trace.events.at(-1)?.progress ?? job.progress ?? (job.status === 'READY' ? 100 : 0), work, ...trace };
   }

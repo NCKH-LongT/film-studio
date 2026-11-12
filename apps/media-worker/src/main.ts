@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { jobTelemetry } from '@film/job-telemetry';
+import { downloadProviderVideo, generatePaidVideo, type PaidProvider } from './video-providers';
 const ffmpeg = require('ffmpeg-static') as string; const ffprobe = require('ffprobe-static').path as string;
 const exec = promisify(execFile); const db = new PrismaClient();
 const u = new URL(process.env.REDIS_URL || 'redis://localhost:43183');
@@ -21,17 +22,31 @@ async function generate(jobId: string) {
   await db.generationJob.update({where:{id:jobId},data:{status:'PROCESSING'}});
   const log=(stage:string,message:string,progress?:number,level:'info'|'error'='info')=>jobTelemetry.append(job.projectId,'generation',jobId,stage,message,progress,level);
   await log('PROCESSING','Bắt đầu tạo video cho shot',5);
-  const input=job.input as {durationSec:number;prompt:string};const dir=await mkdtemp(join(tmpdir(),'film-video-'));
+  const input=job.input as {durationSec:number;prompt:string;aspectRatio?:string;imageVersionIds?:string[];firstFrameVersionId?:string;lastFrameVersionId?:string};const dir=await mkdtemp(join(tmpdir(),'film-video-'));
   try {
     const output=join(dir,'take.mp4');
-    await log('GENERATING','Đang tạo clip video',20);
-    await exec(ffmpeg,['-hide_banner','-loglevel','error','-f','lavfi','-i','color=c=0x344b5c:s=640x360:r=24','-f','lavfi','-i','anullsrc=channel_layout=stereo:sample_rate=48000','-t',String(input.durationSec),'-c:v','libx264','-pix_fmt','yuv420p','-c:a','aac','-shortest','-y',output],{timeout:120000});
+    await log('GENERATING',job.provider==='mock'?'Đang tạo clip giả lập':`Đang gửi prompt và ảnh cho ${job.provider}`,20);
+    let actualCost: number | undefined;
+    if (job.provider === 'mock') {
+      await exec(ffmpeg,['-hide_banner','-loglevel','error','-f','lavfi','-i','color=c=0x344b5c:s=640x360:r=24','-f','lavfi','-i','anullsrc=channel_layout=stereo:sample_rate=48000','-t',String(input.durationSec),'-c:v','libx264','-pix_fmt','yuv420p','-c:a','aac','-shortest','-y',output],{timeout:120000});
+    } else {
+      const ids = input.imageVersionIds || [];
+      const versions=await db.assetVersion.findMany({where:{id:{in:[...ids,...(input.lastFrameVersionId?[input.lastFrameVersionId]:[])]}},include:{asset:true}});
+      const byId=new Map(versions.filter(version=>version.asset.projectId===job.projectId&&version.storageKey).map(version=>[version.id,version.storageKey!]));
+      if(ids.some(id=>!byId.has(id)))throw new Error('Ảnh tham chiếu không còn trong dự án');
+      const images=await Promise.all(ids.map(id=>download(byId.get(id)!)));
+      const lastFrame=job.provider!=='seedance'&&input.lastFrameVersionId&&byId.has(input.lastFrameVersionId)?await download(byId.get(input.lastFrameVersionId)!):null;
+      const result=await generatePaidVideo({provider:job.provider as PaidProvider,model:job.model,prompt:input.prompt,durationSec:input.durationSec,aspectRatio:input.aspectRatio||'16:9',jobId:job.id,images,lastFrame,existingTaskId:job.providerJobId,onSubmitted:async id=>{await db.generationJob.update({where:{id:jobId},data:{providerJobId:id}});await log('SUBMITTED',`Provider đã nhận job ${id}`,25);},onProgress:async(message,progress)=>log('PROCESSING',message,progress)});
+      actualCost=result.actualCost;
+      await log('DOWNLOADING','Đang tải video từ provider',75);
+      await writeFile(output,await downloadProviderVideo(result.url));
+    }
     const probe=await exec(ffprobe,['-v','error','-show_entries','format=duration','-of','json',output],{timeout:30000});const duration=Number(JSON.parse(probe.stdout).format.duration);if(!Number.isFinite(duration)||duration<0.8)throw new Error('Invalid output duration');
     const bytes=await readFile(output),checksum=sha(bytes),key=`takes/${job.projectId}/${job.targetId}/${checksum}.mp4`;
     await log('UPLOADING','Đang lưu clip vào kho media',80);
     await s3.send(new PutObjectCommand({Bucket:bucket,Key:key,Body:bytes,ContentType:'video/mp4',Metadata:{sha256:checksum}}));
     let take=await db.videoTake.findFirst({where:{shotId:job.targetId,storageKey:key}});if(!take)take=await db.videoTake.create({data:{shotId:job.targetId,storageKey:key,sha256:checksum,durationSec:duration}});
-    await db.generationJob.update({where:{id:jobId},data:{status:'READY',result:{takeId:take.id,durationSec:duration,sha256:checksum} as Prisma.InputJsonValue}});
+    await db.generationJob.update({where:{id:jobId},data:{status:'READY',result:{takeId:take.id,durationSec:duration,sha256:checksum} as Prisma.InputJsonValue,...(actualCost!==undefined?{actualCost}:{})}});
     await log('READY','Clip đã sẵn sàng để duyệt',100);
   } catch(error) { await db.generationJob.update({where:{id:jobId},data:{status:'FAILED',error:error instanceof Error?error.message:String(error)}});await log('FAILED','Tạo video thất bại; xem lỗi trong chi tiết job',undefined,'error');throw error; }
   finally { await rm(dir,{recursive:true,force:true}); }

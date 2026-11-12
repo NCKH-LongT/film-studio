@@ -34,30 +34,36 @@ export class ProductionVideoService {
     const missingReferences = shotFiles ? shotFiles.filter(fileName => !attachments.some(item => item.fileName === fileName && item.assetVersionId)) : attachments.filter(item => !item.assetVersionId).map(item => item.fileName);
     const frameVersions = await this.db.assetVersion.findMany({ where: { id: { in: shot.frames.map(frame => frame.assetVersionId) }, storageKey: { not: null } }, select: { id: true } });
     const availableFrameIds = new Set(frameVersions.map(version => version.id));
-    const firstFrame = shot.frames.find(frame => frame.role === 'first' && availableFrameIds.has(frame.assetVersionId));
-    const lastFrame = shot.frames.find(frame => frame.role === 'last' && availableFrameIds.has(frame.assetVersionId));
+    const firstFrame = shot.frames.find(frame => frame.role === 'first' && frame.status === 'READY' && availableFrameIds.has(frame.assetVersionId));
+    const lastFrame = shot.frames.find(frame => frame.role === 'last' && frame.status === 'READY' && availableFrameIds.has(frame.assetVersionId));
     const missingPrerequisites = [...missingReferences];
     const approvedScript = shot.scene.episode.versions[0];
     if (!approvedScript) missingPrerequisites.push('phiên bản kịch bản tập đã duyệt');
     if (shot.status === 'STALE') missingPrerequisites.push('shot đang STALE; cập nhật nguồn trước khi dựng');
-    if (provider === 'kling' && !firstFrame) missingPrerequisites.push('first frame đã duyệt cho shot');
+    const imageIds = [...new Set(attachments.map(item => item.assetVersionId).filter((id): id is string => !!id))];
+    const primaryImageId = firstFrame?.assetVersionId || imageIds[0] || null;
+    if (!primaryImageId) missingPrerequisites.push('ảnh đầu hoặc first frame đã duyệt cho shot');
     if (provider === 'seedance' && attachments.length > 9) missingPrerequisites.push('quá 9 ảnh cho cấu hình Seedance 2.0 mặc định; chọn model có giới hạn phù hợp hoặc giảm ảnh');
-    const durationSec = typeof shotContent.durationSec === 'number' ? shotContent.durationSec : 5;
+    const requestedDuration = typeof shotContent.durationSec === 'number' && Number.isFinite(shotContent.durationSec) ? shotContent.durationSec : 5;
+    const durationSec = Math.max(provider === 'viggle' ? 5 : 3, Math.min(10, Math.round(requestedDuration)));
     const prompt = [
       `Create one ${project.aspectRatio} cinematic video shot, ${durationSec} seconds, for ${project.name}.`,
+      provider === 'kling' ? 'Animate from the approved first frame; preserve its composition.' : provider === 'viggle' ? 'Animate the characters and camera from the attached visual references.' : 'Use the attached images as subject and location references; keep continuity across this shot.',
       `Episode ${shot.scene.episode.number}, scene ${String(content.sourceSceneNumber || shot.scene.stableId)}, shot ${shot.stableId}. ${String(content.heading || shot.scene.title)}.`,
       `Visual style: ${project.visualStyle || 'natural cinematic continuity'}.`,
-      typeof shotContent.imagePrompt === 'string' ? `Still frame: ${shotContent.imagePrompt.slice(0, 3000)}` : '',
-      `Shot beat and motion: ${String(shotContent.description || content.action || '').slice(0, 1600)}`,
+      typeof shotContent.imagePrompt === 'string' ? `Still frame: ${shotContent.imagePrompt.slice(0, 900)}` : '',
+      `Shot beat and motion: ${String(shotContent.description || content.action || '').slice(0, 700)}`,
       `Scene continuity: ${String(content.imageSceneNote || '').slice(0, 500)}. Keep blocking, costume, prop geometry and set layout consistent with the exact references.`,
       `Characters: ${Array.isArray(content.characters) ? content.characters.join(', ') : ''}.`,
       voiceCharacters.length ? `Voice only, no visual reference image required: ${voiceCharacters.join(', ')}.` : '',
       attachments.length ? `Reference designs and roles:\n${attachments.map(item => `${item.code} (${item.role}, ${item.variant}) — ${item.name}: ${item.designPrompt.slice(0, 350)}`).join('\n')}` : '',
       `Dialogue context (for timing only; add final voice and legible text in post): ${String(content.dialogue || '').slice(0, 700)}`,
       typeof bible.worldRules === 'string' ? `World rules: ${bible.worldRules.slice(0, 900)}` : '',
-      attachments.length ? `Attach exact image files: ${attachments.map(item => `REF("${item.fileName.replace(/\.[^.]+$/, '')}")`).join(', ')}. Never substitute another variant if a file is missing.` : '',
-      provider === 'kling' ? 'Animate from the approved first frame; preserve its composition.' : provider === 'viggle' ? 'Animate the characters and camera from the attached visual references.' : 'Use the attached images as subject and location references; keep continuity across this shot.',
-    ].filter(Boolean).join('\n\n');
-    return { provider, ...guides[provider], projectId: project.id, sceneId: shot.sceneId, shotId, scriptVersionId: approvedScript?.id || null, durationSec, aspectRatio: project.aspectRatio, prompt, attachments, firstFrameAssetVersionId: firstFrame?.assetVersionId || null, lastFrameAssetVersionId: lastFrame?.assetVersionId || null, missingPrerequisites: [...new Set(missingPrerequisites)], readyForManualHandoff: !missingPrerequisites.length, automaticSubmissionAvailable: false };
+      provider === 'seedance' && attachments.length ? `Use the uploaded reference images matching: ${attachments.map(item => item.fileName).join(', ')}. Never substitute another variant if a file is missing.` : '',
+    ].filter(Boolean).join('\n\n').slice(0, provider === 'kling' ? 2500 : 4000);
+    const configured = provider === 'kling' ? !!process.env.KLING_API_KEY : provider === 'viggle' ? !!process.env.VIGGLE_API_KEY : !!process.env.SEEDANCE_API_KEY && /^dreamina-seedance-2[-.]/.test(process.env.SEEDANCE_MODEL || '');
+    const paidEnabled = process.env.ENABLE_PAID_PROVIDERS === 'true';
+    const submissionImageIds = provider === 'seedance' ? imageIds.length ? imageIds : primaryImageId ? [primaryImageId] : [] : primaryImageId ? [primaryImageId] : [];
+    return { provider, ...guides[provider], projectId: project.id, sceneId: shot.sceneId, shotId, scriptVersionId: approvedScript?.id || null, durationSec, aspectRatio: project.aspectRatio, prompt, attachments, firstFrameAssetVersionId: firstFrame?.assetVersionId || null, lastFrameAssetVersionId: lastFrame?.assetVersionId || null, submissionImageIds, missingPrerequisites: [...new Set(missingPrerequisites)], readyForManualHandoff: !missingPrerequisites.length, automaticSubmissionAvailable: configured && paidEnabled && !missingPrerequisites.length, providerConfigured: configured, paidEnabled };
   }
 }

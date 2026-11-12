@@ -115,6 +115,9 @@
 .catalog-actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 10px; }
 .catalog-actions strong { margin-right: auto; overflow-wrap: anywhere; }
 .catalog-composed textarea { width: 100%; min-height: 260px; }
+.video-submit { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 14px; }
+.video-submit label { display: inline-flex; align-items: center; gap: 8px; flex: 1 1 240px; }
+.video-job-status { margin-top: 12px; overflow-wrap: anywhere; }
 .catalog-ref-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 10px; margin: 14px 0; }
 .catalog-ref-grid div { border: 1px solid #34393d; border-radius: 8px; padding: 6px; overflow-wrap: anywhere; }
 .catalog-ref-grid img { display: block; width: 100%; height: 100px; object-fit: contain; }

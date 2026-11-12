@@ -13,7 +13,7 @@ x-backend: &backend
     S3_SECRET_KEY: ${FILM_S3_SECRET_KEY:-${S3_SECRET_KEY:?S3_SECRET_KEY or FILM_S3_SECRET_KEY is required}}
     S3_BUCKET: ${FILM_S3_BUCKET:-${S3_BUCKET:-film-studio}}
     FRONTEND_URL: ${FILM_FRONTEND_URL:-${FRONTEND_URL:?FRONTEND_URL or FILM_FRONTEND_URL is required}}
-    ENABLE_PAID_PROVIDERS: "false"
+    ENABLE_PAID_PROVIDERS: ${ENABLE_PAID_PROVIDERS:-false}
     MCP_LOCAL_DEV: "false"
 services:
   postgres:

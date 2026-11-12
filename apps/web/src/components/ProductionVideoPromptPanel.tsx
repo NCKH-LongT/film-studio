@@ -1,11 +1,13 @@
 'use client';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 
 type Reference = { id: string; code: string; name: string; fileName: string; role: string; assetVersionId: string | null };
 type Asset = { id: string; logicalId: string; name: string; versions: { id: string; versionNo: number; storageKey?: string | null; metadata?: Record<string, unknown> | null }[] };
 type MapScene = { id: string; number: string; references: Reference[] };
 type ProductionMap = { episodes: { scenes: MapScene[] }[] } | null;
-type Package = { provider: string; workflow: string; prompt: string; docs: string; guidance: string; attachments: Reference[]; firstFrameAssetVersionId: string | null; missingPrerequisites: string[]; readyForManualHandoff: boolean; automaticSubmissionAvailable: false };
+type Package = { provider: string; workflow: string; prompt: string; docs: string; guidance: string; attachments: Reference[]; firstFrameAssetVersionId: string | null; submissionImageIds: string[]; durationSec: number; missingPrerequisites: string[]; readyForManualHandoff: boolean; automaticSubmissionAvailable: boolean; providerConfigured: boolean; paidEnabled: boolean };
+type Take = { id: string; status: string; createdAt: string };
+type Job = { id: string; status: string; stage: string | null; progress: number; error?: string | null; work?: { canResume?: boolean; estimatedCost?: string | null } };
 
 export function ProductionVideoPromptPanel({ projectId, sceneId, shots, assets, onLinked }: { projectId: string; sceneId: string; shots: { id: string; stableId: string }[]; assets: Asset[]; onLinked: () => Promise<unknown> }) {
   const [map, setMap] = useState<ProductionMap>(null);
@@ -16,7 +18,13 @@ export function ProductionVideoPromptPanel({ projectId, sceneId, shots, assets, 
   const [error, setError] = useState('');
   const [status, setStatus] = useState('');
   const [choices, setChoices] = useState<Record<string, string>>({});
+  const [takes, setTakes] = useState<Take[]>([]);
+  const [job, setJob] = useState<Job | null>(null);
+  const [confirmed, setConfirmed] = useState(false);
+  const loadTakes = useCallback(async (id: string) => { if (!id) return; const response = await fetch(`/api/studio/shots/${id}/takes`); if (response.ok) setTakes(await response.json()); }, []);
   useEffect(() => { let active = true; setPack(null); setMap(null); setError(''); setShotId(shots[0]?.id || ''); void fetch(`/api/studio/projects/${projectId}/production-map`).then(async response => { const data = await response.json(); if (!response.ok) throw new Error(data.message || `HTTP ${response.status}`); if (active) setMap(data); }).catch(cause => { if (active) setError(String(cause)); }); return () => { active = false; }; }, [projectId, sceneId, shots[0]?.id]);
+  useEffect(() => { setTakes([]); setJob(null); setConfirmed(false); void loadTakes(shotId); }, [shotId, loadTakes]);
+  useEffect(() => { if (!shotId) return; const timer = setInterval(() => { void loadTakes(shotId); if (job && ['QUEUED','PROCESSING'].includes(job.status)) void fetch(`/api/studio/projects/${projectId}/monitor/jobs/generation/${job.id}`).then(response => response.ok ? response.json() : null).then(value => { if (value) setJob(value); }).catch(() => {}); }, 4000); return () => clearInterval(timer); }, [shotId, projectId, job?.id, job?.status, loadTakes]);
   const scene = map?.episodes.flatMap(episode => episode.scenes).find(item => item.id === sceneId);
   if (!map && !error) return <div className="script-subsection production-prompt"><h4>Bản đồ ảnh</h4><p className="muted">Lưu bộ prompt ảnh trong AI Studio, rồi tạo bản đồ để gắn ảnh vào cảnh.</p><button className="outline" disabled={busy} onClick={() => void resolve()}>Tạo / kiểm tra bản đồ ảnh</button>{status && <p role="status">{status}</p>}</div>;
   async function generate() {
@@ -28,6 +36,30 @@ export function ProductionVideoPromptPanel({ projectId, sceneId, shots, assets, 
       if (!response.ok) throw new Error(result.message || `HTTP ${response.status}`);
       setPack(result);
     } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
+    finally { setBusy(false); }
+  }
+  async function submit() {
+    if (!pack || !confirmed || !pack.automaticSubmissionAvailable) return;
+    setBusy(true); setError(''); setStatus('');
+    try {
+      const response = await fetch(`/api/studio/shots/${shotId}/video-generations`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ provider, durationSec: Math.max(provider === 'viggle' ? 5 : 3, Math.min(10, Math.round(pack.durationSec || 5))), idempotencyKey: crypto.randomUUID(), confirmPaid: true }) });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.message || `HTTP ${response.status}`);
+      setJob({ id: result.id, status: result.status, stage: 'QUEUED', progress: 0 }); setStatus('Đã gửi job tạo video. Kết quả sẽ xuất hiện ở dưới.'); setConfirmed(false);
+    } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
+    finally { setBusy(false); }
+  }
+  async function review(takeId: string, action: 'approve' | 'reject') {
+    setBusy(true); setError('');
+    try { const response = await fetch(`/api/studio/takes/${takeId}/review`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action }) }); const result = await response.json(); if (!response.ok) throw new Error(result.message || `HTTP ${response.status}`); await loadTakes(shotId); if (action === 'approve') await onLinked(); }
+    catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
+    finally { setBusy(false); }
+  }
+  async function resume() {
+    if (!job?.work?.canResume) return;
+    setBusy(true); setError('');
+    try { const response = await fetch(`/api/studio/video-generations/${job.id}/resume`, { method: 'POST' }); const result = await response.json(); if (!response.ok) throw new Error(result.message || `HTTP ${response.status}`); setJob({ ...job, status: 'QUEUED', stage: 'RETRY', progress: 0 }); setStatus('Đang tiếp tục theo dõi task cũ của provider.'); }
+    catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
     finally { setBusy(false); }
   }
   async function resolve() {
@@ -65,12 +97,16 @@ export function ProductionVideoPromptPanel({ projectId, sceneId, shots, assets, 
       {ref.role !== 'voice' && !ref.assetVersionId && <div className="inline-form"><select aria-label={`Chọn ảnh cho ${ref.code} ${ref.fileName}`} value={choices[ref.id] || ''} onChange={event => setChoices(previous => ({ ...previous, [ref.id]: event.target.value }))}><option value="">Chọn ảnh đã duyệt</option>{assets.filter(asset => asset.logicalId === ref.code || asset.versions.some(version => version.metadata?.catalogCode === ref.code)).flatMap(asset => asset.versions.filter(version => version.storageKey).map(version => <option key={version.id} value={version.id}>{String(version.metadata?.fileName || asset.name)} · v{version.versionNo}</option>))}</select><button className="outline" disabled={busy || !choices[ref.id]} onClick={() => void bind(ref)}>Gắn ảnh này</button></div>}
     </div>)}</div>
     <button className="outline" disabled={busy} onClick={() => void resolve()}>Gắn lại ảnh đã duyệt</button>
-    <div className="inline-form"><select aria-label="Shot để tạo prompt" value={shotId} onChange={event => { setShotId(event.target.value); setPack(null); }}>{shots.map(shot => <option key={shot.id} value={shot.id}>{shot.stableId}</option>)}</select><select aria-label="Nhà cung cấp video" value={provider} onChange={event => { setProvider(event.target.value); setPack(null); }}><option value="seedance">Seedance</option><option value="kling">Kling</option><option value="viggle">Viggle</option></select><button className="primary" disabled={busy || !shotId} onClick={() => void generate()}>Tạo gói prompt</button></div>
+    <div className="inline-form"><select aria-label="Shot để tạo prompt" value={shotId} onChange={event => { setShotId(event.target.value); setPack(null); }}>{shots.map(shot => <option key={shot.id} value={shot.id}>{shot.stableId}</option>)}</select><select aria-label="Nhà cung cấp video" value={provider} onChange={event => { setProvider(event.target.value); setPack(null); setConfirmed(false); }}><option value="seedance">Seedance</option><option value="kling">Kling</option><option value="viggle">Viggle</option></select><button className="primary" disabled={busy || !shotId} onClick={() => void generate()}>Tạo gói prompt</button></div>
     {pack && <div className="catalog-composed"><strong>{pack.provider.toUpperCase()} · {pack.workflow}</strong><p>{pack.guidance}</p><textarea readOnly rows={14} value={pack.prompt} aria-label="Prompt video theo shot" /><div className="inline-form"><button className="outline" onClick={() => void navigator.clipboard.writeText(pack.prompt).then(() => setStatus('Đã sao chép prompt.')).catch(() => setError('Không sao chép được prompt.'))}>Sao chép prompt</button><a href={pack.docs} target="_blank" rel="noopener noreferrer">Tài liệu provider ↗</a></div>
       {!!pack.attachments.length && <div className="catalog-ref-grid">{pack.attachments.map(ref => <div key={`${ref.code}:${ref.fileName}`}>{ref.assetVersionId ? <a href={`/api/studio/assets/versions/${ref.assetVersionId}/media`} target="_blank" rel="noopener noreferrer"><img src={`/api/studio/assets/versions/${ref.assetVersionId}/media`} alt={ref.fileName} /></a> : <div className="review-icon">○</div>}<small>{ref.fileName}</small></div>)}</div>}
-      {pack.missingPrerequisites.length ? <p className="error" role="status">Còn thiếu: {pack.missingPrerequisites.join(', ')}</p> : <p role="status">Đủ ảnh cho gói chuẩn bị thủ công.</p>}
-      <p className="muted">Gói này để chuẩn bị và tải ảnh lên provider thủ công. Film Studio chưa gửi job trả phí qua API.</p>
+      {pack.missingPrerequisites.length ? <p className="error" role="status">Còn thiếu: {pack.missingPrerequisites.join(', ')}</p> : <p role="status">Sẽ gửi {pack.submissionImageIds.length} ảnh đã duyệt cho provider.</p>}
+      {!pack.providerConfigured && <p className="muted">API key hoặc model của {pack.provider} chưa được cấu hình trên server.</p>}
+      {pack.providerConfigured && !pack.paidEnabled && <p className="muted">Cần bật ENABLE_PAID_PROVIDERS=true trên server để gửi job có phí.</p>}
+      {pack.automaticSubmissionAvailable && <div className="video-submit"><label><input type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} /> Tôi xác nhận gửi job có thể phát sinh phí tới {pack.provider}.</label><button className="primary" disabled={busy || !confirmed} onClick={() => void submit()}>Tạo video từ ảnh và prompt</button></div>}
     </div>}
+    {job && <div role="status" className="video-job-status">Job {job.id} · {job.status} · {job.stage || 'QUEUED'} · {job.progress || 0}% {job.error && <span className="error">{job.error}</span>}{job.work?.canResume && <button className="outline" disabled={busy} onClick={() => void resume()}>Theo dõi lại task cũ</button>}</div>}
+    {!!takes.length && <div className="video-panel"><h4>Video đã tạo cho shot</h4>{takes.map(take => <div className="take-card" key={take.id}><video controls preload="metadata" src={`/api/studio/takes/${take.id}/media`} /><div><span className={`badge ${take.status.toLowerCase()}`}>{take.status}</span><small>{new Date(take.createdAt).toLocaleString()}</small>{take.status === 'PENDING' && <div className="review-actions"><button disabled={busy} onClick={() => void review(take.id, 'reject')}>Từ chối</button><button className="primary" disabled={busy} onClick={() => void review(take.id, 'approve')}>Duyệt take</button></div>}</div></div>)}</div>}
     {status && <p role="status">{status}</p>}{error && <p className="error" role="alert">{error}</p>}
   </div>;
 }
