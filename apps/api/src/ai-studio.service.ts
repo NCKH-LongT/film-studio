@@ -154,7 +154,7 @@ export class AiStudioService {
   }
   async listAlbums(userId: string, projectId: string) {
     await this.studio.project(userId, projectId);
-    return this.db.generationJob.findMany({ where: { projectId, workflow: 'asset_album' }, orderBy: { createdAt: 'desc' }, take: 20 });
+    return this.db.generationJob.findMany({ where: { projectId, workflow: 'asset_album' }, orderBy: { createdAt: 'desc' }, take: 100 });
   }
   async retryAlbum(userId: string, albumId: string, raw: unknown) {
     z.object({ confirmPaid: z.literal(true) }).strict().parse(raw);
