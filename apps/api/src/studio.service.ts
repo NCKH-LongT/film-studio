@@ -141,7 +141,7 @@ export class StudioService {
     const group = parts.at(-2) || '';
     const entry = entries.find(value => value.name === group || value.name.split(',')[0]?.trim() === group) || entries.find(value => !!parseReferenceFileName(fileName, value.name));
     if (!entry) throw new BadRequestException(`Không tìm thấy mã C/P/B/F cho ảnh ${path}`);
-    const parsed = parseReferenceFileName(fileName, entry.name);
+    const parsed = parseReferenceFileName(fileName, entry.name) || parseReferenceFileName(fileName, entry.name.split(',')[0]!.trim());
     if (!parsed) throw new BadRequestException(`Tên tệp ${fileName} không khớp mục prompt ${entry.code}: ${entry.name}`);
     const batch = await this.createBatch(userId, projectId, 'web', key);
     const item = await this.addItem(userId, batch.id, { logicalId: `LIMG_${sha256(`${entry.code}:${path}`).slice(0, 32)}`, type: entry.kind, name: entry.name, metadata: { groupLogicalId: entry.code, groupName: entry.name, catalogCode: entry.code, fileName, variant: parsed.variant, versionTag: parsed.versionTag, relativePath: path, prompt: entry.body, description: entry.body, source: 'drive-download' }, requiresBinary: true });

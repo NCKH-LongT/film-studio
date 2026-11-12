@@ -38,6 +38,20 @@ Với Jenkins trên cùng server, thêm dòng này vào **Secret File `filmstudi
 
 ## Sử dụng
 
+Nếu Google chặn tải ảnh từ IP server, tải thư mục về máy và giải nén. Trong **Review Inbox → Tải tệp / ZIP → Nhập thư mục ảnh đã tải từ Drive**, chọn đúng thư mục gốc chứa các bộ ảnh. Form này tải từng ảnh qua Web, đối chiếu tên thư mục/tệp với catalog C/P/B/F và giữ ảnh ở trạng thái chờ duyệt. Gói ZIP mẫu ở cùng tab chỉ minh họa cấu trúc manifest và có giới hạn 50 MB; không dùng một ZIP cho bộ ảnh lớn. Các biểu tượng tải cạnh form cung cấp ZIP mẫu và prompt hướng dẫn AI tạo gói.
+
+Có thể nhập bằng CLI trên máy đang chứa ảnh. Lệnh hỏi email/mật khẩu trong terminal (mật khẩu không hiện và không ghi vào lịch sử shell), xác minh dự án/catalog trước khi tải, dùng batch key ổn định để tiếp tục sau lỗi, duyệt ảnh rồi chạy lại mapping:
+
+```bash
+node scripts/import-reference-folder.mjs \
+  --folder "/đường/dẫn/tới/thư/mục/ảnh" \
+  --project PROJECT_ID \
+  --origin https://ai-film.tiemnet.fun \
+  --approve
+```
+
+Chỉ dùng `--approve` khi đã kiểm tra danh sách ảnh và muốn đưa toàn bộ ảnh hợp lệ thành asset được duyệt; bỏ cờ này để kiểm tra thủ công trong Review Inbox. CLI không gửi mật khẩu tới nơi khác ngoài endpoint đăng nhập Film Studio tại origin đã chọn. Kết quả cuối in số liên kết cảnh mới và số tham chiếu chưa khớp. Nếu còn ảnh lỗi, chạy lại nguyên lệnh; các ảnh đã tải trong cùng batch được bỏ qua.
+
 1. Vào project → **Review Inbox → Google Drive** và dán URL dạng `https://drive.google.com/drive/folders/FOLDER_ID` (có thể kèm `resourcekey`). Với cấu trúc bộ ảnh ngay dưới gốc, chọn thêm tệp prompt ảnh C/P/B/F trong cùng form; nếu đã lưu catalog trong AI Studio thì không cần chọn lại.
 2. Bấm **Tải bộ ảnh**. Job chạy qua Redis; màn hình tự cập nhật trạng thái `QUEUED`, `PROCESSING`, `READY`, `PARTIAL` hoặc `FAILED`.
 3. Nếu batch báo **Tải thất bại** hoặc **Một số ảnh tải lỗi**, bấm **Thử lại batch · chỉ tải ảnh thiếu** ngay dưới trạng thái batch. Hệ thống dùng lại link Drive đã lưu, quét lại toàn bộ thư mục, giữ nguyên ảnh có `storageKey` trong MinIO và chỉ tải ảnh chưa có tệp. Có thể bấm lại sau khi sửa quyền Drive hoặc sự cố mạng; batch đang chạy không nhận thêm lượt retry.

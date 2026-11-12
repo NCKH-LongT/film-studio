@@ -1,5 +1,6 @@
 'use client';
 import { useEffect, useState } from 'react';
+import { TemplateDownloadIcon } from './TemplateDownloadIcon';
 
 type Batch = { id: string; status: string; error?: string | null; sourceUrl?: string | null; items: { type: string; normalizedData?: Record<string, unknown>; reviewStatus: string; mediaState: string; storageKey?: string | null }[] };
 export function DriveImporter({ projectId, batches, onImported }: { projectId: string; batches: Batch[]; onImported: () => Promise<unknown> }) {
@@ -77,7 +78,7 @@ export function DriveImporter({ projectId, batches, onImported }: { projectId: s
     <p className="muted">Dán link thư mục công khai. Có thể dùng ba thư mục Nhân vật, Props, Bối cảnh hoặc các bộ ảnh ngay dưới gốc. Nếu dùng bộ ảnh ngay dưới gốc, chọn thêm tệp prompt C/P/B/F để hệ thống phân loại và gắn ảnh vào cảnh. Ảnh thật luôn chờ duyệt.</p>
     <form onSubmit={event => void submit(event)} className="drive-import-form">
       <label>Link thư mục Google Drive<input type="url" required value={url} onChange={event => setUrl(event.target.value)} placeholder="https://drive.google.com/drive/folders/..." /></label>
-      <div className="drive-prompt-field"><label>Bộ prompt ảnh C/P/B/F (tùy chọn, .txt hoặc .md)<input type="file" accept=".txt,.md,text/plain,text/markdown" onChange={event => setPromptFile(event.target.files?.[0] || null)} /></label><a className="outline template-download" href="/templates/image-prompt-catalog-sample.txt" download>Tải bộ prompt ảnh mẫu</a></div>
+      <div className="drive-prompt-field"><label>Bộ prompt ảnh C/P/B/F (tùy chọn, .txt hoặc .md)<input type="file" accept=".txt,.md,text/plain,text/markdown" onChange={event => setPromptFile(event.target.files?.[0] || null)} /></label><TemplateDownloadIcon href="/templates/image-prompt-catalog-sample.txt" label="Tải bộ prompt ảnh mẫu" /></div>
       <button type="submit" className="primary" disabled={busy}>{busy ? 'Đang tạo job…' : 'Tải bộ ảnh'}</button>
     </form>
     {catalogConfigured === false && <p className="muted">Chưa có bộ prompt ảnh trong dự án. Bạn vẫn tải được ảnh vào Review Inbox; hãy nạp bộ prompt trước khi duyệt các bộ ảnh nằm ngay dưới gốc Drive.</p>}

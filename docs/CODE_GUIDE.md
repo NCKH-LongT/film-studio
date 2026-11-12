@@ -96,6 +96,8 @@ API_URL=http://127.0.0.1:43181 node --env-file=.env tests/project-lifecycle.mjs
 
 `test:render` kiểm tra MP4 khoảng 60 giây bằng `ffprobe`; các bài tích hợp tạo user/project dùng thử trong DB local. `node scripts/capture-ui.mjs` kiểm tra autosave và asset mention trên browser rồi ghi ảnh vào [`docs/screenshots`](screenshots). `node examples/make-sample-import.mjs /tmp/film-sample` tạo gói nhập mẫu.
 
+`node scripts/import-reference-folder.mjs --folder PATH --project PROJECT_ID --origin HTTPS_URL --approve` nhập bộ ảnh local vào đúng dự án qua Web API. Script kiểm tra tên ảnh với catalog, dùng batch key ổn định, bỏ qua ảnh đã tải khi chạy lại, duyệt từng lô tối đa 100 item và gọi `production-map/resolve`. Hướng dẫn cho người dùng nằm trong [DRIVE_ASSET_IMPORT.md](DRIVE_ASSET_IMPORT.md).
+
 ## Cấu hình và giới hạn hiện tại
 
 `.env.example` liệt kê cổng, `DATABASE_URL`, `REDIS_URL`, `S3_*`, `JWT_SECRET`, kích thước upload, concurrency và cờ provider. Mặc định `ENABLE_PAID_PROVIDERS=false`; adapter Gemini/Claude/Grok có cổng riêng theo roadmap. Luồng ChatGPT/Work dùng MCP Apps UI và MCP tools, không dùng OpenAI API key. `MCP_LOCAL_DEV=true` chỉ cho gateway trên loopback; kết nối Work từ xa còn cần HTTPS/OAuth và kiểm tra quyền tài khoản. Xem [kiến trúc và cách thử MCP Apps UI](MCP_APPS_UI.md). Kling/Viggle live adapter, sổ chi phí và budget chưa có.

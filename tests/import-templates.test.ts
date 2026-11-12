@@ -4,10 +4,21 @@ import { parseByteplusScript } from '../packages/schemas/src/index';
 import { parseProductionScript } from '../packages/schemas/src/production-import';
 import { parseImagePromptCatalog } from '../packages/schemas/src/image-prompts';
 import { mapByteplusReferences, mapProductionReferences } from '../packages/schemas/src/production-map';
+import { exportManifest, parseAssetDocument } from '../packages/schemas/src/index';
+import { readZip } from '../apps/api/src/zip';
 
 const sample = (name: string) => readFileSync(`apps/web/public/templates/${name}`, 'utf8');
 
 describe('downloadable import templates', () => {
+  it('contains a valid ZIP with one matching asset and real PNG', async () => {
+    const files = await readZip(readFileSync('apps/web/public/templates/film-studio-import-sample.zip'));
+    const manifest = exportManifest.parse(JSON.parse(files.get('manifests/export-manifest.json')!.toString('utf8')));
+    expect(manifest.items).toHaveLength(2);
+    for (const item of manifest.items) expect(files.has(item.path)).toBe(true);
+    const document = parseAssetDocument('assets/character.md', files.get('assets/character.md')!.toString('utf8'));
+    expect(document.id).toBe(manifest.items[0]?.logicalId);
+    expect(files.get('assets/master.png')!.subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a');
+  });
   it('accepts the two-file sample as one film and maps its references', () => {
     const script = parseProductionScript(sample('production-script-sample.txt'));
     const rawCatalog = sample('image-prompt-catalog-sample.txt');

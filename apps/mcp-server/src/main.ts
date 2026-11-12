@@ -21,7 +21,8 @@ const promptTemplates = {
   'byteplus-script': 'byteplus-script-sample.txt',
   'image-prompt-catalog': 'image-prompt-catalog-sample.txt',
   'image-generation-work': 'image-generation-work-sample.md',
-  'script-audit-work': 'script-audit-work-sample.md'
+  'script-audit-work': 'script-audit-work-sample.md',
+  'zip-import-ai-prompt': 'zip-import-ai-prompt.md'
 } as const;
 const app = express(); app.use(express.json({ limit: '1mb' }), express.urlencoded({ extended: false, limit: '16kb' }));
 const oauth = publicOrigin ? new OAuthGateway(publicOrigin, apiUrl, process.env.REDIS_URL || 'redis://localhost:43183') : null;
@@ -113,7 +114,7 @@ function serverFor(token: string) {
   });
   server.registerTool('film_find_projects', { description: 'Find projects accessible to this user.', inputSchema: { query: z.string().default('') }, annotations: { readOnlyHint: true }, _meta: authMeta }, async ({ query }) => result((await call('projects')).filter((p: {name:string}) => p.name.toLowerCase().includes(query.toLowerCase())).slice(0,20)));
   server.registerTool('film_get_project_state', { description: 'Read compact canonical project progress and latest approved script revisions.', inputSchema: { projectId: z.string() }, annotations: { readOnlyHint: true }, _meta: authMeta }, async ({ projectId }) => result(await call(`projects/${encodeURIComponent(projectId)}/state`)));
-  server.registerTool('film_get_prompt_template', { description: 'Download a complete Film Studio sample document or a ChatGPT Work instruction prompt. Returns exact UTF-8 text, filename and web download URL. Use image-generation-work to create and organize Drive images, script-audit-work to inspect the full screenplay, or a sample data file to match the import parser.', inputSchema: { kind: z.enum(['production-script', 'byteplus-script', 'image-prompt-catalog', 'image-generation-work', 'script-audit-work']) }, annotations: { readOnlyHint: true }, _meta: authMeta }, async ({ kind }) => {
+  server.registerTool('film_get_prompt_template', { description: 'Download a complete Film Studio sample document or a ChatGPT Work instruction prompt. Returns exact UTF-8 text, filename and web download URL. Use image-generation-work to create and organize Drive images, script-audit-work to inspect the full screenplay, zip-import-ai-prompt to prepare a ZIP package, or a sample data file to match the import parser.', inputSchema: { kind: z.enum(['production-script', 'byteplus-script', 'image-prompt-catalog', 'image-generation-work', 'script-audit-work', 'zip-import-ai-prompt']) }, annotations: { readOnlyHint: true }, _meta: authMeta }, async ({ kind }) => {
     const fileName = promptTemplates[kind];
     const content = readFileSync(new URL(`../../web/public/templates/${fileName}`, import.meta.url), 'utf8');
     const base = publicOrigin || process.env.FRONTEND_URL || 'http://localhost:43180';

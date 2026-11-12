@@ -19,6 +19,9 @@
 .drive-import-form label { flex: 1; min-width: 0; }
 .drive-import-form .drive-prompt-field { flex: 1; min-width: 0; }
 .template-download { justify-self: start; margin-top: 8px; }
+.template-download-icon { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 38px; width: 38px; height: 38px; min-width: 38px; padding: 0 !important; margin-top: 8px; vertical-align: middle; }
+.inline-form .template-download-icon { margin-top: 0; }
+.template-download-icon:focus-visible { outline: 2px solid #d7a966; outline-offset: 2px; }
 .subtabs { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 22px; border-bottom: 1px solid #3a4043; padding-bottom: 10px; }
 .subtabs button { border: 1px solid #4b5255; border-radius: 8px; background: #1c2225; color: #c5ccce; padding: 9px 13px; min-height: 42px; }
 .subtabs button.active, .subtabs button[aria-pressed="true"] { background: #3c3327; color: #f2d3a4; border-color: #ad8654; }

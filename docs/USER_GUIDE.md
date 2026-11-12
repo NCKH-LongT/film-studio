@@ -72,7 +72,7 @@ node examples/make-sample-import.mjs /tmp/film-sample
 (cd /tmp/film-sample && zip -r /tmp/film-sample.zip manifests assets)
 ```
 
-Trong **Review Inbox → Tải tệp / ZIP**, chọn `/tmp/film-sample.zip`, bấm **Import ZIP**, sau đó duyệt từng item. Manifest phải nằm tại `manifests/export-manifest.json`. ZIP có đường dẫn vượt thư mục, định dạng không hợp lệ hoặc kích thước vượt giới hạn bị từ chối. Mặc định giới hạn upload là 50 MB.
+Trong **Review Inbox → Tải tệp / ZIP**, bấm biểu tượng tải xuống cạnh ô ZIP để lấy gói mẫu hoặc prompt hướng dẫn AI tạo gói, chọn ZIP rồi bấm **Import ZIP**. Sau đó duyệt từng item. Manifest phải nằm tại `manifests/export-manifest.json`. ZIP có đường dẫn vượt thư mục, định dạng không hợp lệ hoặc kích thước vượt giới hạn bị từ chối. Mặc định giới hạn upload là 50 MB. Bộ ảnh lớn đã có mã C/P/B/F nên giải nén rồi dùng **Nhập thư mục ảnh đã giải nén** để giữ mapping với cảnh/shot; không đưa vào một ZIP vượt 50 MB.
 
 ## Local Bridge cho thư mục export
 
