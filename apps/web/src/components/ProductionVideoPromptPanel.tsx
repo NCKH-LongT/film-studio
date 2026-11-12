@@ -20,7 +20,7 @@ function initialOptions(provider: PaidVideoOptions['provider'], seconds: number,
   return { provider, durationSec: Math.max(4, Math.min(capabilities?.maxDurationSec || 15, duration)), resolution: '720p', aspectRatio, generateAudio: capabilities?.supportsAudio ?? true, watermark: false };
 }
 
-export function ProductionVideoPromptPanel({ projectId, sceneId, shots, assets, onLinked }: { projectId: string; sceneId: string; shots: { id: string; stableId: string }[]; assets: Asset[]; onLinked: () => Promise<unknown> }) {
+export function ProductionVideoPromptPanel({ projectId, sceneId, shots, assets, canReview, onLinked }: { projectId: string; sceneId: string; shots: { id: string; stableId: string }[]; assets: Asset[]; canReview: boolean; onLinked: () => Promise<unknown> }) {
   const [map, setMap] = useState<ProductionMap>(null);
   const [shotId, setShotId] = useState('');
   const [provider, setProvider] = useState('seedance');
@@ -92,6 +92,18 @@ export function ProductionVideoPromptPanel({ projectId, sceneId, shots, assets, 
     setBusy(true); setError('');
     try { const response = await fetch(`/api/studio/takes/${takeId}/review`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action }) }); const result = await response.json(); if (!response.ok) throw new Error(result.message || `HTTP ${response.status}`); await loadTakes(shotId); if (action === 'approve') await onLinked(); }
     catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
+    finally { setBusy(false); }
+  }
+  async function deleteRejected(takeId: string) {
+    if (!window.confirm('Xóa take đã từ chối khỏi danh sách? Nếu còn tệp video, hệ thống cũng sẽ xóa tệp đó.')) return;
+    setBusy(true); setError('');
+    try {
+      const response = await fetch(`/api/studio/takes/${takeId}`, { method: 'DELETE' });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.message || `HTTP ${response.status}`);
+      await loadTakes(shotId);
+      setStatus('Đã xóa take bị từ chối.');
+    } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
     finally { setBusy(false); }
   }
   async function resume() {
@@ -180,7 +192,7 @@ export function ProductionVideoPromptPanel({ projectId, sceneId, shots, assets, 
       </div>}
       {job.work?.canResume && <button className="outline" disabled={busy} onClick={() => void resume()}>Theo dõi lại task cũ</button>}{job.status === 'FAILED' && !job.work?.canResume && (rejectedIndexes.length ? <p>ModelArk từ chối trước khi tạo task ID. Job này không thể tiếp tục; chọn luồng khác và kiểm tra gói prompt trước khi gửi job mới.</p> : <p>Chưa có task ID để theo dõi. Kiểm tra lịch sử provider trước khi tạo job mới.</p>)}
     </div>}
-    {!!takes.length && <div className="video-panel"><h4>Video đã tạo cho shot</h4><p className="muted">Clip chờ duyệt chỉ lưu tạm 24 giờ. Duyệt để giữ video lâu dài; từ chối sẽ xóa tệp.</p>{takes.map(take => <div className="take-card" key={take.id}>{take.status !== 'REJECTED' && <video controls preload="metadata" src={`/api/studio/takes/${take.id}/media`} />}<div><span className={`badge ${take.status.toLowerCase()}`}>{take.status}</span><small>{new Date(take.createdAt).toLocaleString()}{take.durationSec ? ` · ${take.durationSec.toFixed(1)} giây thực tế` : ''}</small>{take.status === 'PENDING' && <div className="review-actions"><button disabled={busy} onClick={() => void review(take.id, 'reject')}>Từ chối</button><button className="primary" disabled={busy} onClick={() => void review(take.id, 'approve')}>Duyệt take</button></div>}</div></div>)}</div>}
+    {!!takes.length && <div className="video-panel"><h4>Video đã tạo cho shot</h4><p className="muted">Clip chờ duyệt chỉ lưu tạm 24 giờ. Từ chối sẽ xóa video; có thể xóa tiếp bản ghi take khỏi danh sách.</p>{takes.map(take => <div className={`take-card${take.status === 'REJECTED' ? ' no-media' : ''}`} key={take.id}>{take.status !== 'REJECTED' && <video controls preload="metadata" src={`/api/studio/takes/${take.id}/media`} />}<div><span className={`badge ${take.status.toLowerCase()}`}>{take.status}</span><small>{new Date(take.createdAt).toLocaleString()}{take.durationSec ? ` · ${take.durationSec.toFixed(1)} giây thực tế` : ''}</small>{canReview && take.status === 'PENDING' && <div className="review-actions"><button disabled={busy} onClick={() => void review(take.id, 'reject')}>Từ chối</button><button className="primary" disabled={busy} onClick={() => void review(take.id, 'approve')}>Duyệt take</button></div>}{canReview && take.status === 'REJECTED' && <button className="danger-outline" disabled={busy} onClick={() => void deleteRejected(take.id)}>Xóa take</button>}</div></div>)}</div>}
     {status && <p role="status">{status}</p>}{error && <p className="error" role="alert">{error}</p>}
   </div>;
 }

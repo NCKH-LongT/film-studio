@@ -1,11 +1,68 @@
 'use client';
 import { useCallback, useEffect, useState } from 'react';
-type Take={id:string;status:string;createdAt:string};
-export function VideoPanel({shotId,onApproved}:{shotId:string;onApproved:()=>Promise<void>}){
-  const [takes,setTakes]=useState<Take[]>([]),[prompt,setPrompt]=useState('A cinematic shot with consistent character and lighting.'),[duration,setDuration]=useState(5),[busy,setBusy]=useState(false),[error,setError]=useState(''),[status,setStatus]=useState('');
-  const load=useCallback(async()=>{const r=await fetch(`/api/studio/shots/${shotId}/takes`);if(r.ok)setTakes(await r.json());},[shotId]);
-  useEffect(()=>{void load();const timer=setInterval(()=>void load(),3000);return()=>clearInterval(timer);},[load]);
-  async function generate(){setBusy(true);setError('');setStatus('Queued');try{const r=await fetch(`/api/studio/shots/${shotId}/video-generations`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({provider:'mock',model:'mock-video',prompt,durationSec:duration,idempotencyKey:crypto.randomUUID()})});const x=await r.json();if(!r.ok)throw Error(x.message||'Video request failed');setStatus('Processing — candidate appears below when ready');}catch(e){setStatus('');setError(e instanceof Error?e.message:String(e));}finally{setBusy(false);}}
-  async function review(id:string,action:'approve'|'reject'){setBusy(true);setError('');try{const r=await fetch(`/api/studio/takes/${id}/review`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({action})});const x=await r.json();if(!r.ok)throw Error(x.message||'Review failed');await load();if(action==='approve')await onApproved();}catch(e){setError(e instanceof Error?e.message:String(e));}finally{setBusy(false);}}
-  return <div className="video-panel"><h4>Video takes</h4><p className="muted">Mock clips verify the full production flow without a paid provider.</p><div className="inline-form"><input aria-label="Video prompt" value={prompt} onChange={e=>setPrompt(e.target.value)}/><select aria-label="Duration" value={duration} onChange={e=>setDuration(Number(e.target.value))}>{[3,5,7,10].map(n=><option key={n} value={n}>{n}s</option>)}</select><button className="primary" disabled={busy||!prompt} onClick={()=>void generate()}>Generate mock take</button></div>{status&&<p className="muted">{status}</p>}{error&&<p className="error" role="alert">{error}</p>}{takes.map(t=><div className="take-card" key={t.id}><video controls preload="metadata" src={`/api/studio/takes/${t.id}/media`} /><div><span className={`badge ${t.status.toLowerCase()}`}>{t.status}</span><small>{new Date(t.createdAt).toLocaleString()}</small>{t.status==='PENDING'&&<div className="review-actions"><button onClick={()=>void review(t.id,'reject')}>Reject</button><button className="primary" onClick={()=>void review(t.id,'approve')}>Select take</button></div>}</div></div>)}</div>;
+
+type Take = { id: string; status: string; createdAt: string };
+
+export function VideoPanel({ shotId, canReview, canEdit, onApproved }: { shotId: string; canReview: boolean; canEdit: boolean; onApproved: () => Promise<void> }) {
+  const [takes, setTakes] = useState<Take[]>([]);
+  const [prompt, setPrompt] = useState('A cinematic shot with consistent character and lighting.');
+  const [duration, setDuration] = useState(5);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [status, setStatus] = useState('');
+  const load = useCallback(async () => {
+    const response = await fetch(`/api/studio/shots/${shotId}/takes`);
+    if (response.ok) setTakes(await response.json());
+  }, [shotId]);
+  useEffect(() => { void load(); const timer = setInterval(() => void load(), 3000); return () => clearInterval(timer); }, [load]);
+
+  async function generate() {
+    setBusy(true); setError(''); setStatus('Queued');
+    try {
+      const response = await fetch(`/api/studio/shots/${shotId}/video-generations`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ provider: 'mock', model: 'mock-video', prompt, durationSec: duration, idempotencyKey: crypto.randomUUID() }) });
+      const result = await response.json();
+      if (!response.ok) throw Error(result.message || 'Video request failed');
+      setStatus('Processing — candidate appears below when ready');
+    } catch (cause) { setStatus(''); setError(cause instanceof Error ? cause.message : String(cause)); }
+    finally { setBusy(false); }
+  }
+
+  async function review(id: string, action: 'approve' | 'reject') {
+    setBusy(true); setError('');
+    try {
+      const response = await fetch(`/api/studio/takes/${id}/review`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action }) });
+      const result = await response.json();
+      if (!response.ok) throw Error(result.message || 'Review failed');
+      await load();
+      if (action === 'approve') await onApproved();
+    } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
+    finally { setBusy(false); }
+  }
+
+  async function deleteRejected(id: string) {
+    if (!window.confirm('Xóa take đã từ chối khỏi danh sách? Nếu còn tệp video, hệ thống cũng sẽ xóa tệp đó.')) return;
+    setBusy(true); setError('');
+    try {
+      const response = await fetch(`/api/studio/takes/${id}`, { method: 'DELETE' });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw Error(result.message || `HTTP ${response.status}`);
+      await load();
+      setStatus('Đã xóa take bị từ chối.');
+    } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
+    finally { setBusy(false); }
+  }
+
+  return <div className="video-panel">
+    <h4>Video takes</h4>
+    {canEdit && <><p className="muted">Mock clips verify the full production flow without a paid provider.</p><div className="inline-form"><input aria-label="Video prompt" value={prompt} onChange={event => setPrompt(event.target.value)} /><select aria-label="Duration" value={duration} onChange={event => setDuration(Number(event.target.value))}>{[3, 5, 7, 10].map(seconds => <option key={seconds} value={seconds}>{seconds}s</option>)}</select><button className="primary" disabled={busy || !prompt} onClick={() => void generate()}>Generate mock take</button></div></>}
+    {status && <p className="muted" role="status">{status}</p>}
+    {error && <p className="error" role="alert">{error}</p>}
+    {takes.map(take => <div className={`take-card${take.status === 'REJECTED' ? ' no-media' : ''}`} key={take.id}>
+      {take.status !== 'REJECTED' && <video controls preload="metadata" src={`/api/studio/takes/${take.id}/media`} />}
+      <div><span className={`badge ${take.status.toLowerCase()}`}>{take.status}</span><small>{new Date(take.createdAt).toLocaleString()}</small>
+        {canReview && take.status === 'PENDING' && <div className="review-actions"><button disabled={busy} onClick={() => void review(take.id, 'reject')}>Reject</button><button className="primary" disabled={busy} onClick={() => void review(take.id, 'approve')}>Select take</button></div>}
+        {canReview && take.status === 'REJECTED' && <button className="danger-outline" disabled={busy} onClick={() => void deleteRejected(take.id)}>Xóa take</button>}
+      </div>
+    </div>)}
+  </div>;
 }

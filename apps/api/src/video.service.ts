@@ -68,6 +68,27 @@ export class VideoService {
     return this.db.generationJob.findUnique({where:{id:jobId}});
   }
   async takeMedia(userId: string, takeId: string) { const take=await this.db.videoTake.findUnique({where:{id:takeId}});if(!take||take.status==='REJECTED')throw new NotFoundException();await this.shot(userId,take.shotId);if(take.status==='PENDING'&&Date.now()-take.createdAt.getTime()>24*60*60*1000)throw new NotFoundException('Video xem trước đã hết hạn');return this.s3.send(new GetObjectCommand({Bucket:this.bucket,Key:take.storageKey})); }
+  async deleteRejected(userId: string, takeId: string) {
+    const take = await this.db.videoTake.findUnique({ where: { id: takeId } });
+    if (!take) throw new NotFoundException('Take không tồn tại');
+    await this.shot(userId, take.shotId, 'REVIEWER');
+    return this.db.$transaction(async tx => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${takeId + ':review'}))`;
+      const current = await tx.videoTake.findUnique({ where: { id: takeId } });
+      if (!current) throw new NotFoundException('Take không tồn tại');
+      if (current.status !== 'REJECTED') throw new ConflictException('Chỉ xóa được take đã từ chối');
+      let deletedMedia = false;
+      if (current.storageKey) {
+        const shared = await tx.videoTake.findFirst({ where: { storageKey: current.storageKey, id: { not: takeId }, status: { in: ['APPROVED', 'PENDING'] } }, select: { id: true } });
+        if (!shared) {
+          await this.s3.send(new DeleteObjectCommand({ Bucket: this.bucket, Key: current.storageKey }));
+          deletedMedia = true;
+        }
+      }
+      await tx.videoTake.delete({ where: { id: takeId } });
+      return { deleted: true, deletedMedia };
+    }, { timeout: 30000 });
+  }
   async review(userId: string, takeId: string, action:'approve'|'reject') {
     if(action!=='approve'&&action!=='reject')throw new BadRequestException('Invalid review action');
     const take=await this.db.videoTake.findUnique({where:{id:takeId}});if(!take)throw new NotFoundException();const shot=await this.shot(userId,take.shotId,'REVIEWER');

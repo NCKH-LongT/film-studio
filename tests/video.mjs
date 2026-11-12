@@ -1,7 +1,8 @@
 import './test-account-fixture.mjs';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-const { HeadObjectCommand, S3Client } = createRequire(new URL('../apps/api/package.json', import.meta.url))('@aws-sdk/client-s3');
+import { PrismaClient } from '@prisma/client';
+const { HeadObjectCommand, PutObjectCommand, S3Client } = createRequire(new URL('../apps/api/package.json', import.meta.url))('@aws-sdk/client-s3');
 const base=process.env.API_URL||'http://localhost:43181';
 async function call(path,token,body,method='GET'){const r=await fetch(`${base}/v1/${path}`,{method,headers:{authorization:`Bearer ${token}`,'content-type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)});return {status:r.status,data:await r.json()};}
 const r=await fetch(`${base}/v1/auth/register`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({email:`video-${Date.now()}@example.test`,password:'safe-test-password',workspaceName:'Video Test'})});const auth=await r.json();assert.equal(r.status,201);const token=auth.accessToken;
@@ -25,4 +26,19 @@ let rejectedTake;for(let i=0;i<50;i++){const x=await call(`shots/${shot.data.id}
 const rejected=await call(`takes/${rejectedTake.id}/review`,token,{action:'reject'},'POST');assert.equal(rejected.status,201,JSON.stringify(rejected.data));
 const missing=await fetch(`${base}/v1/takes/${rejectedTake.id}/media`,{headers:{authorization:`Bearer ${token}`}});assert.equal(missing.status,404);
 await assert.rejects(s3.send(new HeadObjectCommand({Bucket:process.env.S3_BUCKET||'film-studio',Key:rejectedTake.storageKey})),error=>error.$metadata?.httpStatusCode===404);
-console.log(JSON.stringify({ok:true,bytes:bytes.length,checks:['temporary preview MP4','approval moves media to durable storage','actual last frame extraction','reject removes preview']}));
+const db = new PrismaClient();
+try {
+  // Simulate a prior cleanup failure: a rejected take still points to a stored file.
+  await s3.send(new PutObjectCommand({Bucket:process.env.S3_BUCKET||'film-studio',Key:rejectedTake.storageKey,Body:bytes,ContentType:'video/mp4'}));
+  await db.videoTake.update({where:{id:rejectedTake.id},data:{storageKey:rejectedTake.storageKey}});
+  assert.equal((await call(`takes/${takes[0].id}`,token,undefined,'DELETE')).status,409);
+  const outsiderResponse=await fetch(`${base}/v1/auth/register`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({email:`video-outsider-${Date.now()}@example.test`,password:'safe-test-password',workspaceName:'Other Video Workspace'})});
+  const outsider=await outsiderResponse.json();assert.equal(outsiderResponse.status,201);
+  assert.equal((await call(`takes/${rejectedTake.id}`,outsider.accessToken,undefined,'DELETE')).status,403);
+  const deleted=await call(`takes/${rejectedTake.id}`,token,undefined,'DELETE');
+  assert.equal(deleted.status,200,JSON.stringify(deleted.data));assert.equal(deleted.data.deleted,true);assert.equal(deleted.data.deletedMedia,true);
+  assert.equal(await db.videoTake.count({where:{id:rejectedTake.id}}),0);
+  await assert.rejects(s3.send(new HeadObjectCommand({Bucket:process.env.S3_BUCKET||'film-studio',Key:rejectedTake.storageKey})),error=>error.$metadata?.httpStatusCode===404);
+  assert.equal((await call(`takes/${rejectedTake.id}`,token,undefined,'DELETE')).status,404);
+} finally { await db.$disconnect(); s3.destroy(); }
+console.log(JSON.stringify({ok:true,bytes:bytes.length,checks:['temporary preview MP4','approval moves media to durable storage','actual last frame extraction','reject removes preview','explicit rejected take deletion and leftover media cleanup']}));
