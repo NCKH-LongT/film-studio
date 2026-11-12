@@ -125,6 +125,20 @@ export class StudioService {
     const uploaded = await this.uploadItem(userId, item.id, { ...file, originalname: fileName });
     return { batchId: batch.id, itemId: uploaded.id, mediaState: uploaded.mediaState, firebasePath: (uploaded.normalizedData as Record<string, unknown>)?.firebasePath || null, reviewStatus: uploaded.reviewStatus };
   }
+  async importAssetReplacement(userId: string, projectId: string, assetId: string, raw: { replaceVersionId?: string; prompt?: string; description?: string; idempotencyKey?: string }, file: Express.Multer.File) {
+    await this.project(userId, projectId, 'EDITOR');
+    if (!file?.buffer || file.size > Number(process.env.MAX_UPLOAD_MB || 50) * 1048576 || !file.buffer.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))) throw new BadRequestException('Cần tệp PNG thật dưới giới hạn tải lên');
+    if (!raw?.replaceVersionId || !raw.idempotencyKey || raw.idempotencyKey.length < 8 || raw.idempotencyKey.length > 160 || (raw.prompt || '').length > 10000 || (raw.description || '').length > 5000) throw new BadRequestException('Thiếu phiên bản cần thay hoặc thông tin tải ảnh không hợp lệ');
+    const version = await this.db.assetVersion.findUnique({ where: { id: raw.replaceVersionId }, include: { asset: true } });
+    if (!version?.storageKey || version.asset.id !== assetId || version.asset.projectId !== projectId || !['CHARACTER', 'PROP', 'LOCATION'].includes(version.asset.type)) throw new BadRequestException('Ảnh đích không thuộc bộ asset trong dự án');
+    const old = version.metadata && typeof version.metadata === 'object' && !Array.isArray(version.metadata) ? version.metadata as Record<string, unknown> : {};
+    const fileName = typeof old.fileName === 'string' && old.fileName ? old.fileName : `${version.asset.logicalId}-${version.versionNo}.png`;
+    const batch = await this.createBatch(userId, projectId, 'mcp', `replacement-${raw.idempotencyKey}`);
+    const item = await this.addItem(userId, batch.id, { logicalId: `REPL_${sha256(`${assetId}:${version.id}:${raw.idempotencyKey}`).slice(0, 32)}`, type: version.asset.type, name: version.asset.name,
+      markdown: raw.prompt || version.markdown || '', metadata: { ...old, groupLogicalId: version.asset.logicalId, groupName: version.asset.name, fileName, replaceVersionId: version.id, targetAssetId: assetId, prompt: raw.prompt || '', description: raw.description || '', source: 'chatgpt-work-replacement' }, requiresBinary: true });
+    const uploaded = await this.uploadItem(userId, item.id, { ...file, originalname: fileName });
+    return { batchId: batch.id, itemId: uploaded.id, mediaState: uploaded.mediaState, reviewStatus: uploaded.reviewStatus, assetId, replaceVersionId: version.id };
+  }
   async importLocalImage(userId: string, projectId: string, raw: { relativePath?: string; batchKey?: string }, file: Express.Multer.File) {
     const project = await this.project(userId, projectId, 'EDITOR');
     const path = raw?.relativePath || '';
@@ -214,7 +228,7 @@ export class StudioService {
     if (typeof metadata.catalogCode === 'string' && typeof metadata.fileName === 'string') {
       const extension = file.originalname?.match(/\.(png|jpe?g|webp)$/i)?.[1]?.toLowerCase();
       const expectedMime = extension === 'png' ? 'image/png' : extension === 'jpg' || extension === 'jpeg' ? 'image/jpeg' : extension === 'webp' ? 'image/webp' : null;
-      if (!(item.batch.sourceType === 'ai' && typeof metadata.replaceVersionId === 'string') && (file.originalname !== metadata.fileName || expectedMime !== mime)) throw new BadRequestException(`Ảnh mã ${metadata.catalogCode} cần đúng tên và định dạng ${metadata.fileName}`);
+      if (!(typeof metadata.replaceVersionId === 'string' && (item.batch.sourceType === 'ai' || item.batch.sourceType === 'mcp' && metadata.source === 'chatgpt-work-replacement')) && (file.originalname !== metadata.fileName || expectedMime !== mime)) throw new BadRequestException(`Ảnh mã ${metadata.catalogCode} cần đúng tên và định dạng ${metadata.fileName}`);
     }
     if (item.storageKey === key) return item;
     if (item.storageKey) throw new ConflictException('Import item already has different binary');
@@ -245,16 +259,27 @@ export class StudioService {
         metadata = { ...metadata, groupLogicalId: entry.code, catalogCode: entry.code, ...(parsed ? { variant: parsed.variant, versionTag: parsed.versionTag } : {}) };
       }
       if (!Object.values(AssetType).includes(type as AssetType)) throw new BadRequestException('Unsupported asset type');
-      const groupId = typeof metadata.groupLogicalId === 'string' && (/^DRV_[a-f0-9]{24}$/.test(metadata.groupLogicalId) || /^[CPBF]\d{2}$/.test(metadata.groupLogicalId)) ? metadata.groupLogicalId : item.logicalId;
+      const replacementItem = item.batch.sourceType === 'mcp' && metadata.source === 'chatgpt-work-replacement' || item.batch.sourceType === 'ai' && metadata.source === 'seedream-album-replacement';
+      const replacementTarget = replacementItem && typeof metadata.targetAssetId === 'string'
+        ? await tx.asset.findUnique({ where: { id: metadata.targetAssetId } }) : null;
+      if (replacementItem && (!replacementTarget || replacementTarget.projectId !== item.batch.projectId)) throw new ConflictException('Asset đích không còn thuộc dự án');
+      const groupId = replacementTarget?.logicalId || (typeof metadata.groupLogicalId === 'string' && (/^DRV_[a-f0-9]{24}$/.test(metadata.groupLogicalId) || /^[CPBF]\d{2}$/.test(metadata.groupLogicalId)) ? metadata.groupLogicalId : item.logicalId);
       const groupName = typeof metadata.groupName === 'string' ? metadata.groupName : item.name;
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${item.batch.projectId + ':' + groupId}))`;
       let asset = await tx.asset.findUnique({ where: { projectId_logicalId: { projectId: item.batch.projectId, logicalId: groupId } }, include: { versions: { orderBy: { versionNo: 'desc' }, take: 1 } } });
       if (!asset) asset = await tx.asset.create({ data: { projectId: item.batch.projectId, logicalId: groupId, type: type as AssetType, name: groupName }, include: { versions: { orderBy: { versionNo: 'desc' }, take: 1 } } });
       if (asset.type !== type) throw new ConflictException('Asset type conflict');
-      const replaceVersionId = item.batch.sourceType === 'ai' && typeof metadata.replaceVersionId === 'string' ? metadata.replaceVersionId : null;
+      const replaceVersionId = (item.batch.sourceType === 'ai' || item.batch.sourceType === 'mcp' && metadata.source === 'chatgpt-work-replacement') && typeof metadata.replaceVersionId === 'string' ? metadata.replaceVersionId : null;
       if (replaceVersionId) {
-        const original = await tx.assetVersion.findUnique({ where: { id: replaceVersionId }, select: { assetId: true, storageKey: true } });
+        const original = await tx.assetVersion.findUnique({ where: { id: replaceVersionId }, select: { assetId: true, storageKey: true, versionNo: true, metadata: true } });
         if (!original?.storageKey || original.assetId !== asset.id) throw new ConflictException('Phiên bản ảnh cần thay không còn thuộc asset này');
+        if (replacementItem && metadata.targetAssetId !== asset.id) throw new ConflictException('Asset đích không khớp ảnh được tải lên');
+        const slot = (value: { versionNo: number; metadata: Prisma.JsonValue }) => {
+          const info = value.metadata && typeof value.metadata === 'object' && !Array.isArray(value.metadata) ? value.metadata as Record<string, unknown> : {};
+          return typeof info.fileName === 'string' && info.fileName || typeof info.imageName === 'string' && info.imageName || `${asset.logicalId}-${value.versionNo}.png`;
+        };
+        const newer = await tx.assetVersion.findMany({ where: { assetId: asset.id, versionNo: { gt: original.versionNo } }, select: { versionNo: true, metadata: true } });
+        if (newer.some(version => slot(version) === slot(original))) throw new ConflictException('Ảnh này đã có phiên bản mới hơn; tải lại bộ asset trước khi thay thế');
       }
       const last = asset.versions[0];
       const duplicate = await tx.assetVersion.findFirst({ where: { assetId: asset.id, sha256: item.contentSha }, select: { id: true, versionNo: true } });

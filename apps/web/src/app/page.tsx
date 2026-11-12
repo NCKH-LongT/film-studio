@@ -5,7 +5,7 @@ import { BridgePanel } from '../components/BridgePanel';
 import { TimelineStudio } from '../components/TimelineStudio';
 import { ProjectBriefForm, emptyBrief, type ProjectBrief } from '../components/ProjectBriefForm';
 import { AiStudioPanel } from '../components/AiStudioPanel';
-import { AssetLibrary, type Asset } from '../components/AssetLibrary';
+import { AssetLibrary, currentVersions, type Asset } from '../components/AssetLibrary';
 import { ReviewInboxPanel, type Batch } from '../components/ReviewInboxPanel';
 import { ProjectDeleteDialog } from '../components/ProjectDeleteDialog';
 import { JobMonitorPanel } from '../components/JobMonitorPanel';
@@ -87,7 +87,7 @@ export default function Home() {
   const canReview = role === 'OWNER' || role === 'EDITOR' || role === 'REVIEWER';
   const canEdit = role === 'OWNER' || role === 'EDITOR';
   const pendingCount = batches.flatMap(batch => batch.items).filter(item => item.reviewStatus === 'PENDING').length;
-  const approvedImageCount = assets.reduce((sum, asset) => sum + asset.versions.filter(version => !!version.storageKey).length, 0);
+  const approvedImageCount = assets.reduce((sum, asset) => sum + currentVersions(asset).length, 0);
 
   if (!user) return <main className="auth-shell"><section className="auth-card">
     <div className="brand-mark">F</div><p className="eyebrow">AI FILM STUDIO</p><h1>Every film begins somewhere.</h1>
@@ -122,7 +122,7 @@ export default function Home() {
             {role === 'OWNER' && <BridgePanel workspaceId={selected.workspaceId} projectId={selected.id} />}
           </>}
           {tab === 'imports' && <ReviewInboxPanel key={selected.id} projectId={selected.id} batches={batches} canReview={canReview} canEdit={canEdit} onChanged={() => loadProject(selected.id)} />}
-          {tab === 'assets' && <AssetLibrary assets={assets} onAdd={() => setTab('imports')} onRegenerate={canEdit ? (asset, version) => { setImageSeed({ projectId: selected.id, logicalId: asset.logicalId, name: asset.name, type: asset.type, prompt: String(version.metadata?.prompt || version.markdown || asset.name).slice(0, 2000), sourceVersionId: version.id }); setTab('ai'); } : undefined} />}
+          {tab === 'assets' && <AssetLibrary projectId={selected.id} assets={assets} onAdd={() => setTab('imports')} onOpenAi={() => setTab('ai')} onRegenerate={canEdit ? (asset, version) => { setImageSeed({ projectId: selected.id, logicalId: asset.logicalId, name: asset.name, type: asset.type, prompt: String(version.metadata?.prompt || version.markdown || asset.name).slice(0, 2000), sourceVersionId: version.id }); setTab('ai'); } : undefined} />}
           {tab === 'script' && <ScriptStudio projectId={selected.id} assets={assets} canReview={canReview} canEdit={canEdit} />}
           {tab === 'ai' && <AiStudioPanel projectId={selected.id} brief={selected} imageSeed={imageSeed?.projectId === selected.id ? imageSeed : null} onPlanApplied={async () => { await loadProject(selected.id); setTab('script'); }} onImageReadyForReview={async () => { await loadProject(selected.id); setTab('imports'); }} />}
           {tab === 'timeline' && <TimelineStudio projectId={selected.id} />}

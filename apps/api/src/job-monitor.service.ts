@@ -11,15 +11,16 @@ export class JobMonitorService {
   constructor(@Inject(Db) private db: Db, @Inject(StudioService) private studio: StudioService) {}
 
   private async jobs(projectId: string) {
-    const [imports, generations, renders, takes] = await Promise.all([
+    const [imports, generations, albums, renders, takes] = await Promise.all([
       this.db.importBatch.findMany({ where: { projectId, sourceType: 'drive' }, orderBy: { createdAt: 'desc' }, take: 40, include: { _count: { select: { items: true } } } }),
       this.db.generationJob.findMany({ where: { projectId }, orderBy: { createdAt: 'desc' }, take: 50, select: { id: true, status: true, workflow: true, provider: true, model: true, targetType: true, createdAt: true, updatedAt: true, error: true } }),
+      this.db.generationJob.findMany({ where: { projectId, workflow: 'asset_album' }, orderBy: { createdAt: 'desc' }, take: 10, select: { id: true, status: true, workflow: true, provider: true, model: true, targetType: true, createdAt: true, updatedAt: true, error: true } }),
       this.db.renderJob.findMany({ where: { projectId }, orderBy: { createdAt: 'desc' }, take: 30, include: { timelineVersion: { select: { versionNo: true } } } }),
       this.db.videoTake.findMany({ where: { status: 'APPROVED', shot: { scene: { episode: { projectId } } } }, orderBy: { createdAt: 'desc' }, take: 30, include: { shot: { select: { stableId: true, frames: { where: { role: 'actual_last' }, select: { status: true } } } } } })
     ]);
     const regular: MonitoredJob[] = [
       ...imports.map(b => ({ id: b.id, kind: 'drive' as const, status: b.status, title: 'Nhập ảnh Google Drive', detail: `${b._count.items} ảnh trong batch`, createdAt: b.createdAt, error: safeError(b.error) })),
-      ...generations.map(g => ({ id: g.id, kind: 'generation' as const, status: g.status, title: ({ film_plan: 'Tạo kịch bản', asset_image: 'Tạo ảnh', scene_suggestion: 'Gợi ý cảnh', first_last_frame: 'Tạo video shot', image_prompt_catalog: 'Bộ prompt ảnh' } as Record<string, string>)[g.workflow] || g.workflow, detail: `${g.provider} · ${g.model} · ${g.targetType}`, createdAt: g.createdAt, updatedAt: g.updatedAt, error: safeError(g.error) })),
+      ...[...new Map([...generations, ...albums].map(g => [g.id, g])).values()].map(g => ({ id: g.id, kind: 'generation' as const, status: g.status, title: ({ film_plan: 'Tạo kịch bản', asset_image: 'Tạo ảnh', asset_album: 'Tạo lại bộ ảnh', scene_suggestion: 'Gợi ý cảnh', first_last_frame: 'Tạo video shot', image_prompt_catalog: 'Bộ prompt ảnh' } as Record<string, string>)[g.workflow] || g.workflow, detail: `${g.provider} · ${g.model} · ${g.targetType}`, createdAt: g.createdAt, updatedAt: g.updatedAt, error: safeError(g.error) })),
       ...renders.map(r => ({ id: r.id, kind: 'render' as const, status: r.status, title: `Render phim v${r.timelineVersion.versionNo}`, detail: r.durationSec ? `${r.durationSec.toFixed(1)} giây` : 'Timeline đã duyệt', createdAt: r.createdAt, updatedAt: r.updatedAt, error: safeError(r.error) }))
     ];
     const extracts = await Promise.all(takes.map(async t => {
@@ -30,7 +31,9 @@ export class JobMonitorService {
     }));
     const jobs = [...regular, ...extracts.filter((x): x is NonNullable<typeof x> => x !== null)] as MonitoredJob[];
     jobs.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
-    return jobs.slice(0, 100);
+    const recent = jobs.slice(0, 100);
+    const extraAlbums = albums.filter(album => !recent.some(job => job.id === album.id)).slice(0, 10);
+    return [...recent.slice(0, 100 - extraAlbums.length), ...regular.filter(job => extraAlbums.some(album => album.id === job.id))].sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
   }
 
   async list(userId: string, projectId: string) {
@@ -60,7 +63,7 @@ export class JobMonitorService {
       const tracks = render?.timelineVersion.tracks as { clips?: unknown[] } | undefined;
       work = { clips: tracks?.clips?.length || 0, aspectRatio: render?.timelineVersion.aspectRatio, fps: render?.timelineVersion.fps, durationSec: render?.durationSec };
     } else if (kind === 'generation') {
-      const generation = await this.db.generationJob.findUnique({ where: { id: jobId }, select: { workflow: true, provider: true, model: true, targetType: true, targetId: true, providerJobId: true, estimatedCost: true, actualCost: true, input: true } });
+      const generation = await this.db.generationJob.findUnique({ where: { id: jobId }, select: { workflow: true, provider: true, model: true, targetType: true, targetId: true, providerJobId: true, estimatedCost: true, actualCost: true, input: true, result: true } });
       const input = generation?.input && typeof generation.input === 'object' && !Array.isArray(generation.input) ? generation.input as Record<string, unknown> : {};
       const selected = input.options;
       const options = selected && typeof selected === 'object' && !Array.isArray(selected) ? selected as Record<string, unknown> : {};
@@ -72,7 +75,8 @@ export class JobMonitorService {
         const metadata = version?.metadata && typeof version.metadata === 'object' && !Array.isArray(version.metadata) ? version.metadata as Record<string, unknown> : {};
         return { contentIndex: index + 1, assetVersionId: id, fileName: typeof metadata.fileName === 'string' ? metadata.fileName : version?.asset.name || 'Ảnh đã duyệt' };
       });
-      work = { workflow: generation?.workflow, provider: generation?.provider, model: generation?.model, targetType: generation?.targetType, targetId: generation?.targetId, ...options, referenceImages, canResume: job.status === 'FAILED' && !!generation?.providerJobId, estimatedCost: generation?.estimatedCost, actualCost: generation?.actualCost };
+      const outcome = generation?.result && typeof generation.result === 'object' && !Array.isArray(generation.result) ? generation.result as Record<string, unknown> : {};
+      work = { workflow: generation?.workflow, provider: generation?.provider, model: generation?.model, targetType: generation?.targetType, targetId: generation?.targetId, ...options, referenceImages, ...(generation?.workflow === 'asset_album' ? { totalImages: outcome.total, completedImages: outcome.completed, lastFileName: outcome.lastFileName } : {}), ...(typeof input.albumJobId === 'string' ? { albumJobId: input.albumJobId } : {}), canResume: job.status === 'FAILED' && !!generation?.providerJobId, estimatedCost: generation?.estimatedCost, actualCost: generation?.actualCost };
     }
     return { ...job, stage: trace.events.at(-1)?.stage || job.stage || null, progress: trace.events.at(-1)?.progress ?? job.progress ?? (job.status === 'READY' ? 100 : 0), work, ...trace };
   }

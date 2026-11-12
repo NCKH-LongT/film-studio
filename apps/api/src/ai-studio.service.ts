@@ -11,6 +11,8 @@ import { StudioService } from './studio.service';
 import { ProductionImportService } from './production-import.service';
 import { ImagePromptCatalogService } from './image-prompt-catalog.service';
 import { jobTelemetry } from '@film/job-telemetry';
+import { planAssetAlbum } from './asset-album-plan';
+import { randomBytes } from 'node:crypto';
 
 const planRequest = z.object({
   provider: z.literal('mock'), model: z.literal('mock-plan'),
@@ -112,6 +114,74 @@ export class AiStudioService {
     if (job.workflow !== 'asset_image' || job.provider !== b.provider || job.model !== b.model || (job.input as { logicalId?: string }).logicalId !== b.logicalId) throw new ConflictException('Idempotency key belongs to another workflow');
     await this.enqueue(job.id, b.provider); return job;
   }
+  async albumPlan(userId: string, projectId: string, assetId: string) {
+    const project = await this.studio.project(userId, projectId, 'EDITOR');
+    const asset = await this.db.asset.findUnique({ where: { id: assetId }, include: { versions: true } });
+    if (!asset || asset.projectId !== projectId || !['CHARACTER', 'PROP', 'LOCATION'].includes(asset.type)) throw new NotFoundException('Không tìm thấy bộ ảnh trong dự án');
+    const bible = project.bible && typeof project.bible === 'object' && !Array.isArray(project.bible) ? project.bible as Record<string, unknown> : {};
+    const stored = bible.imagePromptCatalog && typeof bible.imagePromptCatalog === 'object' && !Array.isArray(bible.imagePromptCatalog) ? bible.imagePromptCatalog as Record<string, unknown> : {};
+    const catalog = typeof stored.sourceText === 'string' ? parseImagePromptCatalog(stored.sourceText) : null;
+    const images = planAssetAlbum(asset, project, catalog);
+    if (!images.length) throw new BadRequestException('Bộ asset chưa có ảnh đã duyệt');
+    if (images.length > 150) throw new BadRequestException('Một bộ ảnh tối đa 150 ảnh cho mỗi lần tạo lại');
+    const workInstruction = [
+      `Film Studio projectId=${projectId}, assetId=${asset.id}. Create a replacement PNG for each of the ${images.length} current image slots below, in order.`,
+      'Use the built-in ChatGPT image creator only if available. Generate one image at a time. If an approved source image is needed for visual continuity but not available in this chat, ask me to attach it; do not pretend to have seen it.',
+      ...images.map((image, index) => `${index + 1}. ${image.fileName}\nsourceVersionId=${image.sourceVersionId}\n${image.prompt}`),
+      'After creating each real PNG, call film_upload_asset_replacement with projectId, assetId, replaceVersionId=the corresponding sourceVersionId, prompt, and the actual PNG file attachment. Report batchId/itemId for each successful upload. The images remain pending until I approve them in Film Studio Web → Review Inbox.',
+      'If ChatGPT cannot pass a generated PNG to MCP, give me the downloadable file and explicitly mark it NOT_UPLOADED. Do not claim the set is replaced until every image is uploaded and approved.',
+      'Images generated in ChatGPT Work are cross-platform assets and are not trusted original ModelArk portrait outputs for Seedance.'
+    ].join('\n\n');
+    return { assetId: asset.id, assetName: asset.name, assetType: asset.type, images, workInstruction, estimatedCostUsd: Number((images.length * 0.018).toFixed(2)) };
+  }
+  async createAlbum(userId: string, projectId: string, assetId: string, raw: unknown) {
+    const body = z.object({ confirmPaid: z.literal(true), useReferenceImage: z.boolean().default(false), idempotencyKey: z.string().min(8).max(160) }).strict().parse(raw);
+    const plan = await this.albumPlan(userId, projectId, assetId);
+    if (process.env.ENABLE_PAID_PROVIDERS !== 'true' || !process.env.BYTEPLUS_API_KEY) throw new BadRequestException('Cần bật provider có phí và cấu hình BYTEPLUS_API_KEY');
+    const active = await this.db.generationJob.findFirst({ where: { projectId, targetId: assetId, workflow: 'asset_album', status: { in: ['QUEUED', 'PROCESSING'] } } });
+    if (active && active.idempotencyKey !== body.idempotencyKey) throw new ConflictException('Bộ ảnh này đang được tạo; xem tiến độ trong AI Studio');
+    const project = await this.studio.project(userId, projectId, 'EDITOR');
+    const job = await this.db.generationJob.upsert({
+      where: { projectId_idempotencyKey: { projectId, idempotencyKey: body.idempotencyKey } }, update: {},
+      create: { projectId, targetType: 'asset', targetId: assetId, provider: 'byteplus', model: 'dola-seedream-5-0-flash-260915', workflow: 'asset_album',
+        input: { images: plan.images, useReferenceImage: body.useReferenceImage, project: { name: project.name, genre: project.genre, visualStyle: project.visualStyle, aspectRatio: project.aspectRatio } } as Prisma.InputJsonValue,
+        result: { total: plan.images.length, completed: 0 }, estimatedCost: 0, idempotencyKey: body.idempotencyKey }
+    });
+    if (job.workflow !== 'asset_album' || job.targetId !== assetId) throw new ConflictException('Idempotency key thuộc job khác');
+    if (job.status === 'FAILED') throw new ConflictException('Job album đã lỗi; dùng nút thử lại để chỉ tạo tiếp ảnh còn thiếu');
+    await this.enqueue(job.id, 'byteplus');
+    return { id: job.id, status: job.status, total: (job.input as { images: unknown[] }).images.length, estimatedCostUsd: plan.estimatedCostUsd };
+  }
+  async listAlbums(userId: string, projectId: string) {
+    await this.studio.project(userId, projectId);
+    return this.db.generationJob.findMany({ where: { projectId, workflow: 'asset_album' }, orderBy: { createdAt: 'desc' }, take: 20 });
+  }
+  async retryAlbum(userId: string, albumId: string, raw: unknown) {
+    z.object({ confirmPaid: z.literal(true) }).strict().parse(raw);
+    const album = await this.db.generationJob.findUnique({ where: { id: albumId } });
+    if (!album || album.workflow !== 'asset_album') throw new NotFoundException();
+    await this.studio.project(userId, album.projectId, 'EDITOR');
+    if (process.env.ENABLE_PAID_PROVIDERS !== 'true' || !process.env.BYTEPLUS_API_KEY) throw new BadRequestException('Provider có phí chưa được bật');
+    const changed = await this.db.generationJob.updateMany({ where: { id: albumId, status: 'FAILED' }, data: { status: 'QUEUED', error: null } });
+    if (!changed.count) throw new ConflictException('Chỉ thử lại album đã lỗi');
+    try {
+      await this.queue.add('generate', { jobId: albumId }, { jobId: `${albumId}-retry-${randomBytes(6).toString('hex')}`, attempts: 1, removeOnComplete: 100, removeOnFail: 100 });
+      await jobTelemetry.append(album.projectId, 'generation', albumId, 'RETRY', 'Tiếp tục từ ảnh chưa tạo xong; ảnh READY không gọi lại provider', Number((album.result as { completed?: number } | null)?.completed || 0) / Number((album.result as { total?: number } | null)?.total || 1) * 100);
+      return { id: albumId, status: 'QUEUED' };
+    } catch (error) {
+      await this.db.generationJob.updateMany({ where: { id: albumId, status: 'QUEUED' }, data: { status: 'FAILED', error: 'Không xếp lại hàng đợi được' } });
+      throw error;
+    }
+  }
+  async sendAlbumToInbox(userId: string, albumId: string) {
+    const album = await this.db.generationJob.findUnique({ where: { id: albumId } });
+    if (!album || album.workflow !== 'asset_album') throw new NotFoundException();
+    await this.studio.project(userId, album.projectId, 'REVIEWER');
+    const ready = await this.db.generationJob.findMany({ where: { projectId: album.projectId, workflow: 'asset_image', provider: 'byteplus', status: 'READY', input: { path: ['albumJobId'], equals: albumId } }, orderBy: { createdAt: 'asc' } });
+    const results = [];
+    for (const child of ready) results.push(await this.sendImageToInbox(userId, child));
+    return { albumId, moved: results.length, importItemIds: results.map(item => item.importItemId) };
+  }
   async imageObject(userId: string, id: string) {
     const job = await this.db.generationJob.findUnique({ where: { id } });
     if (!job || job.workflow !== 'asset_image') throw new NotFoundException();
@@ -166,18 +236,18 @@ export class AiStudioService {
   }
   private async sendImageToInbox(userId: string, job: { id: string; projectId: string; provider: string; input: Prisma.JsonValue; result: Prisma.JsonValue | null }) {
     const result = job.result as { storageKey?: string; sha256?: string } | null;
-    const input = job.input as { logicalId: string; name: string; type: string; prompt: string; replaceVersionId?: string };
+    const input = job.input as { logicalId: string; name: string; type: string; prompt: string; replaceVersionId?: string; albumJobId?: string };
     if (!result?.storageKey || !result.sha256) throw new BadRequestException('Image missing');
     const object = await this.s3.send(new GetObjectCommand({ Bucket: this.bucket, Key: result.storageKey }));
     const chunks: Buffer[] = []; let size = 0;
     for await (const chunk of object.Body as Readable) { const part = Buffer.from(chunk); size += part.length; if (size > 50 * 1048576) throw new BadRequestException('Image too large'); chunks.push(part); }
     const bytes = Buffer.concat(chunks);
     if (sha256(bytes) !== result.sha256) throw new ConflictException('Image checksum mismatch');
-    const batch = await this.studio.createBatch(userId, job.projectId, 'ai', `ai-${job.id}`);
+    const batch = await this.studio.createBatch(userId, job.projectId, 'ai', input.albumJobId ? `ai-album-${input.albumJobId}` : `ai-${job.id}`);
     const replaced = input.replaceVersionId ? await this.db.assetVersion.findUnique({ where: { id: input.replaceVersionId }, include: { asset: true } }) : null;
     if (input.replaceVersionId && (!replaced || replaced.asset.projectId !== job.projectId || replaced.asset.logicalId !== input.logicalId)) throw new ConflictException('Ảnh gốc đã thay đổi hoặc không còn thuộc dự án');
     const oldMetadata = replaced?.metadata && typeof replaced.metadata === 'object' && !Array.isArray(replaced.metadata) ? replaced.metadata as Record<string, unknown> : {};
-    const item = await this.studio.addItem(userId, batch.id, { logicalId: input.logicalId, type: input.type, name: input.name, markdown: input.prompt, metadata: { ...oldMetadata, provider: job.provider, generationJobId: job.id, ...(replaced ? { replaceVersionId: replaced.id, originalFileName: `${input.logicalId}.png` } : {}) }, requiresBinary: true });
+    const item = await this.studio.addItem(userId, batch.id, { logicalId: input.albumJobId ? `AIMG_${sha256(job.id).slice(0, 32)}` : input.logicalId, type: input.type, name: input.name, markdown: input.prompt, metadata: { ...oldMetadata, provider: job.provider, generationJobId: job.id, ...(replaced ? { replaceVersionId: replaced.id, targetAssetId: replaced.assetId, groupLogicalId: input.logicalId, originalFileName: `${input.logicalId}.png` } : {}), ...(input.albumJobId ? { albumJobId: input.albumJobId, source: 'seedream-album-replacement' } : {}) }, requiresBinary: true });
     await this.studio.uploadItem(userId, item.id, { buffer: bytes, size: bytes.length, originalname: `${input.logicalId}.png` } as Express.Multer.File);
     await this.db.generationJob.updateMany({ where: { id: job.id, status: 'READY' }, data: { status: 'REVIEW' } });
     return { status: 'REVIEW', importItemId: item.id };

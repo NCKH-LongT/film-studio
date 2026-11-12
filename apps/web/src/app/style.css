@@ -83,7 +83,25 @@
 .asset-section .section-head { margin-bottom: 12px; }
 .asset-album { padding: 16px; min-width: 0; }
 .asset-album-head h3 { margin: 4px 0; }
+.asset-album-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; flex-wrap: wrap; }
+.asset-album-head > div { min-width: 0; flex: 1 1 150px; }
+.asset-album-head .outline { font-size: 11px; white-space: normal; }
 .asset-album-head p { overflow-wrap: anywhere; }
+.asset-album-dialog { width: min(100%, 820px); max-height: 92vh; overflow: auto; }
+.asset-album-dialog .segmented { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0; }
+.asset-album-dialog details { margin: 12px 0; }
+.asset-album-dialog summary { cursor: pointer; overflow-wrap: anywhere; }
+.asset-album-targets { max-height: 300px; overflow: auto; padding: 4px 10px; border: 1px solid #34393d; border-radius: 8px; }
+.asset-album-targets pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.asset-album-options { display: grid; gap: 12px; margin-top: 14px; }
+.asset-album-options label { display: flex; gap: 9px; align-items: flex-start; overflow-wrap: anywhere; }
+.asset-album-options label:has(textarea) { display: grid; }
+.asset-album-options textarea { width: 100%; min-height: 240px; resize: vertical; padding: 12px; color: #eee; background: #13171b; border: 1px solid #4a5055; border-radius: 8px; }
+.asset-album-options .primary { justify-self: start; }
+.album-dialog-actions { display: flex; flex-wrap: wrap; gap: 9px; }
+.asset-history { margin-top: 12px; color: #aeb8ba; font-size: 12px; }
+.asset-history summary { cursor: pointer; }
+.asset-history-list { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 9px; }
 .asset-thumbnails { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 10px; margin-top: 12px; }
 .asset-thumbnail { display: flex; flex-direction: column; gap: 3px; min-width: 0; padding: 0 0 8px; overflow: hidden; text-align: left; border: 1px solid #34393d; border-radius: 10px; background: #24282d; cursor: zoom-in; }
 .asset-thumbnail:hover { border-color: #7c3aed; }

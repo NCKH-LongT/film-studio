@@ -10,6 +10,38 @@ import { jobTelemetry } from '@film/job-telemetry';
 const db = new PrismaClient();
 const url = new URL(process.env.REDIS_URL || 'redis://localhost:43183');
 const connection = { host: url.hostname, port: Number(url.port || 6379) };
+async function runAlbum(job: { id: string; projectId: string; targetId: string; model: string; input: Prisma.JsonValue }) {
+  const input = job.input as { images: { sourceVersionId: string; logicalId: string; name: string; type: string; prompt: string; fileName: string }[]; useReferenceImage: boolean; project: Record<string, unknown> };
+  let completed = 0;
+  for (const [index, image] of input.images.entries()) {
+    const version = await db.assetVersion.findUnique({ where: { id: image.sourceVersionId }, include: { asset: true } });
+    if (!version?.storageKey || version.asset.projectId !== job.projectId || version.asset.id !== job.targetId || version.asset.logicalId !== image.logicalId) throw new Error(`Ảnh nguồn ${image.fileName} không còn thuộc bộ asset`);
+    const child = await db.generationJob.upsert({
+      where: { projectId_idempotencyKey: { projectId: job.projectId, idempotencyKey: `album-${job.id}-${image.sourceVersionId}` } }, update: {},
+      create: { projectId: job.projectId, targetType: 'image', targetId: image.sourceVersionId, provider: 'byteplus', model: job.model, workflow: 'asset_image',
+        input: { prompt: image.prompt, logicalId: image.logicalId, name: image.name, type: image.type, replaceVersionId: image.sourceVersionId, ...(input.useReferenceImage ? { sourceVersionId: image.sourceVersionId } : {}), albumJobId: job.id, project: input.project } as Prisma.InputJsonValue,
+        estimatedCost: 0.018, idempotencyKey: `album-${job.id}-${image.sourceVersionId}` }
+    });
+    if (child.workflow !== 'asset_image' || (child.input as { albumJobId?: string }).albumJobId !== job.id) throw new Error('Idempotency key của ảnh thuộc job khác');
+    if (!['READY', 'REVIEW', 'APPROVED'].includes(child.status)) {
+      await db.generationJob.update({ where: { id: child.id }, data: { status: 'PROCESSING', error: null } });
+      await jobTelemetry.append(job.projectId, 'generation', child.id, 'GENERATING', `Đang tạo ảnh ${index + 1}/${input.images.length}: ${image.fileName}`, 20).catch(() => undefined);
+      try {
+        const result = await processAiStudioJob({ ...child, status: 'PROCESSING' }, db);
+        await db.generationJob.update({ where: { id: child.id }, data: { status: 'READY', result: result as Prisma.InputJsonValue } });
+        await jobTelemetry.append(job.projectId, 'generation', child.id, 'READY', 'Ảnh ứng viên đã sẵn sàng để duyệt', 100).catch(() => undefined);
+      } catch (error) {
+        await db.generationJob.update({ where: { id: child.id }, data: { status: 'FAILED', error: error instanceof Error ? error.message : String(error) } });
+        await jobTelemetry.append(job.projectId, 'generation', child.id, 'FAILED', 'Tạo ảnh thất bại; xem lỗi trong chi tiết job', undefined, 'error').catch(() => undefined);
+        throw error;
+      }
+    }
+    completed++;
+    await db.generationJob.update({ where: { id: job.id }, data: { result: { total: input.images.length, completed, lastFileName: image.fileName } as Prisma.InputJsonValue } });
+    await jobTelemetry.append(job.projectId, 'generation', job.id, 'GENERATING', `Đã tạo ${completed}/${input.images.length}: ${image.fileName}`, Math.round(100 * completed / input.images.length)).catch(() => undefined);
+  }
+  return { total: input.images.length, completed, childStatus: 'READY' };
+}
 async function run(jobId: string) {
   const job = await db.generationJob.findUnique({ where: { id: jobId } }); if (!job) throw new Error('Generation job not found');
   if (['APPROVED', 'READY', 'REVIEW', 'REJECTED'].includes(job.status)) return;
@@ -17,6 +49,12 @@ async function run(jobId: string) {
   const log = (stage: string, message: string, progress?: number, level: 'info' | 'error' = 'info') => jobTelemetry.append(job.projectId, 'generation', job.id, stage, message, progress, level);
   await log('PROCESSING', `Bắt đầu ${job.workflow} bằng ${job.provider}`, 5);
   try {
+    if (job.workflow === 'asset_album') {
+      const result = await runAlbum(job);
+      await db.generationJob.update({ where: { id: jobId }, data: { status: 'READY', result: result as Prisma.InputJsonValue } });
+      await log('READY', 'Bộ ảnh đã tạo xong; chọn đưa vào Review Inbox', 100);
+      return;
+    }
     if (job.workflow === 'film_plan' || job.workflow === 'asset_image') {
       await log('GENERATING', job.workflow === 'film_plan' ? 'Đang tạo bản nháp kịch bản' : 'Đang tạo ảnh ứng viên', 20);
       const result = await processAiStudioJob(job, db);
