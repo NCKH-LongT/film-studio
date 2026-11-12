@@ -27,6 +27,7 @@ export default function Home() {
   const [selected, setSelected] = useState<Project | null>(null);
   const [batches, setBatches] = useState<Batch[]>([]);
   const [assets, setAssets] = useState<Asset[]>([]);
+  const [imageSeed, setImageSeed] = useState<{ projectId: string; logicalId: string; name: string; type: string; prompt: string; sourceVersionId: string } | null>(null);
   const [tab, setTab] = useState<MainTab>('overview');
   const [deleteTarget, setDeleteTarget] = useState<Project | null>(null);
   const [error, setError] = useState('');
@@ -121,9 +122,9 @@ export default function Home() {
             {role === 'OWNER' && <BridgePanel workspaceId={selected.workspaceId} projectId={selected.id} />}
           </>}
           {tab === 'imports' && <ReviewInboxPanel key={selected.id} projectId={selected.id} batches={batches} canReview={canReview} canEdit={canEdit} onChanged={() => loadProject(selected.id)} />}
-          {tab === 'assets' && <AssetLibrary assets={assets} onAdd={() => setTab('imports')} />}
+          {tab === 'assets' && <AssetLibrary assets={assets} onAdd={() => setTab('imports')} onRegenerate={canEdit ? (asset, version) => { setImageSeed({ projectId: selected.id, logicalId: asset.logicalId, name: asset.name, type: asset.type, prompt: String(version.metadata?.prompt || version.markdown || asset.name).slice(0, 2000), sourceVersionId: version.id }); setTab('ai'); } : undefined} />}
           {tab === 'script' && <ScriptStudio projectId={selected.id} assets={assets} canReview={canReview} canEdit={canEdit} />}
-          {tab === 'ai' && <AiStudioPanel projectId={selected.id} brief={selected} onPlanApplied={async () => { await loadProject(selected.id); setTab('script'); }} onImageReadyForReview={async () => { await loadProject(selected.id); setTab('imports'); }} />}
+          {tab === 'ai' && <AiStudioPanel projectId={selected.id} brief={selected} imageSeed={imageSeed?.projectId === selected.id ? imageSeed : null} onPlanApplied={async () => { await loadProject(selected.id); setTab('script'); }} onImageReadyForReview={async () => { await loadProject(selected.id); setTab('imports'); }} />}
           {tab === 'timeline' && <TimelineStudio projectId={selected.id} />}
           {tab === 'jobs' && <JobMonitorPanel key={selected.id} projectId={selected.id} />}
         </>}

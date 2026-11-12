@@ -17,10 +17,10 @@ const planRequest = z.object({
   instruction: z.string().trim().min(1).max(2000), idempotencyKey: z.string().min(8)
 });
 const imageRequest = z.object({
-  provider: z.literal('mock'), model: z.literal('mock-image'),
+  provider: z.enum(['mock', 'byteplus']), model: z.string(),
   prompt: z.string().trim().min(1).max(2000), logicalId: z.string().regex(/^[A-Za-z0-9_-]{2,80}$/),
   name: z.string().trim().min(1).max(120), type: z.enum(['CHARACTER','PROP','LOCATION','COSTUME','IMAGE']),
-  idempotencyKey: z.string().min(8)
+  sourceVersionId: z.string().optional(), confirmPaid: z.boolean().optional(), idempotencyKey: z.string().min(8)
 });
 
 @Injectable()
@@ -94,12 +94,18 @@ export class AiStudioService {
   async createImage(userId: string, projectId: string, raw: unknown) {
     const project = await this.studio.project(userId, projectId, 'EDITOR');
     const b = imageRequest.parse(raw);
+    if (b.provider === 'mock' && (b.model !== 'mock-image' || b.sourceVersionId) || b.provider === 'byteplus' && b.model !== 'dola-seedream-5-0-flash-260915') throw new BadRequestException('Model tạo ảnh không được hỗ trợ');
+    if (b.provider === 'byteplus' && (process.env.ENABLE_PAID_PROVIDERS !== 'true' || !process.env.BYTEPLUS_API_KEY || b.confirmPaid !== true)) throw new BadRequestException('Cần bật provider có phí, cấu hình BYTEPLUS_API_KEY và xác nhận phí');
+    if (b.sourceVersionId) {
+      const version = await this.db.assetVersion.findUnique({ where: { id: b.sourceVersionId }, include: { asset: true } });
+      if (!version || version.asset.projectId !== projectId || version.asset.logicalId !== b.logicalId || version.asset.type !== b.type || !version.storageKey) throw new BadRequestException('Ảnh gốc phải thuộc đúng nhân vật và dự án');
+    }
     const job = await this.db.generationJob.upsert({ where: { projectId_idempotencyKey: { projectId, idempotencyKey: b.idempotencyKey } }, update: {}, create: {
       projectId, targetType: 'image', targetId: projectId, provider: b.provider, model: b.model, workflow: 'asset_image',
-      input: { prompt: b.prompt, logicalId: b.logicalId, name: b.name, type: b.type, project: { name: project.name, genre: project.genre, visualStyle: project.visualStyle, aspectRatio: project.aspectRatio } } as Prisma.InputJsonValue,
-      idempotencyKey: b.idempotencyKey, ...(b.provider === 'mock' ? { estimatedCost: 0 } : {})
+      input: { prompt: b.prompt, logicalId: b.logicalId, name: b.name, type: b.type, ...(b.sourceVersionId ? { sourceVersionId: b.sourceVersionId } : {}), project: { name: project.name, genre: project.genre, visualStyle: project.visualStyle, aspectRatio: project.aspectRatio } } as Prisma.InputJsonValue,
+      idempotencyKey: b.idempotencyKey, estimatedCost: b.provider === 'mock' ? 0 : 0.018
     } });
-    if (job.workflow !== 'asset_image') throw new ConflictException('Idempotency key belongs to another workflow');
+    if (job.workflow !== 'asset_image' || job.provider !== b.provider || job.model !== b.model || (job.input as { logicalId?: string }).logicalId !== b.logicalId) throw new ConflictException('Idempotency key belongs to another workflow');
     await this.enqueue(job.id, b.provider); return job;
   }
   async imageObject(userId: string, id: string) {

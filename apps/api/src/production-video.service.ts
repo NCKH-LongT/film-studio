@@ -37,15 +37,15 @@ export class ProductionVideoService {
     const availableFrameIds = new Set(frameVersions.map(version => version.id));
     const firstFrame = shot.frames.find(frame => frame.role === 'first' && frame.status === 'READY' && availableFrameIds.has(frame.assetVersionId));
     const lastFrame = shot.frames.find(frame => frame.role === 'last' && frame.status === 'READY' && availableFrameIds.has(frame.assetVersionId));
-    const missingPrerequisites = [...missingReferences];
+    const bytePlusModel = selectedModel || configuredModel || bytePlusVideoModels[0].id;
+    const bytePlusCapabilities = bytePlusVideoCapabilities(bytePlusModel);
+    const missingPrerequisites = provider === 'seedance' && bytePlusCapabilities?.imageMode === 'first_frame' ? [] : [...missingReferences];
     const approvedScript = shot.scene.episode.versions[0];
     if (!approvedScript) missingPrerequisites.push('phiên bản kịch bản tập đã duyệt');
     if (shot.status === 'STALE') missingPrerequisites.push('shot đang STALE; cập nhật nguồn trước khi dựng');
     const imageIds = [...new Set(attachments.map(item => item.assetVersionId).filter((id): id is string => !!id))];
     const primaryImageId = firstFrame?.assetVersionId || imageIds[0] || null;
     if (!primaryImageId) missingPrerequisites.push('ảnh đầu hoặc first frame đã duyệt cho shot');
-    const bytePlusModel = selectedModel || configuredModel || bytePlusVideoModels[0].id;
-    const bytePlusCapabilities = bytePlusVideoCapabilities(bytePlusModel);
     const maxSeedanceImages = bytePlusCapabilities?.maxImages || 9;
     const requestedDuration = typeof shotContent.durationSec === 'number' && Number.isFinite(shotContent.durationSec) ? shotContent.durationSec : 5;
     const durationSec = overrides?.durationSec ?? Math.max(provider === 'viggle' ? 5 : provider === 'seedance' ? 4 : 3, Math.min(provider === 'seedance' ? bytePlusCapabilities?.maxDurationSec || 15 : 15, Math.round(requestedDuration)));
@@ -61,7 +61,7 @@ export class ProductionVideoService {
     const configured = provider === 'kling' ? !!process.env.KLING_API_KEY : provider === 'viggle' ? !!process.env.VIGGLE_API_KEY : !!(process.env.BYTEPLUS_API_KEY || process.env.SEEDANCE_API_KEY) && !!bytePlusCapabilities;
     const paidEnabled = process.env.ENABLE_PAID_PROVIDERS === 'true';
     const balancedImageIds = [...new Set(['character', 'prop', 'background', 'effect'].flatMap(role => attachments.filter(item => item.role === role && item.assetVersionId).slice(0, 1).map(item => item.assetVersionId!)).concat(imageIds))];
-    const submissionImageIds = provider === 'kling' ? primaryImageId ? [primaryImageId] : [] : provider === 'viggle' ? balancedImageIds.length ? balancedImageIds.slice(0, 4) : primaryImageId ? [primaryImageId] : [] : balancedImageIds.length ? balancedImageIds.slice(0, maxSeedanceImages) : primaryImageId ? [primaryImageId] : [];
-    return { provider, ...guides[provider], projectId: project.id, sceneId: shot.sceneId, shotId, scriptVersionId: approvedScript?.id || null, durationSec, aspectRatio, providerModel: provider === 'seedance' ? bytePlusModel : provider === 'kling' ? 'kling-3.0' : 'viggle-h3', prompt, attachments, firstFrameAssetVersionId: firstFrame?.assetVersionId || null, lastFrameAssetVersionId: lastFrame?.assetVersionId || null, submissionImageIds, availableImageIds: [...new Set([...imageIds, ...(firstFrame ? [firstFrame.assetVersionId] : [])])], maxReferenceImages: provider === 'viggle' ? 4 : provider === 'seedance' ? maxSeedanceImages : 1, missingPrerequisites: [...new Set(missingPrerequisites)], readyForManualHandoff: !missingPrerequisites.length, automaticSubmissionAvailable: configured && paidEnabled && !missingPrerequisites.length, providerConfigured: configured, paidEnabled };
+    const submissionImageIds = provider === 'kling' || provider === 'seedance' && bytePlusCapabilities?.imageMode === 'first_frame' ? primaryImageId ? [primaryImageId] : [] : provider === 'viggle' ? balancedImageIds.length ? balancedImageIds.slice(0, 4) : primaryImageId ? [primaryImageId] : [] : balancedImageIds.length ? balancedImageIds.slice(0, maxSeedanceImages) : primaryImageId ? [primaryImageId] : [];
+    return { provider, ...guides[provider], projectId: project.id, sceneId: shot.sceneId, shotId, scriptVersionId: approvedScript?.id || null, durationSec, aspectRatio, providerModel: provider === 'seedance' ? bytePlusModel : provider === 'kling' ? 'kling-3.0' : 'viggle-h3', prompt, attachments, firstFrameAssetVersionId: firstFrame?.assetVersionId || null, lastFrameAssetVersionId: lastFrame?.assetVersionId || null, submissionImageIds, availableImageIds: [...new Set([...imageIds, ...shot.scene.links.filter(link => link.assetVersion.storageKey).map(link => link.assetVersionId), ...(firstFrame ? [firstFrame.assetVersionId] : [])])], maxReferenceImages: provider === 'viggle' ? 4 : provider === 'seedance' ? maxSeedanceImages : 1, missingPrerequisites: [...new Set(missingPrerequisites)], readyForManualHandoff: !missingPrerequisites.length, automaticSubmissionAvailable: configured && paidEnabled && !missingPrerequisites.length, providerConfigured: configured, paidEnabled };
   }
 }

@@ -19,7 +19,7 @@ async function run(jobId: string) {
   try {
     if (job.workflow === 'film_plan' || job.workflow === 'asset_image') {
       await log('GENERATING', job.workflow === 'film_plan' ? 'Đang tạo bản nháp kịch bản' : 'Đang tạo ảnh ứng viên', 20);
-      const result = await processAiStudioJob(job);
+      const result = await processAiStudioJob(job, db);
       await db.generationJob.update({ where: { id: jobId }, data: { status: 'READY', result: result as Prisma.InputJsonValue } });
       await log('READY', 'Đã tạo xong; chờ người dùng duyệt kết quả', 100);
       return;

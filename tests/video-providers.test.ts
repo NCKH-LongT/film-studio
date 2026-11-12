@@ -79,6 +79,28 @@ describe('paid video provider adapters', () => {
     expect(bytePlusVideoCapabilities('other-model')).toBeNull();
   });
 
+  it.each(['seedance-1-0-pro-fast-251015', 'seedance-1-0-pro-250528'])('sends one first frame to %s without unsupported audio settings', async model => {
+    vi.useFakeTimers();
+    process.env.ENABLE_PAID_PROVIDERS = 'true'; process.env.BYTEPLUS_API_KEY = 'byteplus-test-key';
+    const fetchMock = vi.fn().mockResolvedValueOnce({ ok: true, json: async () => ({ id: 'sd-10' }) }).mockResolvedValueOnce({ ok: true, json: async () => ({ status: 'succeeded', content: { video_url: 'https://example.com/shot.mp4' } }) });
+    vi.stubGlobal('fetch', fetchMock);
+    const result = generatePaidVideo({ provider: 'seedance', model, prompt: 'One slow action', durationSec: 5, aspectRatio: '16:9', options: { provider: 'seedance', durationSec: 5, resolution: '720p', aspectRatio: '16:9', generateAudio: false, watermark: false }, jobId: 'job-10', images: [image], trustedImageUrls: ['https://example.com/original-seedream.png'], onSubmitted: async () => {}, onProgress: async () => {} });
+    await vi.advanceTimersByTimeAsync(5000);
+    await expect(result).resolves.toMatchObject({ providerJobId: 'sd-10' });
+    const body = JSON.parse(fetchMock.mock.calls[0][1].body);
+    expect(body.content[1]).toMatchObject({ role: 'first_frame', image_url: { url: 'https://example.com/original-seedream.png' } });
+    expect(body.generate_audio).toBeUndefined();
+    expect(body.omni_reference_task_type).toBeUndefined();
+    expect(bytePlusVideoCapabilities(model)).toMatchObject({ imageMode: 'first_frame', maxImages: 1, maxDurationSec: 12 });
+  });
+
+  it('rejects multiple images for Seedance 1.0 before contacting ModelArk', async () => {
+    process.env.ENABLE_PAID_PROVIDERS = 'true'; process.env.BYTEPLUS_API_KEY = 'byteplus-test-key';
+    const fetchMock = vi.fn(); vi.stubGlobal('fetch', fetchMock);
+    await expect(generatePaidVideo({ provider: 'seedance', model: 'seedance-1-0-pro-fast-251015', prompt: 'A scene', durationSec: 5, aspectRatio: '16:9', options: { provider: 'seedance', durationSec: 5, resolution: '720p', aspectRatio: '16:9', generateAudio: false, watermark: false }, jobId: 'job-10-extra', images: [image, image], onSubmitted: async () => {}, onProgress: async () => {} })).rejects.toThrow('Tối đa 1 ảnh');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it('maps ModelArk content positions to the submitted reference image order', () => {
     expect(seedanceRejectedImageIndexes("The input image 'content[1]' 'content[4]' 'content[5]' 'content[7]' may contain real person")).toEqual([1, 4, 5, 7]);
     expect(seedanceRejectedImageIndexes('Provider HTTP 400: invalid resolution at content[1]')).toEqual([]);

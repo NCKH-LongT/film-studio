@@ -31,8 +31,8 @@ export class VideoService {
     if(pack && (!pack.providerConfigured || pack.missingPrerequisites.length))throw new BadRequestException(!pack.providerConfigured ? 'Provider API key/model chưa cấu hình' : `Thiếu điều kiện: ${pack.missingPrerequisites.join(', ')}`);
     const selectedImages = pack ? b.imageVersionIds ?? pack.submissionImageIds : [];
     if(pack) {
-      const mode = options?.provider === 'viggle' ? options.imageMode : options?.provider === 'kling' ? 'first_frame' : 'references';
-      const allowed = mode === 'references' && pack.attachments.some(item => item.assetVersionId) ? pack.attachments.map(item => item.assetVersionId).filter((id): id is string => !!id) : pack.availableImageIds;
+      const mode = options?.provider === 'viggle' ? options.imageMode : options?.provider === 'kling' || options?.provider === 'seedance' && bytePlusCapabilities?.imageMode === 'first_frame' ? 'first_frame' : 'references';
+      const allowed = pack.availableImageIds;
       const maximum = options?.provider === 'viggle' ? mode === 'references' ? 4 : 1 : pack.maxReferenceImages;
       if(!Array.isArray(selectedImages)||!selectedImages.length||selectedImages.length>maximum||new Set(selectedImages).size!==selectedImages.length||selectedImages.some(id=>typeof id!=='string'||!allowed.includes(id)))throw new BadRequestException(`Chọn 1–${maximum} ảnh đã ghim cho shot và đúng chế độ provider`);
       if(typeof b.prompt!=='string'||!b.prompt.trim()||b.prompt.length>2500)throw new BadRequestException('Prompt video phải có 1–2500 ký tự');
@@ -43,10 +43,10 @@ export class VideoService {
     const last=await this.db.shotFrame.findUnique({where:{shotId_role:{shotId,role:'last'}}});
     const projectId=shot.scene.episode.projectId;
     const model=pack ? pack.providerModel : b.model!;
-    const mappedImages = pack ? selectedImages.map((id,index) => { const ref=pack.attachments.find(item=>item.assetVersionId===id);return `[Image ${index+1}] ${ref ? `${ref.role} ${ref.name}, ${ref.variant}, file ${ref.fileName}`.slice(0, 150) : 'approved first frame'}`; }).join('\n') : '';
+    const mappedImages = pack ? selectedImages.map((id,index) => { const ref=pack.attachments.find(item=>item.assetVersionId===id);return `[Image ${index+1}] ${ref ? `${ref.role} ${ref.name}, ${ref.variant}, file ${ref.fileName}`.slice(0, 150) : 'approved pinned scene image'}`; }).join('\n') : '';
     const paidPrompt = pack ? `Uploaded images in order:\n${mappedImages}\n\n${b.prompt!.trim()}`.slice(0,b.provider==='kling'?2500:4000) : '';
     const lastFrameVersionId = pack && (options?.provider==='kling'||options?.provider==='viggle'&&options.imageMode==='first_frame') && selectedImages[0]===pack.firstFrameAssetVersionId ? pack.lastFrameAssetVersionId : null;
-    const input=pack ? {prompt:paidPrompt,durationSec,aspectRatio:pack.aspectRatio,options,firstFrameVersionId:options?.provider==='seedance'||options?.provider==='viggle'&&options.imageMode==='references'?null:selectedImages[0],lastFrameVersionId,imageVersionIds:selectedImages,scriptVersionId:approved.id} : {prompt:b.prompt,durationSec,firstFrameVersionId:first!.assetVersionId,lastFrameVersionId:last?.assetVersionId,scriptVersionId:approved.id};
+    const input=pack ? {prompt:paidPrompt,durationSec,aspectRatio:pack.aspectRatio,options,firstFrameVersionId:options?.provider==='seedance'&&bytePlusCapabilities?.imageMode!=='first_frame'||options?.provider==='viggle'&&options.imageMode==='references'?null:selectedImages[0],lastFrameVersionId:options?.provider==='seedance'?null:lastFrameVersionId,imageVersionIds:selectedImages,scriptVersionId:approved.id} : {prompt:b.prompt,durationSec,firstFrameVersionId:first!.assetVersionId,lastFrameVersionId:last?.assetVersionId,scriptVersionId:approved.id};
     const viggleRate=options?.provider==='viggle'?({ '480p':1,'768p':1,'1080p':2,'2k':3,'4k':5 } as const)[options.resolution]:0;
     const job=await this.db.generationJob.upsert({where:{projectId_idempotencyKey:{projectId,idempotencyKey:b.idempotencyKey}},update:{},create:{projectId,targetType:'video',targetId:shotId,provider:b.provider,model,workflow:pack ? 'provider_image_to_video':'first_last_frame',input:input as Prisma.InputJsonValue,idempotencyKey:b.idempotencyKey,...(options?.provider==='viggle'?{estimatedCost:(durationSec*viggleRate+Number(options.enhance))*0.01}:paid?{}:{estimatedCost:0})}});
     if(job.targetId!==shotId||job.provider!==b.provider||job.model!==model)throw new ConflictException('Idempotency key belongs to another video request');

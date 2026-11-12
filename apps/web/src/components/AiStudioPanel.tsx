@@ -7,28 +7,39 @@ import { TemplateDownloadIcon } from './TemplateDownloadIcon';
 
 type Plan = { title: string; logline: string; synopsis: string; sourceFormat?: string; characterBios?: string; rawScript?: string; episodes: { title: string; scenes: { title: string; action: string; dialogue: string; heading?: string; characters?: string[]; sourceSceneNumber?: string; shots?: { sourceShotNumber: string; imagePrompt: string; motionPrompt: string; referenceFileNames: string[] }[] }[] }[] };
 type Job = { id: string; workflow: string; provider: string; model: string; status: string; error?: string; result?: Plan & { storageKey?: string; text?: string; entryCount?: number; sceneCount?: number }; input: { prompt?: string; logicalId?: string; name?: string } };
+type ImageSeed = { projectId: string; logicalId: string; name: string; type: string; prompt: string; sourceVersionId: string };
 async function call<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
   const response = await fetch(`/api/studio/${path}`, { method, headers: { 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
   const data = await response.json(); if (!response.ok) throw new Error(data.message || `HTTP ${response.status}`); return data;
 }
 
-export function AiStudioPanel({ projectId, brief, onPlanApplied, onImageReadyForReview }: { projectId: string; brief: ProjectBrief; onPlanApplied: () => Promise<void>; onImageReadyForReview: () => Promise<void> }) {
+export function AiStudioPanel({ projectId, brief, imageSeed, onPlanApplied, onImageReadyForReview }: { projectId: string; brief: ProjectBrief; imageSeed?: ImageSeed | null; onPlanApplied: () => Promise<void>; onImageReadyForReview: () => Promise<void> }) {
   const [jobs, setJobs] = useState<Job[]>([]), [error, setError] = useState(''), [busy, setBusy] = useState(false);
   const [planPrompt, setPlanPrompt] = useState('Tạo cốt truyện và ba cảnh mở đầu dựa trên nội dung phim.');
   const [episodeCount, setEpisodeCount] = useState(1), [episodeMinutes, setEpisodeMinutes] = useState(brief.targetDurationMin), [dialogueLanguage, setDialogueLanguage] = useState(brief.language);
   const [scriptText, setScriptText] = useState(''), [scriptStatus, setScriptStatus] = useState('');
   const [imagePrompt, setImagePrompt] = useState(''), [imageId, setImageId] = useState(''), [imageName, setImageName] = useState(''), [imageType, setImageType] = useState('CHARACTER');
+  const [sourceVersionId, setSourceVersionId] = useState(''), [useReferenceImage, setUseReferenceImage] = useState(false), [confirmImageCost, setConfirmImageCost] = useState(false);
   const [catalogRefreshKey, setCatalogRefreshKey] = useState(0);
-  const [view, setView] = useState<'work' | 'production' | 'catalog' | 'byteplus' | 'mock' | 'drafts'>('drafts');
+  const [view, setView] = useState<'work' | 'production' | 'catalog' | 'byteplus' | 'images' | 'mock' | 'drafts'>('drafts');
   const load = useCallback(async () => { try { const all = await call<Job[]>(`projects/${projectId}/jobs`); setJobs(all.filter(job => ['film_plan','asset_image','image_prompt_catalog'].includes(job.workflow))); } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); } }, [projectId]);
   useEffect(() => { void load(); const timer = setInterval(() => void load(), 3000); return () => clearInterval(timer); }, [load]);
   useEffect(() => { setEpisodeCount(1); setEpisodeMinutes(brief.targetDurationMin); setDialogueLanguage(brief.language); setScriptText(''); setScriptStatus(''); }, [projectId]);
+  useEffect(() => { if (imageSeed?.projectId !== projectId) return; setImageId(imageSeed.logicalId); setImageName(imageSeed.name); setImageType(imageSeed.type); setImagePrompt(imageSeed.prompt); setSourceVersionId(imageSeed.sourceVersionId); setUseReferenceImage(false); setConfirmImageCost(false); setView('images'); }, [imageSeed, projectId]);
   async function submit(kind: 'plans'|'images') {
     setBusy(true); setError('');
     try {
       if (kind === 'plans') await call(`projects/${projectId}/ai/plans`, 'POST', { provider: 'mock', model: 'mock-plan', instruction: planPrompt, idempotencyKey: crypto.randomUUID() });
       else await call(`projects/${projectId}/ai/images`, 'POST', { provider: 'mock', model: 'mock-image', prompt: imagePrompt, logicalId: imageId, name: imageName, type: imageType, idempotencyKey: crypto.randomUUID() });
       await load();
+    } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
+    finally { setBusy(false); }
+  }
+  async function generateBytePlusImage() {
+    setBusy(true); setError('');
+    try {
+      await call(`projects/${projectId}/ai/images`, 'POST', { provider: 'byteplus', model: 'dola-seedream-5-0-flash-260915', prompt: imagePrompt, logicalId: imageId, name: imageName, type: imageType, ...(useReferenceImage && sourceVersionId ? { sourceVersionId } : {}), confirmPaid: true, idempotencyKey: crypto.randomUUID() });
+      setConfirmImageCost(false); setView('drafts'); await load();
     } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
     finally { setBusy(false); }
   }
@@ -57,10 +68,19 @@ export function AiStudioPanel({ projectId, brief, onPlanApplied, onImageReadyFor
     finally { setBusy(false); }
   }
   return <div className="ai-studio">
-    <div className="subtabs" role="group" aria-label="Chức năng AI Studio">{([['drafts',`Chờ duyệt (${jobs.filter(job => job.status === 'READY').length})`],['production','Nhập 2 tệp'],['catalog','Prompt ảnh'],['byteplus','Kịch bản BytePlus'],['work','ChatGPT/Work'],['mock','Mock']] as const).map(([key, label]) => <button key={key} type="button" aria-pressed={view === key} className={view === key ? 'active' : ''} onClick={() => setView(key)}>{label}</button>)}</div>
+    <div className="subtabs" role="group" aria-label="Chức năng AI Studio">{([['drafts',`Chờ duyệt (${jobs.filter(job => job.status === 'READY').length})`],['images','Tạo ảnh Seedream'],['production','Nhập 2 tệp'],['catalog','Prompt ảnh'],['byteplus','Kịch bản BytePlus'],['work','ChatGPT/Work'],['mock','Mock']] as const).map(([key, label]) => <button key={key} type="button" aria-pressed={view === key} className={view === key ? 'active' : ''} onClick={() => setView(key)}>{label}</button>)}</div>
     {view === 'work' && <div className="panel"><p className="eyebrow">MCP STUDIO</p><h2>Sáng tác trong ChatGPT/Work</h2><p>Kết nối Film Studio MCP trong ChatGPT/Work, gọi <code>film_open_studio</code> để mở giao diện dự án ngay trong hội thoại. Kịch bản BytePlus gửi bằng <code>film_submit_byteplus_script</code>; bộ prompt ảnh C/P/B/F gửi bằng <code>film_submit_image_prompt_catalog</code>. Cả hai chờ bạn duyệt trong AI Studio. Sau đó dùng <code>film_queue_drive_import</code> để tải ảnh thật từ Drive vào Review Inbox.</p><div className="inline-form"><a className="outline" href="https://chatgpt.com/" target="_blank" rel="noopener noreferrer">Mở ChatGPT ↗</a><TemplateDownloadIcon href="/templates/image-generation-work-sample.md" label="Tải prompt tạo ảnh" /><TemplateDownloadIcon href="/templates/script-audit-work-sample.md" label="Tải prompt kiểm tra kịch bản" /></div><p className="muted">Trong Work có thể gọi <code>film_get_prompt_template</code> để lấy cùng nội dung mẫu. Quyền ghi Drive phụ thuộc kết nối Google Drive.</p></div>}
     {view === 'production' && <ProductionIntakePanel projectId={projectId} onImported={onPlanApplied} />}
     {view === 'catalog' && <ImagePromptCatalogPanel key={`${projectId}-${catalogRefreshKey}`} projectId={projectId} onDraftReady={onImageReadyForReview} />}
+    {view === 'images' && <section className="panel ai-form"><p className="eyebrow">BYTEPLUS · SEEDREAM</p><h3>Tạo lại ảnh nhân vật</h3><p>Dùng Seedream 5.0 Flash để tạo một ảnh PNG. Giá tham khảo $0.018/ảnh theo <a href="https://docs.byteplus.com/en/docs/modelark/model-pricing" target="_blank" rel="noopener noreferrer">bảng giá BytePlus ↗</a>; giá thực tế phụ thuộc tài khoản. Kết quả vào Chờ duyệt, sau đó Review Inbox và Asset Library.</p>
+      <label>Prompt ảnh<textarea value={imagePrompt} maxLength={2000} rows={6} onChange={event => { setImagePrompt(event.target.value); setConfirmImageCost(false); }} placeholder="Mô tả rõ ngoại hình, trang phục, phong cách, góc máy của nhân vật..." /></label>
+      <div className="brief-two"><label>Asset ID<input value={imageId} maxLength={80} onChange={event => setImageId(event.target.value)} placeholder="C01 hoặc CHAR_HERO_001" /></label><label>Tên nhân vật<input value={imageName} maxLength={120} onChange={event => setImageName(event.target.value)} placeholder="Tên nhân vật" /></label></div>
+      <label>Loại asset<select value={imageType} onChange={event => setImageType(event.target.value)}><option value="CHARACTER">Nhân vật</option><option value="PROP">Props</option><option value="LOCATION">Bối cảnh</option><option value="COSTUME">Trang phục</option><option value="IMAGE">Ảnh khác</option></select></label>
+      {sourceVersionId && <label className="paid-confirm"><input type="checkbox" checked={useReferenceImage} onChange={event => { setUseReferenceImage(event.target.checked); setConfirmImageCost(false); }} /> Dùng ảnh cũ làm tham chiếu để giữ ngoại hình</label>}
+      <p className="muted">Chế độ chỉ dùng prompt tạo ảnh gốc từ ModelArk có thể được Seedance nhận diện là đầu ra tin cậy trong cùng tài khoản. Dùng ảnh cũ làm tham chiếu giúp giữ ngoại hình nhưng kết quả image-to-image không thuộc nhóm text-to-image tin cậy của ModelArk. Không có chế độ nào bảo đảm vượt kiểm duyệt.</p>
+      <label className="paid-confirm"><input type="checkbox" checked={confirmImageCost} onChange={event => setConfirmImageCost(event.target.checked)} /> Tôi xác nhận tạo 1 ảnh có thể phát sinh phí.</label>
+      <button className="primary" type="button" disabled={busy || !confirmImageCost || !imagePrompt.trim() || !imageId.trim() || !imageName.trim()} onClick={() => void generateBytePlusImage()}>Tạo ảnh ứng viên bằng Seedream Flash</button>
+    </section>}
     {view === 'byteplus' && <section className="panel ai-form"><p className="eyebrow">KỊCH BẢN</p><h3>Mẫu BytePlus từ tài liệu tham chiếu</h3><p>Điền lựa chọn sản xuất, sao chép prompt sang ChatGPT, rồi gửi văn bản trả về làm bản nháp. MCP đã kết nối có thể gửi trực tiếp. Hệ thống kiểm tra số cảnh, heading, nhân vật, hành động và thoại trước khi cho duyệt.</p>
       <div className="brief-two"><label>Số tập<input type="number" min={1} max={24} value={episodeCount} onChange={event => setEpisodeCount(Number(event.target.value))} /></label><label>Phút mỗi tập<input type="number" min={1} max={600} value={episodeMinutes} onChange={event => setEpisodeMinutes(Number(event.target.value))} /></label></div>
       <label>Ngôn ngữ lời thoại<input value={dialogueLanguage} maxLength={40} onChange={event => setDialogueLanguage(event.target.value)} /></label>

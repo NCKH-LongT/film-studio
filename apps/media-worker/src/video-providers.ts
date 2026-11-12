@@ -2,7 +2,7 @@ import { lookup } from 'node:dns/promises';
 import { bytePlusVideoCapabilities, paidVideoOptionsSchema, type PaidVideoOptions } from '@film/schemas';
 
 export type PaidProvider = 'viggle' | 'kling' | 'seedance';
-export type ProviderInput = { provider: PaidProvider; model: string; prompt: string; durationSec: number; aspectRatio: string; options?: PaidVideoOptions; jobId: string; images: Buffer[]; lastFrame?: Buffer | null; existingTaskId?: string | null; onSubmitted: (id: string) => Promise<void>; onProgress: (message: string, progress: number) => Promise<void> };
+export type ProviderInput = { provider: PaidProvider; model: string; prompt: string; durationSec: number; aspectRatio: string; options?: PaidVideoOptions; jobId: string; images: Buffer[]; trustedImageUrls?: (string | null)[]; lastFrame?: Buffer | null; existingTaskId?: string | null; onSubmitted: (id: string) => Promise<void>; onProgress: (message: string, progress: number) => Promise<void> };
 
 function imageMime(bytes: Buffer) {
   if (bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) return 'image/png';
@@ -77,11 +77,11 @@ export async function generatePaidVideo(input: ProviderInput): Promise<{ url: st
       taskId = String(response.data?.id || '');
     } else {
       const capabilities = bytePlusVideoCapabilities(input.model);
-      if (!capabilities) throw new Error('BYTEPLUS_MODEL phải là model Dreamina Seedance 2.0/2.5 hỗ trợ reference_image');
+      if (!capabilities) throw new Error('BYTEPLUS_MODEL chưa được hỗ trợ trong Film Studio');
       if (input.images.length > capabilities.maxImages) throw new Error(`Tối đa ${capabilities.maxImages} ảnh tham chiếu cho model BytePlus này`);
       if (options.durationSec > capabilities.maxDurationSec || !capabilities.resolutions.some(resolution => resolution === options.resolution) || options.seed !== undefined && !capabilities.supportsSeed) throw new Error('Thông số không được model BytePlus hỗ trợ');
-      const content = [{ type: 'text', text: input.prompt.slice(0, 4000) }, ...input.images.map(image => ({ type: 'image_url', image_url: { url: `data:${imageMime(image)};base64,${image.toString('base64')}` }, role: 'reference_image' }))];
-      const response = await jsonRequest('https://ark.ap-southeast.bytepluses.com/api/v3/contents/generations/tasks', key, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model: input.model, content, duration: options.durationSec, resolution: options.resolution, ratio: options.aspectRatio, generate_audio: options.generateAudio, watermark: options.watermark, ...(capabilities.supportsTaskType ? { omni_reference_task_type: 'reference' } : {}), ...(options.seed !== undefined ? { seed: options.seed } : {}) }) });
+      const content = [{ type: 'text', text: input.prompt.slice(0, 4000) }, ...input.images.map((image, index) => ({ type: 'image_url', image_url: { url: input.trustedImageUrls?.[index] || `data:${imageMime(image)};base64,${image.toString('base64')}` }, role: capabilities.imageMode === 'first_frame' ? 'first_frame' : 'reference_image' }))];
+      const response = await jsonRequest('https://ark.ap-southeast.bytepluses.com/api/v3/contents/generations/tasks', key, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model: input.model, content, duration: options.durationSec, resolution: options.resolution, ratio: options.aspectRatio, ...(capabilities.supportsAudio ? { generate_audio: options.generateAudio } : {}), watermark: options.watermark, ...(capabilities.supportsTaskType ? { omni_reference_task_type: 'reference' } : {}), ...(options.seed !== undefined ? { seed: options.seed } : {}) }) });
       taskId = String(response.id || '');
     }
     if (!taskId) throw new Error('Provider không trả task ID');

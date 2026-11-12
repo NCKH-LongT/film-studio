@@ -36,8 +36,19 @@ async function generate(jobId: string) {
       const byId=new Map(versions.filter(version=>version.asset.projectId===job.projectId&&version.storageKey).map(version=>[version.id,version.storageKey!]));
       if(ids.some(id=>!byId.has(id)))throw new Error('Ảnh tham chiếu không còn trong dự án');
       const images=await Promise.all(ids.map(id=>download(byId.get(id)!)));
+      const candidateJobs = await db.generationJob.findMany({where:{id:{in:versions.map(version=>(version.metadata as {generationJobId?:string})?.generationJobId).filter((id):id is string=>!!id)},projectId:job.projectId,workflow:'asset_image',provider:'byteplus'}});
+      const candidateById = new Map(candidateJobs.map(candidate=>[candidate.id,candidate]));
+      const trustedImageUrls=ids.map(id=>{
+        const version=versions.find(item=>item.id===id);
+        const sourceId=(version?.metadata as {generationJobId?:string}|null)?.generationJobId;
+        const sourceJob=sourceId?candidateById.get(sourceId):undefined;
+        const result=sourceJob?.result as {originalUrl?:string;originalCreatedAt?:string;trustedTextToImage?:boolean;sha256?:string}|undefined;
+        const age=result?.originalCreatedAt?Date.now()-Date.parse(result.originalCreatedAt):Infinity;
+        return sourceJob?.model==='dola-seedream-5-0-flash-260915'&&result?.trustedTextToImage&&result.sha256===version?.sha256&&result.originalUrl?.startsWith('https://')&&age>=0&&age<23*3600*1000?result.originalUrl:null;
+      });
       const lastFrame=job.provider!=='seedance'&&input.lastFrameVersionId&&byId.has(input.lastFrameVersionId)?await download(byId.get(input.lastFrameVersionId)!):null;
-      const result=await generatePaidVideo({provider:job.provider as PaidProvider,model:job.model,prompt:input.prompt,durationSec:input.durationSec,aspectRatio:input.aspectRatio||'16:9',options:input.options,jobId:job.id,images,lastFrame,existingTaskId:job.providerJobId,onSubmitted:async id=>{await db.generationJob.update({where:{id:jobId},data:{providerJobId:id}});await log('SUBMITTED',`Provider đã nhận job ${id}`,25);},onProgress:async(message,progress)=>log('PROCESSING',message,progress)});
+      if(job.provider==='seedance'&&trustedImageUrls.some(Boolean)) await log('GENERATING',`Gửi ${trustedImageUrls.filter(Boolean).length} URL ảnh gốc Seedream tới ModelArk; các ảnh khác gửi Base64`,20);
+      const result=await generatePaidVideo({provider:job.provider as PaidProvider,model:job.model,prompt:input.prompt,durationSec:input.durationSec,aspectRatio:input.aspectRatio||'16:9',options:input.options,jobId:job.id,images,trustedImageUrls:job.provider==='seedance'?trustedImageUrls:undefined,lastFrame,existingTaskId:job.providerJobId,onSubmitted:async id=>{await db.generationJob.update({where:{id:jobId},data:{providerJobId:id}});await log('SUBMITTED',`Provider đã nhận job ${id}`,25);},onProgress:async(message,progress)=>log('PROCESSING',message,progress)});
       actualCost=result.actualCost;
       await log('DOWNLOADING','Đang tải video từ provider',75);
       await writeFile(output,await downloadProviderVideo(result.url));

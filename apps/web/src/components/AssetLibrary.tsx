@@ -16,7 +16,7 @@ const imageUrl = (version: AssetVersion) => `/api/studio/assets/versions/${versi
 function meta(version: AssetVersion, key: string) { const value = version.metadata?.[key]; return typeof value === 'string' || typeof value === 'number' ? String(value) : ''; }
 function usage(version: AssetVersion) { return version.episodes?.length ? version.episodes.map(episode => `Tập ${episode.number}: ${episode.title}`).join(', ') : 'Chưa liên kết với tập phim'; }
 
-export function AssetLibrary({ assets, onAdd }: { assets: Asset[]; onAdd: () => void }) {
+export function AssetLibrary({ assets, onAdd, onRegenerate }: { assets: Asset[]; onAdd: () => void; onRegenerate?: (asset: Asset, version: AssetVersion) => void }) {
   const [selected, setSelected] = useState<{ asset: Asset; version: AssetVersion } | null>(null);
   useEffect(() => {
     if (!selected) return;
@@ -51,6 +51,7 @@ export function AssetLibrary({ assets, onAdd }: { assets: Asset[]; onAdd: () => 
           <small>{selected.asset.type} · Version {selected.version.versionNo}</small>
           <h2>{meta(selected.version, 'imageName') || selected.asset.name}</h2>
           <p><strong>Bộ ảnh:</strong> {selected.asset.name}</p>
+          {selected.asset.type === 'CHARACTER' && onRegenerate && <button className="outline" type="button" onClick={() => { onRegenerate(selected.asset, selected.version); setSelected(null); }}>Tạo lại ảnh nhân vật bằng Seedream</button>}
           {meta(selected.version, 'catalogCode') && <p><strong>Mã prompt:</strong> {meta(selected.version, 'catalogCode')}</p>}
           {meta(selected.version, 'variant') && <p><strong>Biến thể:</strong> {meta(selected.version, 'variant')}{meta(selected.version, 'versionTag') ? ` · ${meta(selected.version, 'versionTag')}` : ''}</p>}
           <p><strong>Tập phim đang dùng:</strong> {usage(selected.version)}</p>
