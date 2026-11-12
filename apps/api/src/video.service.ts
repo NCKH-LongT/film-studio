@@ -6,7 +6,7 @@ import { Db } from './db';
 import { StudioService } from './studio.service';
 import { ProductionVideoService } from './production-video.service';
 import { jobTelemetry } from '@film/job-telemetry';
-import { bytePlusVideoCapabilities, paidVideoOptionsSchema } from '@film/schemas';
+import { bytePlusVideoCapabilities, bytePlusVideoModels, paidVideoOptionsSchema } from '@film/schemas';
 
 @Injectable()
 export class VideoService {
@@ -23,11 +23,11 @@ export class VideoService {
     const parsedOptions = paid ? paidVideoOptionsSchema.safeParse(b.options) : null;
     if(paid && (!parsedOptions?.success || parsedOptions.data.provider!==b.provider))throw new BadRequestException('Tùy chọn video không hợp lệ hoặc không khớp provider');
     const options = parsedOptions?.success ? parsedOptions.data : null;
-    const bytePlusModel = process.env.BYTEPLUS_MODEL || process.env.SEEDANCE_MODEL || '';
+    const bytePlusModel = b.provider==='seedance' ? b.model || process.env.BYTEPLUS_MODEL || process.env.SEEDANCE_MODEL || bytePlusVideoModels[0].id : '';
     const bytePlusCapabilities = bytePlusVideoCapabilities(bytePlusModel);
     if(options?.provider==='seedance' && (!bytePlusCapabilities || options.durationSec>bytePlusCapabilities.maxDurationSec || !bytePlusCapabilities.resolutions.some(resolution=>resolution===options.resolution)))throw new BadRequestException('Model BytePlus không hỗ trợ thời lượng hoặc độ phân giải đã chọn');
     if(options?.provider==='seedance' && options.seed!==undefined && !bytePlusCapabilities?.supportsSeed)throw new BadRequestException('Seed chỉ hỗ trợ Seedance 2.5 trong luồng này');
-    const pack = paid ? await this.production.compose(userId,shotId,b.provider,{durationSec:options!.durationSec,aspectRatio:'aspectRatio' in options! ? options.aspectRatio : undefined}) : null;
+    const pack = paid ? await this.production.compose(userId,shotId,b.provider,{durationSec:options!.durationSec,aspectRatio:'aspectRatio' in options! ? options.aspectRatio : undefined},b.provider==='seedance' ? bytePlusModel : undefined) : null;
     if(pack && (!pack.providerConfigured || pack.missingPrerequisites.length))throw new BadRequestException(!pack.providerConfigured ? 'Provider API key/model chưa cấu hình' : `Thiếu điều kiện: ${pack.missingPrerequisites.join(', ')}`);
     const selectedImages = pack ? b.imageVersionIds ?? pack.submissionImageIds : [];
     if(pack) {
@@ -49,7 +49,7 @@ export class VideoService {
     const input=pack ? {prompt:paidPrompt,durationSec,aspectRatio:pack.aspectRatio,options,firstFrameVersionId:options?.provider==='seedance'||options?.provider==='viggle'&&options.imageMode==='references'?null:selectedImages[0],lastFrameVersionId,imageVersionIds:selectedImages,scriptVersionId:approved.id} : {prompt:b.prompt,durationSec,firstFrameVersionId:first!.assetVersionId,lastFrameVersionId:last?.assetVersionId,scriptVersionId:approved.id};
     const viggleRate=options?.provider==='viggle'?({ '480p':1,'768p':1,'1080p':2,'2k':3,'4k':5 } as const)[options.resolution]:0;
     const job=await this.db.generationJob.upsert({where:{projectId_idempotencyKey:{projectId,idempotencyKey:b.idempotencyKey}},update:{},create:{projectId,targetType:'video',targetId:shotId,provider:b.provider,model,workflow:pack ? 'provider_image_to_video':'first_last_frame',input:input as Prisma.InputJsonValue,idempotencyKey:b.idempotencyKey,...(options?.provider==='viggle'?{estimatedCost:(durationSec*viggleRate+Number(options.enhance))*0.01}:paid?{}:{estimatedCost:0})}});
-    if(job.targetId!==shotId||job.provider!==b.provider)throw new ConflictException('Idempotency key belongs to another video request');
+    if(job.targetId!==shotId||job.provider!==b.provider||job.model!==model)throw new ConflictException('Idempotency key belongs to another video request');
     if(job.status==='QUEUED') await jobTelemetry.append(projectId,'generation',job.id,'QUEUED','Đã xếp hàng tạo video shot',0);
     if(job.status==='QUEUED') await this.queue.add('generate',{jobId:job.id},{jobId:job.id,attempts:paid?1:2,backoff:{type:'exponential',delay:2000},removeOnComplete:100,removeOnFail:100});
     return job;

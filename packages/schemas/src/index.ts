@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import matter from 'gray-matter';
 import { z } from 'zod';
-export { paidVideoOptionsSchema, bytePlusVideoCapabilities } from './video-options';
+export { paidVideoOptionsSchema, bytePlusVideoCapabilities, bytePlusVideoModels } from './video-options';
 export type { PaidVideoOptions } from './video-options';
 
 export const assetTypes = ['CHARACTER', 'PROP', 'LOCATION', 'COSTUME', 'IMAGE', 'AUDIO', 'VIDEO'] as const;

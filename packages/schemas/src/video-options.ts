@@ -2,6 +2,14 @@ import { z } from 'zod';
 
 const aspectRatio = z.enum(['16:9', '9:16', '1:1', '4:3', '3:4', '21:9']);
 
+/** ModelArk IDs supported by the reference-image video workflow in Film Studio. */
+export const bytePlusVideoModels = [
+  { id: 'dreamina-seedance-2-5-260628', label: 'Seedance 2.5' },
+  { id: 'dreamina-seedance-2-0-260128', label: 'Seedance 2.0' },
+  { id: 'dreamina-seedance-2-0-fast-260128', label: 'Seedance 2.0 Fast' },
+  { id: 'dreamina-seedance-2-0-mini-260615', label: 'Seedance 2.0 Mini' },
+] as const;
+
 /** Capabilities of the BytePlus ModelArk reference-image workflow configured on the server. */
 export function bytePlusVideoCapabilities(model: string) {
   const version25 = /^dreamina-seedance-2-5-/.test(model);

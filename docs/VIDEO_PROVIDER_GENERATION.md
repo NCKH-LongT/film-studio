@@ -1,6 +1,6 @@
 # Tạo video từ Script Studio
 
-Trong **Script Studio → chọn cảnh → Prompt video**, chọn shot và Viggle, Kling hoặc **BytePlus · Seedance**, rồi bấm **Tạo gói prompt**. Film Studio lấy kịch bản đã duyệt, prompt của shot và các phiên bản ảnh đã ghim vào cảnh. Bảng hiển thị ảnh được dùng, ảnh còn thiếu và trạng thái kết nối provider. Chọn thông số video cho job hiện tại, xác nhận chi phí rồi bấm **Tạo video từ ảnh và prompt**. Job xuất hiện trong tab Jobs cùng thông số đã chọn; video hoàn tất xuất hiện ngay bên dưới để preview và duyệt take.
+Trong **Script Studio → chọn cảnh → Prompt video**, chọn shot và Viggle, Kling hoặc **BytePlus · Seedance**. Với BytePlus, chọn model trước khi bấm **Tạo gói prompt**. Film Studio lấy kịch bản đã duyệt, prompt của shot và các phiên bản ảnh đã ghim vào cảnh. Bảng hiển thị ảnh được dùng, ảnh còn thiếu và trạng thái kết nối provider. Chọn thông số video cho job hiện tại, xác nhận chi phí rồi bấm **Tạo video từ ảnh và prompt**. Model và thông số được lưu cùng job; video hoàn tất xuất hiện ngay bên dưới để preview và duyệt take.
 
 ## Cấu hình
 
@@ -14,7 +14,7 @@ BYTEPLUS_API_KEY=
 BYTEPLUS_MODEL=dreamina-seedance-2-5-260628
 ```
 
-Chỉ cần điền key của provider muốn dùng. `BYTEPLUS_MODEL` phải là ID model Dreamina Seedance 2.0 hoặc 2.5 đã bật trong tài khoản BytePlus ModelArk và hỗ trợ `reference_image`; ID mẫu ở trên chỉ là ví dụ, có thể khác trong tài khoản của bạn. `SEEDANCE_API_KEY` và `SEEDANCE_MODEL` cũ vẫn được hỗ trợ nếu `BYTEPLUS_*` để trống. Deploy lại API và `media-worker` để nhận cấu hình mới. Mặc định `ENABLE_PAID_PROVIDERS=false`, nên gói prompt vẫn xem và sao chép được nhưng không có nút gửi job tính phí.
+Chỉ cần điền key của provider muốn dùng. `BYTEPLUS_MODEL` là model mặc định trên web; có thể để trống và chọn model cho từng job, khi đó mặc định là Seedance 2.5. Web hỗ trợ các ID `dreamina-seedance-2-5-260628`, `dreamina-seedance-2-0-260128`, `dreamina-seedance-2-0-fast-260128` và `dreamina-seedance-2-0-mini-260615`. Model được chọn phải được **Activate** trong cùng project ModelArk của API key; giao diện chỉ hiển thị các model mà luồng ảnh tham chiếu của Film Studio hỗ trợ, không tự kiểm tra trạng thái Activate. Seedance 1.5 pro và Seedream tạo ảnh chưa thuộc luồng này. `SEEDANCE_API_KEY` và `SEEDANCE_MODEL` cũ vẫn được hỗ trợ nếu `BYTEPLUS_*` để trống. Deploy lại API và `media-worker` để nhận key hoặc model mặc định mới. Mặc định `ENABLE_PAID_PROVIDERS=false`, nên gói prompt vẫn xem và sao chép được nhưng không có nút gửi job tính phí.
 
 Các key hiện là **cấu hình chung của server**, không phải key riêng do từng người dùng nhập trên web. Chỉ thành viên có quyền Editor trong project mới gửi hoặc tiếp tục job. Mỗi lần gửi mới cần xác nhận phí ở giao diện. Để cấp quyền theo từng người dùng cần thêm kho credential mã hóa và hạn mức riêng.
 

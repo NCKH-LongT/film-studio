@@ -1,7 +1,7 @@
 import { BadRequestException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { Db } from './db';
 import { StudioService } from './studio.service';
-import { bytePlusVideoCapabilities } from '@film/schemas';
+import { bytePlusVideoCapabilities, bytePlusVideoModels } from '@film/schemas';
 
 type Provider = 'viggle' | 'kling' | 'seedance';
 const guides: Record<Provider, { workflow: string; guidance: string; docs: string }> = {
@@ -13,9 +13,11 @@ const guides: Record<Provider, { workflow: string; guidance: string; docs: strin
 @Injectable()
 export class ProductionVideoService {
   constructor(@Inject(Db) private db: Db, @Inject(StudioService) private studio: StudioService) {}
-  async compose(userId: string, shotId: string, selected: string, overrides?: { durationSec: number; aspectRatio?: string }) {
+  async compose(userId: string, shotId: string, selected: string, overrides?: { durationSec: number; aspectRatio?: string }, selectedModel?: string) {
     if (!['viggle','kling','seedance'].includes(selected)) throw new BadRequestException('Provider phải là viggle, kling hoặc seedance');
     const provider = selected as Provider;
+    const configuredModel = process.env.BYTEPLUS_MODEL || process.env.SEEDANCE_MODEL || '';
+    if (selectedModel && (provider !== 'seedance' || selectedModel !== configuredModel && !bytePlusVideoModels.some(model => model.id === selectedModel))) throw new BadRequestException('Model BytePlus không được hỗ trợ trong luồng ảnh tham chiếu');
     const shot = await this.db.shot.findUnique({ where: { id: shotId }, include: {
       scene: { include: { episode: { include: { project: true, versions: { where: { status: 'APPROVED' }, orderBy: { versionNo: 'desc' }, take: 1 } } }, references: { include: { design: true } }, links: { include: { assetVersion: true, asset: true } } } },
       frames: true,
@@ -42,7 +44,7 @@ export class ProductionVideoService {
     const imageIds = [...new Set(attachments.map(item => item.assetVersionId).filter((id): id is string => !!id))];
     const primaryImageId = firstFrame?.assetVersionId || imageIds[0] || null;
     if (!primaryImageId) missingPrerequisites.push('ảnh đầu hoặc first frame đã duyệt cho shot');
-    const bytePlusModel = process.env.BYTEPLUS_MODEL || process.env.SEEDANCE_MODEL || '';
+    const bytePlusModel = selectedModel || configuredModel || bytePlusVideoModels[0].id;
     const bytePlusCapabilities = bytePlusVideoCapabilities(bytePlusModel);
     const maxSeedanceImages = bytePlusCapabilities?.maxImages || 9;
     const requestedDuration = typeof shotContent.durationSec === 'number' && Number.isFinite(shotContent.durationSec) ? shotContent.durationSec : 5;

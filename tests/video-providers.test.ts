@@ -15,7 +15,7 @@ describe('paid video provider adapters', () => {
   it.each([
     ['viggle', 'viggle-h3', 'https://apis.viggle.ai/v1/videos', { id: 'vid-1' }, { status: 'ready', video_url: 'https://example.com/video.mp4' }],
     ['kling', 'kling-3.0', 'https://api-singapore.klingai.com/image-to-video/kling-3.0', { code: 0, data: { id: 'kg-1' } }, { code: 0, data: [{ status: 'succeeded', outputs: [{ type: 'video', url: 'https://example.com/video.mp4' }] }] }],
-    ['seedance', 'dreamina-seedance-2-0-260321', 'https://ark.ap-southeast.bytepluses.com/api/v3/contents/generations/tasks', { id: 'sd-1' }, { status: 'succeeded', content: { video_url: 'https://example.com/video.mp4' } }],
+    ['seedance', 'dreamina-seedance-2-0-260128', 'https://ark.ap-southeast.bytepluses.com/api/v3/contents/generations/tasks', { id: 'sd-1' }, { status: 'succeeded', content: { video_url: 'https://example.com/video.mp4' } }],
   ] as const)('submits %s with the approved image and polls the task', async (provider, model, endpoint, created, finished) => {
     vi.useFakeTimers();
     process.env.ENABLE_PAID_PROVIDERS = 'true';

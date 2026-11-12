@@ -120,6 +120,9 @@
 .video-options { margin: 18px 0; padding: 16px; border: 1px solid #34393d; border-radius: 10px; }
 .video-options h5 { margin: 0 0 14px; font-size: 14px; }
 .video-option-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr)); gap: 12px; align-items: end; }
+.video-prompt-controls { flex-wrap: wrap; }
+.video-prompt-controls select { flex: 1 1 170px; min-width: min(100%, 170px); }
+.video-prompt-controls button { flex: 0 0 auto; }
 .video-option-grid label { display: grid; gap: 6px; min-width: 0; font-size: 12px; }
 .video-option-grid select, .video-option-grid input[type=number] { width: 100%; min-width: 0; padding: 9px; background: #15191c; color: #eae8e3; border: 1px solid #4a5055; border-radius: 7px; }
 .video-option-grid .video-option-check { display: flex; align-items: center; gap: 8px; min-height: 38px; }

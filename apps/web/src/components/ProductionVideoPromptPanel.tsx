@@ -1,6 +1,6 @@
 'use client';
 import { useCallback, useEffect, useState } from 'react';
-import { bytePlusVideoCapabilities, type PaidVideoOptions } from '@film/schemas';
+import { bytePlusVideoCapabilities, bytePlusVideoModels, type PaidVideoOptions } from '@film/schemas';
 
 type Reference = { id: string; code: string; name: string; fileName: string; role: string; assetVersionId: string | null };
 type Asset = { id: string; logicalId: string; name: string; versions: { id: string; versionNo: number; storageKey?: string | null; metadata?: Record<string, unknown> | null }[] };
@@ -22,6 +22,7 @@ export function ProductionVideoPromptPanel({ projectId, sceneId, shots, assets, 
   const [map, setMap] = useState<ProductionMap>(null);
   const [shotId, setShotId] = useState('');
   const [provider, setProvider] = useState('seedance');
+  const [model, setModel] = useState('');
   const [options, setOptions] = useState<PaidVideoOptions>(() => initialOptions('seedance', 5, '16:9'));
   const [pack, setPack] = useState<Package | null>(null);
   const [busy, setBusy] = useState(false);
@@ -50,7 +51,9 @@ export function ProductionVideoPromptPanel({ projectId, sceneId, shots, assets, 
     if (!shotId) return;
     setBusy(true); setError(''); setStatus('');
     try {
-      const response = await fetch(`/api/studio/shots/${shotId}/production-prompt?provider=${provider}`);
+      const query = new URLSearchParams({ provider });
+      if (provider === 'seedance' && model) query.set('model', model);
+      const response = await fetch(`/api/studio/shots/${shotId}/production-prompt?${query}`);
       const result = await response.json();
       if (!response.ok) throw new Error(result.message || `HTTP ${response.status}`);
       setPack(result);
@@ -65,7 +68,7 @@ export function ProductionVideoPromptPanel({ projectId, sceneId, shots, assets, 
     if (!pack || !confirmed || !pack.automaticSubmissionAvailable || options.provider !== provider) return;
     setBusy(true); setError(''); setStatus('');
     try {
-      const response = await fetch(`/api/studio/shots/${shotId}/video-generations`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ provider, options, prompt: promptDraft, imageVersionIds: selectedImages, idempotencyKey: crypto.randomUUID(), confirmPaid: true }) });
+      const response = await fetch(`/api/studio/shots/${shotId}/video-generations`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ provider, model: pack.providerModel, options, prompt: promptDraft, imageVersionIds: selectedImages, idempotencyKey: crypto.randomUUID(), confirmPaid: true }) });
       const result = await response.json();
       if (!response.ok) throw new Error(result.message || `HTTP ${response.status}`);
       setJob({ id: result.id, status: result.status, stage: 'QUEUED', progress: 0 }); setStatus('Đã gửi job tạo video. Kết quả sẽ xuất hiện ở dưới.'); setConfirmed(false);
@@ -120,7 +123,8 @@ export function ProductionVideoPromptPanel({ projectId, sceneId, shots, assets, 
       {ref.role !== 'voice' && !ref.assetVersionId && <div className="inline-form"><select aria-label={`Chọn ảnh cho ${ref.code} ${ref.fileName}`} value={choices[ref.id] || ''} onChange={event => setChoices(previous => ({ ...previous, [ref.id]: event.target.value }))}><option value="">Chọn ảnh đã duyệt</option>{assets.filter(asset => asset.logicalId === ref.code || asset.versions.some(version => version.metadata?.catalogCode === ref.code)).flatMap(asset => asset.versions.filter(version => version.storageKey).map(version => <option key={version.id} value={version.id}>{String(version.metadata?.fileName || asset.name)} · v{version.versionNo}</option>))}</select><button className="outline" disabled={busy || !choices[ref.id]} onClick={() => void bind(ref)}>Gắn ảnh này</button></div>}
     </div>)}</div>
     <button className="outline" disabled={busy} onClick={() => void resolve()}>Gắn lại ảnh đã duyệt</button>
-    <div className="inline-form"><select aria-label="Shot để tạo prompt" value={shotId} onChange={event => { setShotId(event.target.value); setPack(null); }}>{shots.map(shot => <option key={shot.id} value={shot.id}>{shot.stableId}</option>)}</select><select aria-label="Nhà cung cấp video" value={provider} onChange={event => { setProvider(event.target.value); setPack(null); setConfirmed(false); }}><option value="seedance">BytePlus · Seedance</option><option value="kling">Kling</option><option value="viggle">Viggle</option></select><button className="primary" disabled={busy || !shotId} onClick={() => void generate()}>Tạo gói prompt</button></div>
+    <div className="inline-form video-prompt-controls"><select aria-label="Shot để tạo prompt" value={shotId} onChange={event => { setShotId(event.target.value); setPack(null); }}>{shots.map(shot => <option key={shot.id} value={shot.id}>{shot.stableId}</option>)}</select><select aria-label="Nhà cung cấp video" value={provider} onChange={event => { setProvider(event.target.value); setPack(null); setConfirmed(false); }}><option value="seedance">BytePlus · Seedance</option><option value="kling">Kling</option><option value="viggle">Viggle</option></select>{provider === 'seedance' && <select aria-label="Model BytePlus" value={model} onChange={event => { setModel(event.target.value); setPack(null); setConfirmed(false); }}><option value="">Model mặc định trên server</option>{bytePlusVideoModels.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}</select>}<button className="primary" disabled={busy || !shotId} onClick={() => void generate()}>Tạo gói prompt</button></div>
+    {provider === 'seedance' && <p className="muted">Chỉ chọn model đã Activate trong cùng project ModelArk của API key.</p>}
     {pack && <div className="catalog-composed"><strong>{pack.provider === 'seedance' ? 'BYTEPLUS · SEEDANCE' : pack.provider.toUpperCase()} · {pack.workflow}</strong><p className="muted">Model đang cấu hình: {pack.providerModel || 'Chưa cấu hình'}</p><p>{pack.guidance}</p><label>Prompt chuyển động (có thể sửa trước khi gửi)<textarea rows={10} maxLength={2500} value={promptDraft} onChange={event => { setPromptDraft(event.target.value); setConfirmed(false); }} aria-label="Prompt video theo shot" /></label><div className="inline-form"><button className="outline" onClick={() => void navigator.clipboard.writeText(promptDraft).then(() => setStatus('Đã sao chép prompt.')).catch(() => setError('Không sao chép được prompt.'))}>Sao chép prompt</button><a href={pack.docs} target="_blank" rel="noopener noreferrer">Tài liệu provider ↗</a></div>
       <div className="video-options"><h5>Ảnh gửi thật tới provider</h5><p className="muted">{options.provider === 'kling' ? 'Kling image-to-video nhận 1 ảnh làm first frame; các ảnh khác chỉ là ngữ cảnh chữ. Muốn giữ nhân vật, đạo cụ và bối cảnh cùng lúc, hãy dùng ảnh first frame đã ghép đủ các thành phần.' : options.provider === 'viggle' ? options.imageMode === 'references' ? 'Viggle nhận tối đa 4 ảnh tham chiếu, không nhận first/last frame cùng lúc.' : 'Viggle chỉ nhận first frame và last frame nếu shot đã có; ảnh khác không được tải lên.' : `Seedance nhận tối đa ${pack.maxReferenceImages} ảnh tham chiếu theo đúng thứ tự dưới đây.`}</p><div className="catalog-ref-grid">{pack.availableImageIds.map(id => { const ref = pack.attachments.find(item => item.assetVersionId === id); const selectedIndex = selectedImages.indexOf(id); const max = options.provider === 'viggle' ? options.imageMode === 'references' ? 4 : 1 : pack.maxReferenceImages; const referenceMode = options.provider === 'seedance' || options.provider === 'viggle' && options.imageMode === 'references'; const allowed = !referenceMode || !!ref || !pack.attachments.some(item => item.assetVersionId); return <label key={id}><input type={max === 1 ? 'radio' : 'checkbox'} name={max === 1 ? 'video-image' : undefined} checked={selectedIndex >= 0} disabled={!allowed} onChange={event => { setConfirmed(false); setSelectedImages(previous => max === 1 ? [id] : event.target.checked ? previous.length < max ? [...previous, id] : previous : previous.filter(value => value !== id)); }} /><a href={`/api/studio/assets/versions/${id}/media`} target="_blank" rel="noopener noreferrer"><img src={`/api/studio/assets/versions/${id}/media`} alt={ref?.fileName || 'First frame'} /></a><small>{selectedIndex >= 0 ? `#${selectedIndex + 1} · ` : ''}{ref ? `${ref.role} · ${ref.fileName}` : 'First frame đã duyệt'}</small></label>; })}</div><p role="status">Sẽ tải lên {selectedImages.length} ảnh. {pack.availableImageIds.length - selectedImages.length} ảnh khác chỉ dùng để xem hoặc mô tả.</p></div>
       {options.provider === pack.provider && <div className="video-options"><h5>Tùy chọn tạo video</h5><div className="video-option-grid">
@@ -148,7 +152,7 @@ export function ProductionVideoPromptPanel({ projectId, sceneId, shots, assets, 
         </>}
       </div><p className="muted">{options.provider === 'viggle' ? `Ước tính Viggle: $${((options.durationSec * ({ '480p':1,'768p':1,'1080p':2,'2k':3,'4k':5 }[options.resolution]) + Number(options.enhance)) * 0.01).toFixed(2)} · video luôn có âm thanh gốc.` : options.provider === 'kling' ? 'Kling lấy tỷ lệ từ ảnh đầu. Phí tùy độ phân giải và âm thanh trong tài khoản provider.' : 'Seedance dùng ảnh tham chiếu; phí phụ thuộc model, thời lượng và độ phân giải.'}</p></div>}
       {pack.missingPrerequisites.length ? <p className="error" role="status">Còn thiếu: {pack.missingPrerequisites.join(', ')}</p> : <p className="muted">Với shot 5 giây, chỉ nên mô tả một hành động chậm, liên tục. Tắt tùy chọn tối ưu prompt nếu muốn giữ đúng nhịp đã viết.</p>}
-      {!pack.providerConfigured && <p className="muted">{pack.provider === 'seedance' ? 'Cấu hình BYTEPLUS_API_KEY và BYTEPLUS_MODEL trong credential .env của Jenkins, rồi deploy lại API và media-worker.' : `API key hoặc model của ${pack.provider} chưa được cấu hình trên server.`}</p>}
+      {!pack.providerConfigured && <p className="muted">{pack.provider === 'seedance' ? 'Cấu hình BYTEPLUS_API_KEY trong credential .env của Jenkins và kích hoạt model đã chọn trên BytePlus ModelArk, rồi deploy lại API và media-worker.' : `API key hoặc model của ${pack.provider} chưa được cấu hình trên server.`}</p>}
       {pack.providerConfigured && !pack.paidEnabled && <p className="muted">Cần bật ENABLE_PAID_PROVIDERS=true trên server để gửi job có phí.</p>}
       {pack.automaticSubmissionAvailable && <div className="video-submit"><label><input type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} /> Tôi xác nhận gửi job có thể phát sinh phí tới {pack.provider}.</label><button className="primary" disabled={busy || !confirmed || !selectedImages.length || !promptDraft.trim()} onClick={() => void submit()}>Tạo video từ ảnh và prompt</button></div>}
     </div>}
