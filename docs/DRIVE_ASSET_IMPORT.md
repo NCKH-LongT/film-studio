@@ -38,8 +38,9 @@ Với Jenkins trên cùng server, thêm dòng này vào **Secret File `filmstudi
 
 1. Vào project → **Review Inbox → Google Drive** và dán URL dạng `https://drive.google.com/drive/folders/FOLDER_ID` (có thể kèm `resourcekey`). Với cấu trúc bộ ảnh ngay dưới gốc, chọn thêm tệp prompt ảnh C/P/B/F trong cùng form; nếu đã lưu catalog trong AI Studio thì không cần chọn lại.
 2. Bấm **Tải bộ ảnh**. Job chạy qua Redis; màn hình tự cập nhật trạng thái `QUEUED`, `PROCESSING`, `READY`, `PARTIAL` hoặc `FAILED`.
-3. Xem từng ảnh trong Review Inbox rồi bấm **Approve** hoặc **Reject**. Nếu ảnh của bộ nằm ngay dưới gốc chưa có mã C/P/B/F, nạp catalog trong AI Studio hoặc chọn tệp ở form Drive trước khi duyệt. Tên thư mục cần khớp mục catalog; tên không khớp sẽ được báo cụ thể. Ảnh tải lỗi hiện `PENDING_BINARY`; có thể tải tệp thủ công vào item đó rồi duyệt, hoặc sửa quyền Drive và chạy lại cùng URL.
-4. Vào **Asset Library** để xem ba nhóm Nhân vật / Bối cảnh / Props. Mỗi thẻ là một bộ ảnh; bấm ảnh để phóng to và xem tên, thuộc tính, gợi ý tập/cảnh, tập đang dùng. Trong Script Studio, chọn đúng ảnh khi gắn vào scene; ở shot, chọn đúng ảnh cho first/last frame.
+3. Nếu batch báo **Tải thất bại** hoặc **Một số ảnh tải lỗi**, bấm **Thử lại batch · chỉ tải ảnh thiếu** ngay dưới trạng thái batch. Hệ thống dùng lại link Drive đã lưu, quét lại toàn bộ thư mục, giữ nguyên ảnh có `storageKey` trong MinIO và chỉ tải ảnh chưa có tệp. Có thể bấm lại sau khi sửa quyền Drive hoặc sự cố mạng; batch đang chạy không nhận thêm lượt retry.
+4. Xem từng ảnh trong Review Inbox rồi bấm **Approve** hoặc **Reject**. Nếu ảnh của bộ nằm ngay dưới gốc chưa có mã C/P/B/F, nạp catalog trong AI Studio hoặc chọn tệp ở form Drive trước khi duyệt. Tên thư mục cần khớp mục catalog; tên không khớp sẽ được báo cụ thể. Ảnh tải lỗi hiện `PENDING_BINARY`; có thể tải tệp thủ công vào item đó rồi duyệt.
+5. Vào **Asset Library** để xem ba nhóm Nhân vật / Bối cảnh / Props. Mỗi thẻ là một bộ ảnh; bấm ảnh để phóng to và xem tên, thuộc tính, gợi ý tập/cảnh, tập đang dùng. Trong Script Studio, chọn đúng ảnh khi gắn vào scene; ở shot, chọn đúng ảnh cho first/last frame.
 
 Dán lại cùng URL sẽ quét để lấy ảnh mới và cập nhật phân loại cho ảnh chờ duyệt nếu vừa thêm catalog. Ảnh đã tải không tải lại; ảnh đã duyệt không tạo phiên bản trùng. Nếu nội dung file Drive đổi, checksum/modified time tạo một item mới và cần duyệt lại. Phiên bản đã duyệt vẫn bất biến và các liên kết scene/shot cũ tiếp tục ghim vào phiên bản cũ.
 
@@ -54,6 +55,7 @@ Sau khi sửa Secret File (nếu lỗi thực sự do key), chạy lại Jenkins
 ## API và source
 
 - `POST /v1/projects/:id/drive-imports` nhận `{ "folderUrl": "https://drive.google.com/drive/folders/..." }`; yêu cầu quyền EDITOR.
+- `POST /v1/imports/batches/:id/retry` thử lại batch Drive `FAILED`/`PARTIAL`; yêu cầu quyền EDITOR trong project. Trả 409 nếu batch đang chạy hoặc trạng thái đã đổi.
 - `GET /v1/projects/:id/imports` trả batch, trạng thái, lỗi và item; duyệt dùng endpoint `POST /v1/imports/items/:id/review` hiện có với quyền REVIEWER.
 - `apps/api/src/drive-import.helpers.ts`: kiểm tra URL cố định tới Drive, phân loại thư mục, đọc gợi ý tập/cảnh, gọi Drive `files.list` và `files.get?alt=media` với API key/resource key.
 - `apps/api/src/drive-import.service.ts`: BullMQ job quét theo nhánh, giới hạn kích thước/số lượng, tải bytes, gọi `StudioService.addItem` và `uploadItem` để dùng chung quyền và MinIO.

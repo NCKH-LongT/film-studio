@@ -6,7 +6,7 @@
     "dev": "turbo dev --filter=@film/api --filter=@film/web --filter=@film/ai-worker --filter=@film/media-worker --filter=@film/render-worker",
     "build": "turbo build",
     "typecheck": "turbo typecheck",
-    "test": "corepack pnpm --filter @film/schemas build && vitest run",
+    "test": "corepack pnpm --filter @film/schemas build && corepack pnpm --filter @film/job-telemetry build && vitest run",
     "test:smoke": "node tests/smoke.mjs",
     "test:production": "node tests/production.mjs",
     "test:episode": "node tests/episode.mjs",

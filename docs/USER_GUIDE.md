@@ -43,7 +43,7 @@ Chủ workspace có thể bấm **Xóa dự án** trong trang phim, nhập đún
 
 ## Nhập bộ ảnh từ Google Drive
 
-Trong **Review Inbox → Google Drive**, dán link thư mục chia sẻ công khai rồi bấm **Tải bộ ảnh**. Có thể đặt ba thư mục cấp đầu **Nhân vật**, **Props**, **Bối cảnh** hoặc đặt từng bộ ảnh ngay dưới gốc. Với cách thứ hai, chọn thêm tệp prompt C/P/B/F trong cùng form để ảnh được phân loại và map vào cảnh; nếu chưa có prompt, ảnh vẫn tải vào Review Inbox nhưng phải nạp prompt trước khi duyệt. Job tải các ảnh PNG/JPEG/WebP và tạo item chờ duyệt. Sau khi duyệt, **Asset Library** hiển thị ba nhóm; bấm từng ảnh để phóng to và xem tên, thuộc tính, gợi ý tập/cảnh, tập phim đang dùng thật. Cần `GOOGLE_DRIVE_API_KEY` trên API server; xem [hướng dẫn cấu trúc Drive và cấu hình](DRIVE_ASSET_IMPORT.md).
+Trong **Review Inbox → Google Drive**, dán link thư mục chia sẻ công khai rồi bấm **Tải bộ ảnh**. Có thể đặt ba thư mục cấp đầu **Nhân vật**, **Props**, **Bối cảnh** hoặc đặt từng bộ ảnh ngay dưới gốc. Với cách thứ hai, chọn thêm tệp prompt C/P/B/F trong cùng form để ảnh được phân loại và map vào cảnh; nếu chưa có prompt, ảnh vẫn tải vào Review Inbox nhưng phải nạp prompt trước khi duyệt. Job tải các ảnh PNG/JPEG/WebP và tạo item chờ duyệt. Nếu batch tải lỗi hoặc mới tải được một phần, bấm **Thử lại batch · chỉ tải ảnh thiếu** ngay trong tab Google Drive. Hệ thống quét lại thư mục nhưng giữ nguyên ảnh đã lưu. Sau khi duyệt, **Asset Library** hiển thị ba nhóm; bấm từng ảnh để phóng to và xem tên, thuộc tính, gợi ý tập/cảnh, tập phim đang dùng thật. Cần `GOOGLE_DRIVE_API_KEY` trên API server; xem [hướng dẫn cấu trúc Drive và cấu hình](DRIVE_ASSET_IMPORT.md).
 
 ## Tạo cốt truyện, cảnh và hình qua MCP Apps
 

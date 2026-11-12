@@ -1,7 +1,7 @@
 'use client';
 import { useEffect, useState } from 'react';
 
-type Batch = { id: string; status: string; error?: string | null; sourceUrl?: string | null; items: { type: string; normalizedData?: Record<string, unknown>; reviewStatus: string; mediaState: string }[] };
+type Batch = { id: string; status: string; error?: string | null; sourceUrl?: string | null; items: { type: string; normalizedData?: Record<string, unknown>; reviewStatus: string; mediaState: string; storageKey?: string | null }[] };
 export function DriveImporter({ projectId, batches, onImported }: { projectId: string; batches: Batch[]; onImported: () => Promise<unknown> }) {
   const [url, setUrl] = useState('');
   const [promptFile, setPromptFile] = useState<File | null>(null);
@@ -61,6 +61,17 @@ export function DriveImporter({ projectId, batches, onImported }: { projectId: s
       setBusy(false);
     }
   }
+  async function retry(batchId: string) {
+    setBusy(true); setError(''); setStatus('');
+    try {
+      const response = await fetch(`/api/studio/imports/batches/${encodeURIComponent(batchId)}/retry`, { method: 'POST' });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.message || `HTTP ${response.status}`);
+      setStatus('Đã xếp hàng thử lại batch. Hệ thống quét lại Drive và chỉ tải ảnh còn thiếu.');
+      await onImported();
+    } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
+    finally { setBusy(false); }
+  }
   return <section className="panel drive-importer" aria-label="Nhập ảnh từ Google Drive">
     <h3>Nhập bộ ảnh từ Google Drive</h3>
     <p className="muted">Dán link thư mục công khai. Có thể dùng ba thư mục Nhân vật, Props, Bối cảnh hoặc các bộ ảnh ngay dưới gốc. Nếu dùng bộ ảnh ngay dưới gốc, chọn thêm tệp prompt C/P/B/F để hệ thống phân loại và gắn ảnh vào cảnh. Ảnh thật luôn chờ duyệt.</p>
@@ -73,8 +84,9 @@ export function DriveImporter({ projectId, batches, onImported }: { projectId: s
     {error && <p className="error" role="alert">{error}</p>}
     {driveBatches.map(batch => <div className="drive-import-status" key={batch.id}>
       <strong>{batch.status === 'READY' ? 'Đã tải xong' : batch.status === 'PARTIAL' ? 'Một số ảnh tải lỗi' : batch.status === 'FAILED' ? 'Tải thất bại' : batch.status === 'PROCESSING' ? 'Đang tải ảnh…' : 'Đang chờ xử lý'}</strong>
-      <span>{batch.items.length} ảnh · {batch.items.filter(item => item.reviewStatus === 'PENDING').length} chờ duyệt</span>
+      <span>{batch.items.length} ảnh · {batch.items.filter(item => !!item.storageKey).length} đã tải · {batch.items.filter(item => item.reviewStatus === 'PENDING' && !item.storageKey).length} còn thiếu · {batch.items.filter(item => item.reviewStatus === 'PENDING').length} chờ duyệt</span>
       {catalogConfigured === false && batch.items.some(item => item.type === 'IMAGE' && item.reviewStatus === 'PENDING' && !item.normalizedData?.catalogCode) && <p className="muted">Ảnh đã tải nhưng chưa có mã C/P/B/F. Chọn tệp prompt ở trên rồi nhập lại cùng link để phân loại trước khi duyệt.</p>}
+      {['FAILED', 'PARTIAL'].includes(batch.status) && <button type="button" className="outline" disabled={busy} onClick={() => void retry(batch.id)}>{busy ? 'Đang xử lý…' : 'Thử lại batch · chỉ tải ảnh thiếu'}</button>}
       {['READY', 'PARTIAL'].includes(batch.status) && batch.items.some(item => item.reviewStatus === 'PENDING' && item.mediaState === 'READY') && <button className="outline" disabled={busy} onClick={() => void approveReady(batch.id)}>Duyệt tất cả ảnh đã tải</button>}
       {batch.error && <p role="alert">{batch.error}</p>}
     </div>)}
