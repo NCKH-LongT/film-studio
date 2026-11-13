@@ -1,6 +1,7 @@
 'use client';
 import { useCallback, useEffect, useState } from 'react';
 import { bytePlusVideoCapabilities, bytePlusVideoModels, seedanceRejectedImageIndexes, type PaidVideoOptions } from '@film/schemas';
+import { readStudioJson } from '../lib/studio-json-response';
 import { sourceLabel, type ImageProvenance } from './video-image-source';
 
 type Reference = { id: string; code: string; name: string; fileName: string; role: string; assetVersionId: string | null };
@@ -50,7 +51,7 @@ export function ProductionVideoPromptPanel({ projectId, sceneId, shots, assets, 
     }
   };
   const loadTakes = useCallback(async (id: string) => { if (!id) return; const response = await fetch(`/api/studio/shots/${id}/takes`); if (response.ok) setTakes(await response.json()); }, []);
-  useEffect(() => { let active = true; setPack(null); setMap(null); setMapLoaded(false); setError(''); setShotId(shots[0]?.id || ''); void fetch(`/api/studio/projects/${projectId}/production-map`).then(async response => { const data = await response.json(); if (!response.ok) throw new Error(data.message || `HTTP ${response.status}`); if (active) setMap(data); }).catch(cause => { if (active) setError(String(cause)); }).finally(() => { if (active) setMapLoaded(true); }); return () => { active = false; }; }, [projectId, sceneId, shots[0]?.id]);
+  useEffect(() => { let active = true; setPack(null); setMap(null); setMapLoaded(false); setError(''); setShotId(shots[0]?.id || ''); void fetch(`/api/studio/projects/${projectId}/production-map`).then(async response => { const data = await readStudioJson<NonNullable<ProductionMap>>(response, true); if (active) setMap(data); }).catch(cause => { if (active) setError(cause instanceof Error ? cause.message : String(cause)); }).finally(() => { if (active) setMapLoaded(true); }); return () => { active = false; }; }, [projectId, sceneId, shots[0]?.id]);
   useEffect(() => { setTakes([]); setJob(null); setConfirmed(false); void loadTakes(shotId); }, [shotId, loadTakes]);
   useEffect(() => { if (!shotId) return; const timer = setInterval(() => { void loadTakes(shotId); if (job && ['QUEUED','PROCESSING'].includes(job.status)) void fetch(`/api/studio/projects/${projectId}/monitor/jobs/generation/${job.id}`).then(response => response.ok ? response.json() : null).then(value => { if (value) { setJob(value); if (['FAILED','READY'].includes(value.status)) setStatus(''); } }).catch(() => {}); }, 4000); return () => clearInterval(timer); }, [shotId, projectId, job?.id, job?.status, loadTakes]);
   const scene = map?.episodes.flatMap(episode => episode.scenes).find(item => item.id === sceneId);
@@ -73,8 +74,8 @@ export function ProductionVideoPromptPanel({ projectId, sceneId, shots, assets, 
       const query = new URLSearchParams({ provider });
       if (provider === 'seedance' && model) query.set('model', model);
       const response = await fetch(`/api/studio/shots/${shotId}/production-prompt?${query}`);
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.message || `HTTP ${response.status}`);
+      const result = await readStudioJson<Package>(response);
+      if (!result) throw new Error('Máy chủ chưa tạo được gói prompt video.');
       setPack(result);
       setPromptDraft(result.prompt);
       setSelectedImages(result.submissionImageIds);
@@ -127,7 +128,7 @@ export function ProductionVideoPromptPanel({ projectId, sceneId, shots, assets, 
       if (!response.ok) throw new Error(result.message || `HTTP ${response.status}`);
       const refreshed = await fetch(`/api/studio/projects/${projectId}/production-map`);
       if (!refreshed.ok) throw new Error(`HTTP ${refreshed.status}`);
-      setMap(await refreshed.json()); setPack(null); setConfirmed(false); await onLinked(); setStatus(`Đã gắn ${result.linked} ảnh vào cảnh, ${result.shotLinks || 0} ảnh vào shot và cập nhật ${result.updated || 0} liên kết cũ; còn ${result.unresolved} ảnh thiếu. Tạo lại gói prompt trước khi gửi video.`);
+      setMap(await readStudioJson<NonNullable<ProductionMap>>(refreshed, true)); setPack(null); setConfirmed(false); await onLinked(); setStatus(`Đã gắn ${result.linked} ảnh vào cảnh, ${result.shotLinks || 0} ảnh vào shot và cập nhật ${result.updated || 0} liên kết cũ; còn ${result.unresolved} ảnh thiếu. Tạo lại gói prompt trước khi gửi video.`);
     } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
     finally { setBusy(false); }
   }
@@ -141,7 +142,7 @@ export function ProductionVideoPromptPanel({ projectId, sceneId, shots, assets, 
       if (!response.ok) throw new Error(result.message || `HTTP ${response.status}`);
       const refreshed = await fetch(`/api/studio/projects/${projectId}/production-map`);
       if (!refreshed.ok) throw new Error(`HTTP ${refreshed.status}`);
-      setMap(await refreshed.json()); setPack(null); await onLinked(); setStatus(`Đã gắn ảnh cho ${result.updated} cảnh. Còn ${result.unresolved} tham chiếu thiếu.`);
+      setMap(await readStudioJson<NonNullable<ProductionMap>>(refreshed, true)); setPack(null); await onLinked(); setStatus(`Đã gắn ảnh cho ${result.updated} cảnh. Còn ${result.unresolved} tham chiếu thiếu.`);
     } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
     finally { setBusy(false); }
   }
