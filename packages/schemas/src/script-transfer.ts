@@ -3,8 +3,9 @@ import { z } from 'zod';
 
 const content = z.record(z.string(), z.unknown());
 const stableId = z.string().regex(/^[A-Za-z0-9_-]{2,80}$/);
-const shot = z.object({ stableId, order: z.number().int().nonnegative(), content }).strict();
-const scene = z.object({ stableId, order: z.number().int().nonnegative(), title: z.string().trim().min(1), content, shots: z.array(shot).max(500) }).strict();
+const assetLink = z.object({ logicalId: z.string().min(1), versionId: z.string().min(1), role: z.string().trim().min(1).max(80) }).strict();
+const shot = z.object({ stableId, order: z.number().int().nonnegative(), content, assets: z.array(assetLink).max(100).optional() }).strict();
+const scene = z.object({ stableId, order: z.number().int().nonnegative(), title: z.string().trim().min(1), content, assets: z.array(assetLink).max(100).optional(), shots: z.array(shot).max(500) }).strict();
 const episode = z.object({ number: z.number().int().positive(), title: z.string().trim().min(1), scenes: z.array(scene).max(300) }).strict();
 
 export const scriptTransferDocument = z.object({
@@ -33,11 +34,15 @@ export function validateScriptTransfer(document: ScriptTransferDocument) {
     for (const scene of episode.scenes) {
       if (sceneIds.has(scene.stableId) || sceneOrders.has(scene.order)) throw new Error(`Tập ${episode.number}: mã hoặc thứ tự cảnh bị trùng`);
       sceneIds.add(scene.stableId); sceneOrders.add(scene.order);
+      const sceneLinks = scene.assets || [];
+      if (new Set(sceneLinks.map(link => `${link.versionId}:${link.role}`)).size !== sceneLinks.length) throw new Error(`Cảnh ${scene.stableId}: asset bị trùng`);
       const shotIds = new Set<string>();
       const shotOrders = new Set<number>();
       for (const shot of scene.shots) {
         if (shotIds.has(shot.stableId) || shotOrders.has(shot.order)) throw new Error(`Cảnh ${scene.stableId}: mã hoặc thứ tự shot bị trùng`);
         shotIds.add(shot.stableId); shotOrders.add(shot.order);
+        const shotLinks = shot.assets || [];
+        if (new Set(shotLinks.map(link => `${link.versionId}:${link.role}`)).size !== shotLinks.length) throw new Error(`Shot ${shot.stableId}: asset bị trùng`);
       }
     }
   }

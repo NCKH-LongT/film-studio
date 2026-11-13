@@ -3,12 +3,15 @@ import { StudioService } from './studio.service';
 import { ProductionService } from './production.service';
 import { ScriptTransferService } from './script-transfer.service';
 import { ShotWorkService } from './shot-work.service';
+import { EpisodeResetService } from './episode-reset.service';
 
 @Controller()
 export class ProductionController {
-  constructor(@Inject(StudioService) private studio: StudioService, @Inject(ProductionService) private production: ProductionService, @Inject(ScriptTransferService) private scriptTransfer: ScriptTransferService, @Inject(ShotWorkService) private shotWork: ShotWorkService) {}
+  constructor(@Inject(StudioService) private studio: StudioService, @Inject(ProductionService) private production: ProductionService, @Inject(ScriptTransferService) private scriptTransfer: ScriptTransferService, @Inject(ShotWorkService) private shotWork: ShotWorkService, @Inject(EpisodeResetService) private episodeReset: EpisodeResetService) {}
   private user(a: string) { return this.studio.actor(a).sub; }
   @Get('projects/:id/episodes') episodes(@Headers('authorization') a: string, @Param('id') id: string) { return this.production.episodes(this.user(a), id); }
+  @Post('projects/:id/episodes/reset-preview') resetPreview(@Headers('authorization') a: string, @Param('id') id: string, @Body() b: unknown) { return this.episodeReset.preview(this.user(a), id, b); }
+  @Post('projects/:id/episodes/reset') resetEpisodes(@Headers('authorization') a: string, @Param('id') id: string, @Body() b: unknown) { return this.episodeReset.reset(this.user(a), id, b); }
   @Get('projects/:id/episodes/:episodeId/work') episodeWork(@Headers('authorization') a: string, @Param('id') id: string, @Param('episodeId') episodeId: string) { return this.shotWork.episode(this.user(a), id, episodeId); }
   @Get('shots/:id/work') shotWorkPacket(@Headers('authorization') a: string, @Param('id') id: string) { return this.shotWork.shot(this.user(a), id); }
   @Put('scenes/:id/shots/sync') syncShots(@Headers('authorization') a: string, @Param('id') id: string, @Body() b: unknown) { return this.shotWork.sync(this.user(a), id, b); }

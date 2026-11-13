@@ -1,13 +1,5 @@
-- chức năng timeline khi bấm vào mở gói prompt và ảnh hiện ảnh tôi muốn nó nhảy popup chứ không append vào
-- ở tab tracks tôi muốn khi add nhạc vào nó sẽ hiển thị 1 khoảng bài hát đúng thời lượng của nó, nếu cần thiết có thể copy và kéo nhạc tới vị trí mong muốn như thanh video trong tracks,
-- tab tracks tôi muốn có 1 cây tracking thời gian playhead để kéo tới kéo lui để có thể strim, cut video hoặc audio, hệ thống sẽ cắt ra file tạm trên máy user
-- tab tracks có phần play để xem thử các edit đó của tôi.
-- phụ đề khi đưa vào biên của phụ đề có thể kéo giãn hoặc rút ngắn theo thời gian để nó hiển thị, text được sắp xếp gọn vào video ngang hoặc dọc, chữ dài sẽ xuống dòng không làm vỡ cấu trúc hoặc mất chữ, ngoài ra khi render hiện tại phụ đề chưa có hiển thị trên web,
-- ở phần tracks ở hàng video mỗi video đc ađ vào sẽ có 1 avatar frame để hiện lên từng video trong track đó, để dễ nhận dạng
-- ở phần track nên có thể scale thời gian để dễ nhìn hết video đc ađd vào hoặc muốn select frame cho dễ
-- phần track nên dùng thư viện phù hợp để gắn vào
-- ở chức năng mcp, tôi muốn đưa hướng dẫn sử dụng vào plugin, để user có thể biết cách thao tác chức năng trên mcp đó.
-- ở tab review inbox và asset library tôi muốn các chú thích trong tấm ảnh sẽ được lưu vào dấu 3 chấm, dấu 3 chấm ở góc phải bên dưới ảnh, khi user bấm vào nó mới colapse lên.
-- và nếu nhân vật, bối cảnh, props có nhiẻu ảnh sẽ chỉ hiển thị ảnh đầu, khi bấm vào sẽ có popup, popup sẽ chia làm 2 cột, 1 bên là danh sách ảnh thuộc nhân vật, props, bối cảnh ođs, 1 bên là hiển thị chi thiết khi bấm vào 1 tấm bên trái.
-- tôi muốn các asset ảnh, đặc biếtj là nhân vật được tái sử dụng cho các dự án sau, có cách nào để tái sử dụng để tiết kiệm token không, có thể tạo 1 album nhân vật để user lên tìm và add lên dự án họ.
-- tôi cũng muốn các user có thể  add và sử dụng bộ thư viện âm thanh nền dùng chung nếu họ muốn.
+- ở chức năng assets library tôi muốn có chỗ để xuất json hoặc md để mô tả về từng asset một, để đưa qua cho gpt có thể dựa vào đó để dựng kịch bản, tập, shot.
+-ở chức năng script studio tôi muốn có chức năng xóa episodes để có thê import lại episodes và shot mới vào.
+- tạo các mcp để có thể làm chức năng xuất hoặc đọc tất cả assets có trong bộ phim đó, và mcp để xóa toàn bộ episodes để có thể tạo lại, và mcp để impỏrt eps và shot mới vào bộ phim đó có sử dụng lại các assets tồn tại.
+- ở chỗ prompt video tôi muốn có thêm lựa chọn seedance 1.5
+- khi tạo prompt AI tôi muốn hệ thống tạo format prompt phù hợp cho seedance, do mỗi video là 1 lần gọi API, không biết là nó có nhớ những video trước đó không, để làm cảnh mượt hơn hoặc có cách nào để seedance hoặc modelark . prompt hiện tại tôi thấy chưa ổn lắm, và ít lời thoại.

@@ -19,22 +19,20 @@ function download(name: string, content: string, mime: string) {
   link.href = url; link.download = name; document.body.appendChild(link); link.click(); link.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
-type ExportedEpisodeLinks = { number: number; scenes: { stableId: string; links: { role: string; asset: { logicalId: string; name: string }; assetVersion: { id: string; versionNo: number } }[] }[] };
-function markdown(script: ScriptTransferDocument, linkedEpisodes: ExportedEpisodeLinks[]) {
+function markdown(script: ScriptTransferDocument) {
   const lines = [`# ${script.projectName}`, '', `Project ID: \`${script.projectId}\``, `Xuất lúc: ${script.exportedAt}`, '', '> Bản Markdown để đọc và kiểm tra. Muốn nhập lại, hãy sửa tệp JSON được xuất cùng chỗ.', ''];
-  const links = new Map(linkedEpisodes.flatMap(episode => episode.scenes.map(scene => [`${episode.number}/${scene.stableId}`, scene.links] as const)));
   for (const episode of script.episodes) {
     lines.push(`## Tập ${episode.number}: ${episode.title}`, '');
     for (const scene of episode.scenes) {
       lines.push(`### Cảnh ${scene.stableId}: ${scene.title}`, '', `Thứ tự: ${scene.order}`, '');
-      const pinned = links.get(`${episode.number}/${scene.stableId}`) || [];
-      if (pinned.length) lines.push('**Asset đã ghim**', '', ...pinned.map(link => `- ${link.role}: @${link.asset.logicalId} (${link.asset.name}) · v${link.assetVersion.versionNo} · \`${link.assetVersion.id}\``), '');
+      if (scene.assets?.length) lines.push('**Asset đã ghim ở cảnh**', '', ...scene.assets.map(link => `- ${link.role}: @${link.logicalId} · \`${link.versionId}\``), '');
       if (typeof scene.content.heading === 'string') lines.push(`**Bối cảnh:** ${scene.content.heading}`, '');
       if (typeof scene.content.action === 'string') lines.push('**Hành động**', '', scene.content.action, '');
       if (typeof scene.content.dialogue === 'string') lines.push('**Lời thoại**', '', scene.content.dialogue, '');
       lines.push('<details><summary>Toàn bộ dữ liệu cảnh</summary>', '', '````json', JSON.stringify(scene.content, null, 2), '````', '', '</details>', '');
       for (const shot of scene.shots) {
         lines.push(`#### Shot ${shot.stableId}`, '', `Thứ tự: ${shot.order}`, '');
+        if (shot.assets?.length) lines.push('Asset của shot:', ...shot.assets.map(link => `- ${link.role}: @${link.logicalId} · \`${link.versionId}\``), '');
         if (typeof shot.content.description === 'string') lines.push(shot.content.description, '');
         lines.push('````json', JSON.stringify(shot.content, null, 2), '````', '');
       }
@@ -58,14 +56,7 @@ export function ScriptTransferPanel({ projectId, canEdit, disabled, onImported }
       const data = await response.json();
       if (!response.ok) throw new Error(data.message || `HTTP ${response.status}`);
       const document = data as ScriptTransferDocument;
-      let linkedEpisodes: ExportedEpisodeLinks[] = [];
-      if (format === 'md') {
-        const linksResponse = await fetch(`/api/studio/projects/${projectId}/episodes`);
-        const linksData = await linksResponse.json();
-        if (!linksResponse.ok) throw new Error(linksData.message || `HTTP ${linksResponse.status}`);
-        linkedEpisodes = linksData as ExportedEpisodeLinks[];
-      }
-      download(fileName(document.projectName, format), format === 'json' ? JSON.stringify(document, null, 2) + '\n' : markdown(document, linkedEpisodes), format === 'json' ? 'application/json;charset=utf-8' : 'text/markdown;charset=utf-8');
+      download(fileName(document.projectName, format), format === 'json' ? JSON.stringify(document, null, 2) + '\n' : markdown(document), format === 'json' ? 'application/json;charset=utf-8' : 'text/markdown;charset=utf-8');
       setStatus(format === 'json' ? 'Đã xuất JSON để chỉnh sửa và nhập lại.' : 'Đã xuất Markdown để kiểm tra.');
     } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
     finally { setBusy(false); }
@@ -107,7 +98,7 @@ export function ScriptTransferPanel({ projectId, canEdit, disabled, onImported }
 
   return <details className="script-transfer">
     <summary>Xuất / nhập kịch bản</summary>
-    <p className="muted">Tải Markdown để đọc toàn bộ tập, cảnh và shot. Tải JSON để chỉnh sửa rồi nhập lại vào đúng dự án. Dữ liệu asset đã ghim và phiên bản duyệt cũ được giữ nguyên.</p>
+    <p className="muted">Tải Markdown để đọc toàn bộ tập, cảnh, shot và asset đã ghim. Tải JSON để chỉnh sửa rồi nhập lại vào đúng dự án. Mảng assets dùng logicalId và versionId đã duyệt; khi ghi đè, bỏ trường assets để giữ liên kết cũ hoặc dùng [] để xóa liên kết. Phiên bản kịch bản đã duyệt được giữ nguyên.</p>
     <div className="script-transfer-actions"><button className="outline" disabled={busy || disabled} onClick={() => void exportFile('md')}>Tải Markdown</button><button className="outline" disabled={busy || disabled} onClick={() => void exportFile('json')}>Tải JSON chỉnh sửa</button></div>
     {canEdit && <div className="script-transfer-import">
       <label>Tệp kịch bản JSON<input type="file" accept=".json,application/json" disabled={busy || disabled} onChange={event => { void chooseFile(event.target.files?.[0]); event.target.value = ''; }} /></label>

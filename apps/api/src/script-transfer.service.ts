@@ -7,6 +7,11 @@ import { StudioService } from './studio.service';
 
 type Mode = 'merge' | 'override';
 type Change = { kind: 'episode' | 'scene' | 'shot'; action: 'add' | 'update'; label: string };
+function linkDocuments(links: { asset: { logicalId: string }; assetVersionId: string; role: string }[]) {
+  const byKey = new Map<string, { logicalId: string; versionId: string; role: string }>();
+  for (const link of links) byKey.set(`${link.assetVersionId}:${link.role}`, { logicalId: link.asset.logicalId, versionId: link.assetVersionId, role: link.role });
+  return [...byKey.values()].sort((a, b) => a.logicalId.localeCompare(b.logicalId) || a.versionId.localeCompare(b.versionId) || a.role.localeCompare(b.role));
+}
 
 @Injectable()
 export class ScriptTransferService {
@@ -15,7 +20,7 @@ export class ScriptTransferService {
   private async rows(db: Db | Prisma.TransactionClient, projectId: string) {
     return db.episode.findMany({
       where: { projectId }, orderBy: { number: 'asc' },
-      include: { scenes: { orderBy: { order: 'asc' }, include: { shots: { orderBy: { order: 'asc' } } } } },
+      include: { scenes: { orderBy: { order: 'asc' }, include: { links: { include: { asset: true } }, shots: { orderBy: { order: 'asc' }, include: { links: { include: { asset: true } } } } } } },
     });
   }
   private documentEpisodes(rows: Awaited<ReturnType<ScriptTransferService['rows']>>): ScriptTransferDocument['episodes'] {
@@ -23,9 +28,13 @@ export class ScriptTransferService {
       number: episode.number, title: episode.title,
       scenes: episode.scenes.map(scene => ({
         stableId: scene.stableId, order: scene.order, title: scene.title, content: scene.content as Record<string, unknown>,
-        shots: scene.shots.map(shot => ({ stableId: shot.stableId, order: shot.order, content: shot.content as Record<string, unknown> })),
+        assets: linkDocuments(scene.links),
+        shots: scene.shots.map(shot => ({ stableId: shot.stableId, order: shot.order, content: shot.content as Record<string, unknown>, assets: linkDocuments(shot.links) })),
       })),
     }));
+  }
+  async revision(projectId: string, db: Db | Prisma.TransactionClient = this.db) {
+    return scriptRevision(this.documentEpisodes(await this.rows(db, projectId)));
   }
   async export(userId: string, projectId: string): Promise<ScriptTransferDocument> {
     const project = await this.studio.project(userId, projectId);
@@ -62,12 +71,12 @@ export class ScriptTransferService {
           for (const shot of scene.shots) result.push({ kind: 'shot', action: 'add', label: `${scene.stableId} / ${shot.stableId}` });
           continue;
         }
-        if (mode === 'override' && (oldScene.title !== scene.title || oldScene.order !== scene.order || !isDeepStrictEqual(oldScene.content, scene.content))) result.push({ kind: 'scene', action: 'update', label: `Tập ${episode.number} / ${scene.stableId}` });
+        if (mode === 'override' && (oldScene.title !== scene.title || oldScene.order !== scene.order || !isDeepStrictEqual(oldScene.content, scene.content) || scene.assets !== undefined && !isDeepStrictEqual(oldScene.assets || [], scene.assets))) result.push({ kind: 'scene', action: 'update', label: `Tập ${episode.number} / ${scene.stableId}` });
         const currentShots = new Map(oldScene.shots.map(shot => [shot.stableId, shot]));
         for (const shot of scene.shots) {
           const oldShot = currentShots.get(shot.stableId);
           if (!oldShot) result.push({ kind: 'shot', action: 'add', label: `${scene.stableId} / ${shot.stableId}` });
-          else if (mode === 'override' && (oldShot.order !== shot.order || !isDeepStrictEqual(oldShot.content, shot.content))) result.push({ kind: 'shot', action: 'update', label: `${scene.stableId} / ${shot.stableId}` });
+          else if (mode === 'override' && (oldShot.order !== shot.order || !isDeepStrictEqual(oldShot.content, shot.content) || shot.assets !== undefined && !isDeepStrictEqual(oldShot.assets || [], shot.assets))) result.push({ kind: 'shot', action: 'update', label: `${scene.stableId} / ${shot.stableId}` });
         }
       }
     }
@@ -82,20 +91,37 @@ export class ScriptTransferService {
       for (const scene of episode.scenes) {
         const targetScene = targetEpisode.scenes.find(value => value.stableId === scene.stableId);
         if (!targetScene) { targetEpisode.scenes.push(structuredClone(scene)); continue; }
-        if (mode === 'override') { targetScene.title = scene.title; targetScene.order = scene.order; targetScene.content = scene.content; }
+        if (mode === 'override') { targetScene.title = scene.title; targetScene.order = scene.order; targetScene.content = scene.content; if (scene.assets !== undefined) targetScene.assets = scene.assets; }
         for (const shot of scene.shots) {
           const targetShot = targetScene.shots.find(value => value.stableId === shot.stableId);
           if (!targetShot) targetScene.shots.push(structuredClone(shot));
-          else if (mode === 'override') { targetShot.order = shot.order; targetShot.content = shot.content; }
+          else if (mode === 'override') { targetShot.order = shot.order; targetShot.content = shot.content; if (shot.assets !== undefined) targetShot.assets = shot.assets; }
         }
       }
     }
     try { validateScriptTransfer({ schemaVersion: '1.0', projectId: '', projectName: '', exportedAt: '', baseRevision: '0'.repeat(64), episodes: result }); }
     catch (error) { throw new BadRequestException(`Kịch bản sau khi nhập không hợp lệ: ${error instanceof Error ? error.message : String(error)}`); }
   }
+  private async assetIds(db: Db | Prisma.TransactionClient, projectId: string, episodes: ScriptTransferDocument['episodes']) {
+    const links = episodes.flatMap(episode => episode.scenes.flatMap(scene => [...(scene.assets || []), ...scene.shots.flatMap(shot => shot.assets || [])]));
+    const ids = [...new Set(links.map(link => link.versionId))];
+    if (!ids.length) return new Map<string, string>();
+    const versions = await db.assetVersion.findMany({ where: { id: { in: ids }, asset: { projectId } }, include: { asset: { select: { id: true, logicalId: true } } } });
+    const byId = new Map(versions.map(version => [version.id, version.asset]));
+    for (const link of links) {
+      const asset = byId.get(link.versionId);
+      if (!asset || asset.logicalId !== link.logicalId) throw new BadRequestException(`Asset ${link.logicalId}/${link.versionId} không thuộc dự án hoặc không khớp phiên bản`);
+    }
+    return new Map(versions.map(version => [version.id, version.asset.id]));
+  }
+  private async setLinks(tx: Prisma.TransactionClient, target: { sceneId?: string; shotId?: string }, links: NonNullable<ScriptTransferDocument['episodes'][number]['scenes'][number]['assets']>, assetIds: Map<string, string>) {
+    await tx.storyAssetLink.deleteMany({ where: target });
+    if (links.length) await tx.storyAssetLink.createMany({ data: links.map(link => ({ ...target, assetId: assetIds.get(link.versionId)!, assetVersionId: link.versionId, role: link.role })) });
+  }
   async preview(userId: string, projectId: string, raw: unknown) {
     await this.studio.project(userId, projectId, 'EDITOR');
     const { document, mode } = this.input(raw, projectId);
+    await this.assetIds(this.db, projectId, document.episodes);
     const current = this.documentEpisodes(await this.rows(this.db, projectId));
     this.validateResult(current, document.episodes, mode);
     const changes = this.changes(current, document.episodes, mode);
@@ -114,6 +140,7 @@ export class ScriptTransferService {
         const stored = await this.rows(tx, projectId);
         const current = this.documentEpisodes(stored);
         if (document.baseRevision !== scriptRevision(current)) throw new ConflictException('Kịch bản đã thay đổi sau khi xuất tệp; hãy xuất lại rồi nhập bản mới');
+        const assetIds = await this.assetIds(tx, projectId, document.episodes);
         this.validateResult(current, document.episodes, mode);
         const changes = this.changes(current, document.episodes, mode);
         const episodes = new Map(stored.map(episode => [episode.number, episode]));
@@ -127,27 +154,32 @@ export class ScriptTransferService {
           for (const incomingScene of incomingEpisode.scenes) {
             const oldScene = scenes.get(incomingScene.stableId);
             const scene = oldScene || await tx.scene.create({ data: { episodeId: episode.id, stableId: incomingScene.stableId, order: incomingScene.order, title: incomingScene.title, content: incomingScene.content as Prisma.InputJsonValue } });
+            const oldSceneLinks = oldScene ? linkDocuments(oldScene.links) : [];
+            const sceneLinksChanged = (!oldScene || mode === 'override') && incomingScene.assets !== undefined && !isDeepStrictEqual(oldSceneLinks, incomingScene.assets);
+            if (sceneLinksChanged) await this.setLinks(tx, { sceneId: scene.id }, incomingScene.assets!, assetIds);
             const shots = new Map(oldScene?.shots.map(shot => [shot.stableId, shot]) || []);
             let shotsChanged = false;
             for (const incomingShot of incomingScene.shots) {
               const oldShot = shots.get(incomingShot.stableId);
               if (!oldShot) {
-                await tx.shot.create({ data: { sceneId: scene.id, stableId: incomingShot.stableId, order: incomingShot.order, content: incomingShot.content as Prisma.InputJsonValue } });
+                const created = await tx.shot.create({ data: { sceneId: scene.id, stableId: incomingShot.stableId, order: incomingShot.order, content: incomingShot.content as Prisma.InputJsonValue } });
+                if (incomingShot.assets?.length) await this.setLinks(tx, { shotId: created.id }, incomingShot.assets, assetIds);
                 shotsChanged = true;
-              } else if (mode === 'override' && (oldShot.order !== incomingShot.order || !isDeepStrictEqual(oldShot.content, incomingShot.content))) {
+              } else if (mode === 'override' && (oldShot.order !== incomingShot.order || !isDeepStrictEqual(oldShot.content, incomingShot.content) || incomingShot.assets !== undefined && !isDeepStrictEqual(linkDocuments(oldShot.links), incomingShot.assets))) {
                 await tx.shot.update({ where: { id: oldShot.id }, data: { order: incomingShot.order, content: incomingShot.content as Prisma.InputJsonValue } });
+                if (incomingShot.assets !== undefined) await this.setLinks(tx, { shotId: oldShot.id }, incomingShot.assets, assetIds);
                 changedShotIds.add(oldShot.id);
                 shotsChanged = true;
               }
             }
             if (oldScene) {
               const sceneChanged = mode === 'override' && (oldScene.title !== incomingScene.title || oldScene.order !== incomingScene.order || !isDeepStrictEqual(oldScene.content, incomingScene.content));
-              if (sceneChanged || shotsChanged) {
+              if (sceneChanged || sceneLinksChanged || shotsChanged) {
                 await tx.scene.update({ where: { id: scene.id }, data: {
                   ...(sceneChanged ? { title: incomingScene.title, order: incomingScene.order, content: incomingScene.content as Prisma.InputJsonValue } : {}),
                   revision: { increment: 1 },
                 } });
-                if (sceneChanged) changedSceneIds.add(scene.id);
+                if (sceneChanged || sceneLinksChanged) changedSceneIds.add(scene.id);
               }
             }
           }

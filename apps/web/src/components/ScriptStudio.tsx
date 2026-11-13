@@ -10,6 +10,7 @@ import { ShotImportPanel } from './ShotImportPanel';
 type Asset = { id: string; logicalId: string; name: string; type: string; versions: { id: string; versionNo: number; storageKey?: string | null; metadata?: Record<string, unknown> | null }[] };
 type Scene = { id: string; stableId: string; title: string; order: number; revision: number; content: { action?: string; dialogue?: string; sourceFormat?: string; sourceSceneNumber?: string; heading?: string; characters?: string[] }; shots: { id: string; stableId: string; order: number; content: Record<string, unknown>; status: string }[]; links: { id: string; role: string; asset: Asset; assetVersion: { id: string; versionNo: number; metadata?: Record<string, unknown> | null } }[] };
 type Episode = { id: string; number: number; title: string; scenes: Scene[]; versions: { id: string; versionNo: number; status: string }[] };
+type ResetPreview = { revision: string; episodes: { id: string; number: number; title: string }[]; counts: { episodes: number; scenes: number; shots: number; takes: number; generationJobs: number; timelines: number; renders: number }; activeJobs: number; assetsPreserved: boolean };
 async function call<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
   const response = await fetch(`/api/studio/${path}`, { method, headers: { 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
   const data = await response.json();
@@ -17,7 +18,7 @@ async function call<T>(path: string, method = 'GET', body?: unknown): Promise<T>
   return data;
 }
 
-export function ScriptStudio({ projectId, assets, canReview, canEdit, brief }: { projectId: string; assets: Asset[]; canReview: boolean; canEdit: boolean; brief: { name: string; synopsis: string; genre: string; visualStyle: string; bible?: unknown } }) {
+export function ScriptStudio({ projectId, assets, canReview, canEdit, canReset, onChanged, brief }: { projectId: string; assets: Asset[]; canReview: boolean; canEdit: boolean; canReset: boolean; onChanged?: () => Promise<void>; brief: { name: string; synopsis: string; genre: string; visualStyle: string; bible?: unknown } }) {
   const [episodes, setEpisodes] = useState<Episode[]>([]);
   const [episodeId, setEpisodeId] = useState('');
   const [sceneId, setSceneId] = useState('');
@@ -33,6 +34,9 @@ export function ScriptStudio({ projectId, assets, canReview, canEdit, brief }: {
   const [saved, setSaved] = useState('');
   const [view, setView] = useState<'editor' | 'shots' | 'video' | 'generation'>('editor');
   const [selectedEpisodeIds, setSelectedEpisodeIds] = useState<string[]>([]);
+  const [resetPreview, setResetPreview] = useState<ResetPreview | null>(null);
+  const [resetSelection, setResetSelection] = useState<string[] | null>(null);
+  const [resetName, setResetName] = useState('');
   const load = useCallback(async () => setEpisodes(await call<Episode[]>(`projects/${projectId}/episodes`)), [projectId]);
   useEffect(() => { void load().catch(e => setError(String(e))); }, [load]);
   const episode = episodes.find(e => e.id === episodeId) || episodes[0];
@@ -113,6 +117,27 @@ export function ScriptStudio({ projectId, assets, canReview, canEdit, brief }: {
     setSelectedEpisodeIds([]);
     setSaved(`Đã duyệt ${result.succeeded.length} tập${result.failed.length ? `; ${result.failed.length} tập lỗi: ${result.failed.map(item => item.message).join('; ')}` : '.'}`);
   });
+  async function inspectReset(selectedIds?: string[]) {
+    if (dirty || busy) return;
+    setBusy(true); setError(''); setResetPreview(null); setResetName('');
+    try {
+      const ids = selectedIds?.length ? selectedIds : undefined;
+      const preview = await call<ResetPreview>(`projects/${projectId}/episodes/reset-preview`, 'POST', ids ? { episodeIds: ids } : {});
+      setResetSelection(ids || null); setResetPreview(preview);
+    } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
+    finally { setBusy(false); }
+  }
+  async function confirmReset() {
+    if (!resetPreview || resetName !== brief.name || resetPreview.activeJobs || busy) return;
+    setBusy(true); setError('');
+    try {
+      const result = await call<{ deletedEpisodes: number; mediaCleanupFailed: number }>(`projects/${projectId}/episodes/reset`, 'POST', { ...(resetSelection ? { episodeIds: resetSelection } : {}), projectName: resetName, revision: resetPreview.revision });
+      setEpisodeId(''); setSceneId(''); setSelectedEpisodeIds([]); setResetPreview(null); setResetSelection(null); setResetName('');
+      await load(); await onChanged?.();
+      setSaved(`Đã xóa ${result.deletedEpisodes} tập; asset vẫn được giữ.${result.mediaCleanupFailed ? ` ${result.mediaCleanupFailed} tệp media cần dọn lại.` : ''}`);
+    } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); setResetPreview(null); }
+    finally { setBusy(false); }
+  }
   const deleteScene = () => {
     if (!scene || !window.confirm(`Xóa cảnh "${scene.title}" và các shot nháp bên trong?`)) return;
     void run(async () => { await call(`scenes/${scene.id}`, 'DELETE'); setSceneId(''); setSaved('Đã xóa cảnh.'); });
@@ -141,10 +166,12 @@ export function ScriptStudio({ projectId, assets, canReview, canEdit, brief }: {
         {episode?.id === item.id && item.scenes.map(candidate => <button key={candidate.id} className={`tree-scene ${scene?.id === candidate.id ? 'active' : ''}`} disabled={busy} onClick={() => void chooseScene(candidate.id)}>{candidate.title}<small>{candidate.shots.length} shots</small></button>)}
       </div>)}
       {canReview && <div className="tree-form"><button className="outline" disabled={busy || !selectedEpisodeIds.length} onClick={() => void approveSelected()}>Duyệt {selectedEpisodeIds.length} tập đã chọn</button><small>Duyệt toàn bộ cảnh và shot trong từng phiên bản tập.</small></div>}
+      {canReset && !!episodes.length && <div className="tree-form"><button className="danger-outline" disabled={busy || dirty || !selectedEpisodeIds.length} onClick={() => void inspectReset(selectedEpisodeIds)}>Xóa {selectedEpisodeIds.length} tập đã chọn</button><button className="danger-outline" disabled={busy || dirty} onClick={() => void inspectReset()}>Xóa toàn bộ tập</button><small>Chỉ chủ workspace được xóa. Hệ thống sẽ xem trước video, job và timeline bị ảnh hưởng; asset đã duyệt được giữ.</small></div>}
       {canEdit && <div className="tree-form"><input placeholder="New episode title" value={episodeTitle} onChange={event => setEpisodeTitle(event.target.value)} /><button className="outline" disabled={busy} onClick={() => void createEpisode()}>＋ Episode</button></div>}
     </aside>
     <section className="script-main">
       {error && <div className="error-banner" role="alert">{error}<button onClick={() => setError('')}>Dismiss</button></div>}
+      {saved && <p role="status">{saved}</p>}
       <ScriptTransferPanel key={projectId} projectId={projectId} canEdit={canEdit} disabled={busy || dirty} onImported={load} />
       {!episode ? <div className="empty">Create an episode to begin writing.</div> : <>
         <div className="script-toolbar"><div><p className="eyebrow">EPISODE {String(episode.number).padStart(2, '0')}</p><h2>{episode.title}</h2><small>{episode.versions[0] ? `Approved v${episode.versions[0].versionNo}` : 'No approved version'} · {episode.scenes.length} scenes</small></div>{canReview && <button className="outline" disabled={busy || dirty || !episode.scenes.length} onClick={() => void approve()}>Duyệt phiên bản tập</button>}</div>
@@ -169,5 +196,13 @@ export function ScriptStudio({ projectId, assets, canReview, canEdit, brief }: {
         {canEdit && <div className="inline-form new-scene"><input placeholder="New scene title" value={sceneTitle} onChange={event => setSceneTitle(event.target.value)} /><button className="outline" disabled={busy} onClick={() => void createScene()}>＋ Add scene</button></div>}
       </>}
     </section>
+    {resetPreview && <div className="modal-backdrop" role="presentation" onClick={() => setResetPreview(null)}><section className="modal-card episode-reset-dialog" role="dialog" aria-modal="true" aria-labelledby="episode-reset-title" onClick={event => event.stopPropagation()}>
+      <h2 id="episode-reset-title">Xóa {resetPreview.counts.episodes} tập?</h2>
+      <p>{resetPreview.episodes.map(item => `EP${item.number} ${item.title}`).join(', ')}</p>
+      <p>Thao tác sẽ xóa {resetPreview.counts.scenes} cảnh, {resetPreview.counts.shots} shot, {resetPreview.counts.takes} take, {resetPreview.counts.generationJobs} job, {resetPreview.counts.timelines} timeline và {resetPreview.counts.renders} bản render liên quan. Asset Library vẫn được giữ.</p>
+      {resetPreview.activeJobs > 0 && <p className="error" role="alert">Có {resetPreview.activeJobs} job đang chạy. Hãy đợi job hoàn tất.</p>}
+      <label>Nhập chính xác tên phim để xác nhận: <strong>{brief.name}</strong><input value={resetName} onChange={event => setResetName(event.target.value)} autoComplete="off" /></label>
+      <div className="inline-form"><button type="button" className="outline" onClick={() => setResetPreview(null)}>Hủy</button><button type="button" className="danger-outline" disabled={busy || resetPreview.activeJobs > 0 || resetName !== brief.name} onClick={() => void confirmReset()}>Xóa tập và dữ liệu phụ thuộc</button></div>
+    </section></div>}
   </div>;
 }

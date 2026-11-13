@@ -71,3 +71,9 @@ Mặc định form chỉ gửi **prompt chữ**. Nếu chọn “Dùng ảnh cũ
 Giá Viggle được ước tính theo độ phân giải, thời lượng và lựa chọn enhance. Kling và Seedance không có giá cố định trong code vì phụ thuộc model và tài khoản; kiểm tra bảng giá và hạn mức hiện hành trước khi bật. Job vẫn ghi nhận chi phí thực nếu Kling trả về khoản thanh toán USD; các provider khác có thể chưa trả chi phí thực trong phản hồi task. API kiểm tra thông số trước khi xếp hàng và lưu cùng job để worker dùng đúng giá trị đã chọn. Job cũ đã xếp hàng trước khi có form tùy chọn vẫn chạy bằng cấu hình trước đây.
 
 Tài liệu API chính thức: [Viggle H3](https://docs.viggle.ai/v1/api-reference/videos/create-from-first-frame), [Kling Image to Video](https://kling.ai/document-api/apiReference/model/imageToVideo), [BytePlus Seedance](https://docs.byteplus.com/en/docs/modelark/create-video-generation-task-api).
+
+## Dựng cảnh nhiều shot bằng ModelArk
+
+Mỗi shot được gửi như một task độc lập. Gói prompt hiện ghi lại bối cảnh, nhịp hành động, shot ngay trước, cách giữ nhân vật/đạo cụ/ánh sáng và lời thoại dành cho shot. Khi shot không có `content.dialogue`, các dòng trong `scene.content.dialogue` được phân theo thứ tự shot; hãy sửa tay nếu cần thay người nói hoặc nhịp thoại. Muốn nối hình thật sát, duyệt take trước, lấy `actual last frame` và ghim làm first frame của shot sau; prompt chữ không thay thế được frame nối.
+
+Seedance 1.5 Pro hiển thị trong danh sách model ở trạng thái vô hiệu vì [BytePlus đã ngừng model `seedance-1-5-pro-251215` từ 11/11/2026](https://docs.byteplus.com/en/docs/modelark/model-deprecation-notice). API từ chối model đó với thông báo rõ ràng; chọn Seedance 2.0 Mini hoặc model đang hoạt động để chạy job mới.

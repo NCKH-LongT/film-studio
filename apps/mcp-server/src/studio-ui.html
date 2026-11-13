@@ -61,7 +61,7 @@
       if (typeof message.id === 'number') { const entry = pending.get(message.id); if (!entry) return; pending.delete(message.id); message.error ? entry.reject(message.error) : entry.resolve(message.result); }
       else if (message.method === 'ui/notifications/tool-result') receive(message.params);
     },{passive:true});
-    const ready = request('ui/initialize',{appInfo:{name:'film-studio-board',version:'0.1.0'},appCapabilities:{},protocolVersion:'2026-01-26'}).then(() => notify('ui/notifications/initialized',{}));
+    const ready = request('ui/initialize',{appInfo:{name:'film-studio-board',version:'0.2.0'},appCapabilities:{},protocolVersion:'2026-01-26'}).then(() => notify('ui/notifications/initialized',{}));
     async function openProject(projectId) {
       elements.error.textContent = ''; setBusy(true); elements.status.textContent = 'Đang tải dự án…';
       try { await ready; receive(await request('tools/call',{name:'film_open_studio',arguments:projectId ? {projectId} : {}})); elements.status.textContent = ''; }

@@ -18,6 +18,7 @@ export class ProductionVideoService {
     if (!['viggle','kling','seedance'].includes(selected)) throw new BadRequestException('Provider phải là viggle, kling hoặc seedance');
     const provider = selected as Provider;
     const configuredModel = process.env.BYTEPLUS_MODEL || process.env.SEEDANCE_MODEL || '';
+    if (provider === 'seedance' && (selectedModel === 'seedance-1-5-pro-251215' || !selectedModel && configuredModel === 'seedance-1-5-pro-251215')) throw new BadRequestException('Seedance 1.5 Pro đã ngừng cung cấp từ 11/11/2026; chọn Seedance 2.0 Mini hoặc model còn hoạt động');
     if (selectedModel && (provider !== 'seedance' || selectedModel !== configuredModel && !bytePlusVideoModels.some(model => model.id === selectedModel))) throw new BadRequestException('Model BytePlus không được hỗ trợ trong luồng ảnh tham chiếu');
     const shot = await this.db.shot.findUnique({ where: { id: shotId }, include: {
       scene: { include: { episode: { include: { project: true, versions: { where: { status: 'APPROVED' }, orderBy: { versionNo: 'desc' }, take: 1 } } }, references: { include: { design: true } }, links: { include: { assetVersion: true, asset: true } } } },
@@ -52,14 +53,25 @@ export class ProductionVideoService {
     const requestedDuration = typeof shotContent.durationSec === 'number' && Number.isFinite(shotContent.durationSec) ? shotContent.durationSec : 5;
     const durationSec = overrides?.durationSec ?? Math.max(provider === 'viggle' ? 5 : provider === 'seedance' ? 4 : 3, Math.min(provider === 'seedance' ? bytePlusCapabilities?.maxDurationSec || 15 : 15, Math.round(requestedDuration)));
     const aspectRatio = overrides?.aspectRatio || project.aspectRatio;
-    const shotBeat = String(shotContent.description || content.action || '').split(/[.;\n]/).map(part => part.trim()).find(Boolean) || 'A subtle natural movement in the established scene';
+    const sceneShots = await this.db.shot.findMany({ where: { sceneId: shot.sceneId }, orderBy: [{ order: 'asc' }, { id: 'asc' }], select: { id: true, stableId: true, content: true, order: true } });
+    const shotIndex = sceneShots.findIndex(item => item.id === shotId);
+    const previous = shotIndex > 0 ? sceneShots[shotIndex - 1] : null;
+    const previousContent = previous?.content && typeof previous.content === 'object' && !Array.isArray(previous.content) ? previous.content as Record<string, unknown> : {};
+    const sceneLines = typeof content.dialogue === 'string' ? content.dialogue.split(/\n+/).map(line => line.trim()).filter(Boolean) : [];
+    const assignedLines = sceneShots.length ? sceneLines.filter((_, index) => index % sceneShots.length === shotIndex) : [];
+    const spoken = String(shotContent.dialogue || shotContent.spokenLines || assignedLines.join(' ') || '').trim();
+    const shotBeat = String(shotContent.videoPrompt || shotContent.motionPrompt || shotContent.description || shotContent.action || content.action || '').trim() || 'A subtle natural movement in the established scene';
+    const priorBeat = String(previousContent.description || previousContent.action || '').trim();
+    const continuity = previous ? `Previous shot ${previous.stableId} ended after: ${priorBeat.slice(0, 180) || 'the established action'}. Start this shot from the same character positions, wardrobe, props, lighting and camera direction; bridge the motion naturally.` : 'Establish the starting positions, wardrobe, props and lighting clearly for the next shot.';
     const prompt = [
-      `Create one ${aspectRatio} cinematic video shot, ${durationSec} seconds, for ${project.name}.`,
-      `Scene: ${String(content.heading || shot.scene.title).slice(0, 140)}. Visual style: ${String(project.visualStyle || 'natural cinematic').slice(0, 100)}.`,
-      `One continuous real-time action: ${shotBeat.slice(0, 320)}.`,
-      `Pace: normal human movement and natural physics. No time-lapse, montage, fast-forward, speed ramp, or sudden camera cut. Begin settled, let the single action unfold, and hold the final pose briefly.`,
-      `Preserve the identity, clothing, props and set layout shown in the supplied images. Add voice, captions and readable text in post-production.`,
-    ].join('\n\n').slice(0, 1700);
+      `SHOT ${shot.stableId} · ${durationSec}s · ${aspectRatio}. ${project.name}.`,
+      `SETTING: ${String(content.heading || shot.scene.title).slice(0, 180)}. Style: ${String(project.visualStyle || 'natural cinematic').slice(0, 120)}.`,
+      `CONTINUITY: ${continuity} This is an independent generation request; use only the supplied images and this written continuity, never assume the model remembers another clip.${firstFrame ? ' Start exactly from the supplied first frame.' : ''}`,
+      `ACTION AND CAMERA: ${shotBeat.slice(0, 560)}. ${typeof shotContent.camera === 'string' ? `Camera: ${shotContent.camera.slice(0, 180)}.` : ''}`,
+      `TIMING: 0–1s settle into the pose; 1–${Math.max(2, durationSec - 1)}s perform one continuous action at normal human speed; final second hold a stable pose for the next shot. Natural physics. No time-lapse, montage, speed ramp, jump cut or sudden camera cut.`,
+      spoken && bytePlusCapabilities?.supportsAudio !== false ? `DIALOGUE / AUDIO: ${spoken.slice(0, 420)}. Speak only these lines in this shot, with natural timing; preserve the original language and speaker. Do not add extra dialogue.` : 'AUDIO: No spoken line assigned to this shot; do not invent dialogue. Add any narration or subtitles in post-production.',
+      `REFERENCES: Preserve the character identity, wardrobe, props and set layout shown in approved images. Keep a consistent screen direction. Do not add readable text or captions to the video.`,
+    ].filter(Boolean).join('\n\n').slice(0, 2400);
     const userKey = await this.db.userProviderKey.findFirst({ where: { userId, provider: { in: provider === 'seedance' ? ['byteplus', 'bytedance'] : [provider] } }, select: { encryptedValue: true } });
     const configured = provider === 'kling' ? !!(userKey || process.env.KLING_API_KEY) : provider === 'viggle' ? !!(userKey || process.env.VIGGLE_API_KEY) : !!(userKey || process.env.BYTEPLUS_API_KEY || process.env.SEEDANCE_API_KEY) && !!bytePlusCapabilities;
     const paidEnabled = process.env.ENABLE_PAID_PROVIDERS === 'true';

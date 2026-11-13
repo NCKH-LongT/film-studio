@@ -150,6 +150,25 @@ export class StudioService {
       return { ...rest, episodes: [...episodes.values()].sort((a, b) => a.number - b.number) };
     }) }));
   }
+  async assetCatalog(userId: string, projectId: string) {
+    const project = await this.project(userId, projectId);
+    const assets = await this.listAssets(userId, projectId);
+    return {
+      schemaVersion: '1.0', projectId, projectName: project.name, exportedAt: new Date().toISOString(),
+      assets: assets.map(asset => {
+        const slots = new Set<string>();
+        const versions = asset.versions.filter(version => {
+          if (!version.storageKey) return false;
+          const metadata = version.metadata && typeof version.metadata === 'object' && !Array.isArray(version.metadata) ? version.metadata as Record<string, unknown> : {};
+          const slot = String(metadata.fileName || metadata.imageName || `version-${version.versionNo}`);
+          if (slots.has(slot)) return false;
+          slots.add(slot); return true;
+        });
+        return { id: asset.id, logicalId: asset.logicalId, type: asset.type, name: asset.name, description: asset.description,
+          versions: versions.map(version => ({ versionId: version.id, versionNo: version.versionNo, mediaPath: `/api/studio/assets/versions/${version.id}/media`, metadata: version.metadata, markdown: version.markdown, episodes: version.episodes })) };
+      }),
+    };
+  }
   async createAsset(userId: string, projectId: string, raw: unknown) {
     await this.project(userId, projectId, 'EDITOR'); const x = assetInput.parse(raw);
     return this.db.asset.create({ data: { projectId, logicalId: x.logicalId, type: x.type as AssetType, name: x.name, description: x.description, versions: { create: { versionNo: 1, metadata: x.metadata as Prisma.InputJsonValue, sha256: sha256(JSON.stringify(x)), sourceKind: 'manual' } } }, include: { versions: true } });

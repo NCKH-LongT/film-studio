@@ -8,6 +8,20 @@ export type AssetVersion = {
 export type Asset = { id: string; logicalId: string; name: string; type: string; masterVersionId?: string | null; versions: AssetVersion[] };
 type AlbumPlan = { assetId: string; assetName: string; images: { sourceVersionId: string; fileName: string; prompt: string }[]; workInstruction: string; estimatedCostUsd: number };
 type SharedItem = { id: string; kind: string; name: string; description: string; owner: string; fileCount: number; mine: boolean };
+type AssetCatalog = { schemaVersion: string; projectId: string; projectName: string; exportedAt: string; assets: { id: string; logicalId: string; type: string; name: string; description: string; versions: { versionId: string; versionNo: number; mediaPath: string; metadata: unknown; markdown?: string | null; episodes: { number: number; title: string }[] }[] }[] };
+function catalogMarkdown(catalog: AssetCatalog) {
+  const lines = [`# Assets · ${catalog.projectName}`, '', `Project ID: ${catalog.projectId}`, `Xuất lúc: ${catalog.exportedAt}`, '', 'Dùng logicalId và versionId khi gắn ảnh vào cảnh/shot. Chỉ dùng ảnh đã duyệt.', ''];
+  for (const asset of catalog.assets) {
+    lines.push(`## ${asset.name} · @${asset.logicalId}`, '', `Loại: ${asset.type}`, `Mô tả: ${asset.description || 'Chưa có'}`, '');
+    for (const version of asset.versions) lines.push(`### Ảnh v${version.versionNo} · ${version.versionId}`, '', `Media: ${version.mediaPath}`, `Tập đang dùng: ${version.episodes.map(episode => episode.number).join(', ') || 'Chưa gắn'}`, '', '````json', JSON.stringify(version.metadata || {}, null, 2), '````', '', version.markdown || '', '');
+  }
+  return lines.join('\n');
+}
+function downloadCatalog(name: string, content: string, mime: string) {
+  const url = URL.createObjectURL(new Blob([content], { type: mime }));
+  const link = document.createElement('a'); link.href = url; link.download = name; link.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
 const sections = [
   { type: 'CHARACTER', title: 'Nhân vật' },
   { type: 'LOCATION', title: 'Bối cảnh' },
@@ -47,6 +61,21 @@ export function AssetLibrary({ projectId, assets, onAdd, onRegenerate, onOpenAi,
   const [sharedQuery, setSharedQuery] = useState('');
   const [sharedBusy, setSharedBusy] = useState(false);
   const [sharedStatus, setSharedStatus] = useState('');
+  const [exportBusy, setExportBusy] = useState(false);
+  async function exportCatalog(format: 'json' | 'md', assetId?: string) {
+    setExportBusy(true); setAlbumError('');
+    try {
+      const response = await fetch(`/api/studio/projects/${projectId}/asset-catalog`);
+      const result = await response.json(); if (!response.ok) throw new Error(result.message || `HTTP ${response.status}`);
+      const catalog = result as AssetCatalog;
+      const selected = assetId ? catalog.assets.filter(asset => asset.id === assetId) : catalog.assets;
+      if (!selected.length) throw new Error('Không tìm thấy bộ asset để xuất');
+      const subset = { ...catalog, assets: selected };
+      const stem = (assetId ? selected[0]!.logicalId : catalog.projectName).normalize('NFKD').replace(/[^A-Za-z0-9_-]+/g, '-').slice(0, 60) || 'assets';
+      downloadCatalog(`${stem}-assets.${format}`, format === 'json' ? JSON.stringify(subset, null, 2) + '\n' : catalogMarkdown(subset), format === 'json' ? 'application/json;charset=utf-8' : 'text/markdown;charset=utf-8');
+    } catch (cause) { setAlbumError(cause instanceof Error ? cause.message : String(cause)); }
+    finally { setExportBusy(false); }
+  }
   async function loadShared(query = sharedQuery) {
     setSharedBusy(true);
     try { const response = await fetch(`/api/studio/shared-library?q=${encodeURIComponent(query)}`); const result = await response.json(); if (!response.ok) throw new Error(result.message || `HTTP ${response.status}`); setSharedItems((result as SharedItem[]).filter(item => item.kind !== 'AUDIO')); }
@@ -120,7 +149,7 @@ export function AssetLibrary({ projectId, assets, onAdd, onRegenerate, onOpenAi,
     return () => window.removeEventListener('keydown', onKey);
   }, [selected, album, selectedAlbum]);
   return <>
-    <div className="section-head"><div><p className="eyebrow">APPROVED REFERENCES</p><h2>Asset Library</h2><p className="muted">{assets.length} bộ asset · {assets.reduce((sum, asset) => sum + versionsFor(asset).length, 0)} ảnh hiện hành</p></div><div className="inline-form"><button className="outline" type="button" onClick={() => { setShowShared(value => !value); if (!showShared) void loadShared(''); }}>Tìm bộ ảnh dùng chung</button><button className="primary" onClick={onAdd}>+ Thêm assets</button></div></div>
+    <div className="section-head"><div><p className="eyebrow">APPROVED REFERENCES</p><h2>Asset Library</h2><p className="muted">{assets.length} bộ asset · {assets.reduce((sum, asset) => sum + versionsFor(asset).length, 0)} ảnh hiện hành</p></div><div className="inline-form"><button className="outline" type="button" disabled={exportBusy || !assets.length} onClick={() => void exportCatalog('json')}>Xuất JSON</button><button className="outline" type="button" disabled={exportBusy || !assets.length} onClick={() => void exportCatalog('md')}>Xuất MD</button><button className="outline" type="button" onClick={() => { setShowShared(value => !value); if (!showShared) void loadShared(''); }}>Tìm bộ ảnh dùng chung</button><button className="primary" onClick={onAdd}>+ Thêm assets</button></div></div>
     {showShared && <section className="panel shared-library-panel"><h3>Thư viện ảnh dùng chung</h3><p className="muted">Bộ ảnh chỉ xuất hiện ở đây khi chủ dự án chọn chia sẻ. Khi thêm, hệ thống tạo bản sao cho dự án này để ảnh không mất nếu dự án nguồn bị xóa.</p><form className="inline-form" onSubmit={event => { event.preventDefault(); void loadShared(); }}><input type="search" value={sharedQuery} onChange={event => setSharedQuery(event.target.value)} placeholder="Tìm nhân vật, props, bối cảnh" aria-label="Tìm bộ ảnh" /><button type="submit" className="outline" disabled={sharedBusy}>Tìm</button></form><div className="shared-library-grid">{sharedItems.map(item => <article key={item.id}><img src={`/api/studio/shared-library/${item.id}/files/0/media?size=thumb`} alt={item.name} loading="lazy" /><strong>{item.name}</strong><small>{item.kind} · {item.fileCount} ảnh · {item.owner}</small><button type="button" className="primary" disabled={sharedBusy || !onRegenerate} onClick={() => void importShared(item)}>Thêm vào dự án</button>{item.mine && <button type="button" className="danger-outline" disabled={sharedBusy} onClick={() => void unpublishShared(item)}>Gỡ chia sẻ</button>}</article>)}</div>{!sharedItems.length && !sharedBusy && <p className="muted">Chưa tìm thấy bộ ảnh phù hợp.</p>}{sharedBusy && <p role="status">Đang xử lý…</p>}{sharedStatus && <p role="status">{sharedStatus}</p>}</section>}
     {albumBusy && !album && <p role="status">Đang đọc bộ ảnh...</p>}
     {albumError && !album && <p className="error" role="alert">{albumError}</p>}
@@ -131,7 +160,7 @@ export function AssetLibrary({ projectId, assets, onAdd, onRegenerate, onOpenAi,
       return <section className="asset-section" key={section.type} aria-label={section.title}>
         <div className="section-head"><h3>{section.title}</h3><span>{members.length} bộ · {members.reduce((sum, asset) => sum + versionsFor(asset).length, 0)} ảnh</span></div>
         {members.length ? <div className="asset-grid">{members.map(asset => <article className="asset-card asset-album" key={asset.id}>
-          <div className="asset-album-head"><div><small>{asset.type}</small><h3>{asset.name}</h3><p>{versionsFor(asset).length} ảnh hiện hành · {asset.logicalId}</p></div>{onRegenerate && ['CHARACTER', 'PROP', 'LOCATION'].includes(asset.type) && <div className="inline-form"><button className="outline" type="button" disabled={albumBusy || sharedBusy} onClick={() => void publishShared(asset)}>Chia sẻ bộ ảnh</button><button className="outline" type="button" disabled={albumBusy} onClick={() => void openAlbum(asset)}>Tạo lại bộ ảnh</button></div>}</div>
+          <div className="asset-album-head"><div><small>{asset.type}</small><h3>{asset.name}</h3><p>{versionsFor(asset).length} ảnh hiện hành · {asset.logicalId}</p></div><div className="inline-form"><button className="outline" type="button" disabled={exportBusy} onClick={() => void exportCatalog('json', asset.id)}>JSON</button><button className="outline" type="button" disabled={exportBusy} onClick={() => void exportCatalog('md', asset.id)}>MD</button>{onRegenerate && ['CHARACTER', 'PROP', 'LOCATION'].includes(asset.type) && <><button className="outline" type="button" disabled={albumBusy || sharedBusy} onClick={() => void publishShared(asset)}>Chia sẻ bộ ảnh</button><button className="outline" type="button" disabled={albumBusy} onClick={() => void openAlbum(asset)}>Tạo lại bộ ảnh</button></>}</div></div>
           <div className="asset-thumbnails">{versionsFor(asset).slice(0, 1).map(version => <button className="asset-thumbnail" key={version.id} onClick={() => { setSelectedAlbum(asset); setAlbumFocusId(version.id); }} aria-label={`Xem bộ ảnh ${asset.name}`}>
             <span className="asset-thumbnail-image">{version.storageKey ? <img src={`${imageUrl(version)}?size=thumb`} alt={meta(version, 'imageName') || asset.name} loading="lazy" decoding="async" /> : <span>✦</span>}</span>
             <strong>{meta(version, 'imageName') || (asset.versions.length > 1 ? `Bản ${version.versionNo}` : asset.name)}</strong>
