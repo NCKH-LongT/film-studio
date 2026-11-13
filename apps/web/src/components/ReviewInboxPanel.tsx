@@ -1,5 +1,5 @@
 'use client';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { DriveImporter } from './DriveImporter';
 import { ZipImporter } from './ZipImporter';
 import { FolderImporter } from './FolderImporter';
@@ -20,6 +20,14 @@ export function ReviewInboxPanel({ projectId, batches, canReview, canEdit, onCha
   const [view, setView] = useState<View>('queue');
   const [filter, setFilter] = useState<'PENDING' | 'PROBLEMS' | 'ALL'>('PENDING');
   const [sectionFilter, setSectionFilter] = useState('ALL');
+  const [openGroupKey, setOpenGroupKey] = useState('');
+  const [focusItemId, setFocusItemId] = useState('');
+  useEffect(() => {
+    if (!openGroupKey) return;
+    const close = (event: KeyboardEvent) => { if (event.key === 'Escape') setOpenGroupKey(''); };
+    window.addEventListener('keydown', close);
+    return () => window.removeEventListener('keydown', close);
+  }, [openGroupKey]);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [staleIds, setStaleIds] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
@@ -34,6 +42,8 @@ export function ReviewInboxPanel({ projectId, batches, canReview, canEdit, onCha
   const entries: ReviewEntry<ImportItem>[] = batches.flatMap(batch => batch.items.map(item => ({ item, batch })));
   const filteredEntries = entries.filter(({ item }) => filter === 'ALL' || (filter === 'PENDING' ? item.reviewStatus === 'PENDING' : hasImportProblem(item)));
   const sections = groupReviewEntries(filteredEntries).filter(section => sectionFilter === 'ALL' || section.key === sectionFilter);
+  const openGroup = sections.flatMap(section => section.groups).find(group => group.key === openGroupKey);
+  const focusedEntry = openGroup?.entries.find(entry => entry.item.id === focusItemId) || openGroup?.entries[0];
   const visibleItems = sections.flatMap(section => section.groups.flatMap(group => group.entries.map(entry => entry.item)));
   const visibleReadyIds = visibleItems.filter(isReviewReady).map(item => item.id);
   const visibleProblemIds = visibleItems.filter(hasImportProblem).map(item => item.id);
@@ -142,19 +152,15 @@ export function ReviewInboxPanel({ projectId, batches, canReview, canEdit, onCha
                 {canEdit && !!problemIds.length && <button className="danger-outline" disabled={busy} onClick={() => deleteProblems(problemIds)}>Xóa lỗi ({problemIds.length})</button>}
               </div>
             </div>
-            <div className="review-image-grid">{group.entries.map(({ item, batch }) => <article key={item.id} className="review-image-card">
-              <div className="review-image-top">
-                {canReview && item.reviewStatus === 'PENDING' && <input type="checkbox" checked={selectedIds.includes(item.id)} onChange={() => toggle(item.id)} aria-label={`Chọn ${item.name}`} />}
-                <span className={`badge ${item.reviewStatus.toLowerCase()}`}>{item.reviewStatus}</span>
-              </div>
-              <div className="review-image-preview">{item.storageKey ? <a href={`/api/studio/imports/items/${item.id}/media`} target="_blank" rel="noreferrer" aria-label={`Mở ảnh ${item.name}`}><img alt={item.name} src={`/api/studio/imports/items/${item.id}/media?size=thumb`} loading="lazy" decoding="async" /></a> : <span>Chưa có ảnh</span>}</div>
-              <div className="review-image-info"><strong title={item.name}>{item.name}</strong><small>{item.logicalId} · {item.mediaState}</small><small>{batch.sourceType.toUpperCase()} · {new Date(batch.createdAt).toLocaleString()}</small>{item.error && <p className="error" role="alert">{item.error}</p>}{item.markdown && <details><summary>Xem tài liệu</summary><pre>{item.markdown}</pre></details>}{item.normalizedData && Object.keys(item.normalizedData).length > 0 && <details><summary>Thuộc tính</summary><pre>{JSON.stringify(item.normalizedData, null, 2)}</pre></details>}</div>
-              <div className="review-image-actions">{canReview && item.reviewStatus === 'PENDING' && <>{item.mediaState === 'PENDING_BINARY' && <label className="outline">Tải ảnh còn thiếu<input type="file" accept="image/png,image/jpeg,image/webp" className="file-input-hidden" disabled={busy} onChange={event => { const file = event.target.files?.[0]; if (file) void upload(item.id, file); event.target.value = ''; }} /></label>}<button disabled={busy} onClick={() => void review(item.id, 'reject')}>Từ chối</button><button className="primary" disabled={busy || !isReviewReady(item)} onClick={() => void review(item.id, 'approve')}>Duyệt</button></>}{canEdit && item.reviewStatus !== 'APPROVED' && <button className="danger-outline" disabled={busy} onClick={() => remove(item)}>Xóa nháp</button>}</div>
-            </article>)}</div>
+            <button type="button" className="review-group-cover" onClick={() => { setOpenGroupKey(group.key); setFocusItemId(group.entries[0]?.item.id || ''); }}>
+              {group.entries[0]?.item.storageKey ? <img src={`/api/studio/imports/items/${group.entries[0].item.id}/media?size=thumb`} alt="" loading="lazy" /> : <span>Chưa có ảnh</span>}
+              <span>Xem {group.entries.length} ảnh của {group.name}</span>
+            </button>
           </section>;
         })}
       </section>)}
     </>}
+    {openGroup && focusedEntry && <div className="asset-modal-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) setOpenGroupKey(''); }}><div className="panel asset-gallery-dialog" role="dialog" aria-modal="true" aria-label={`Duyệt bộ ảnh ${openGroup.name}`}><div className="section-head"><h2>{openGroup.name} · {openGroup.entries.length} ảnh</h2><button type="button" className="outline" autoFocus onClick={() => setOpenGroupKey('')}>Đóng</button></div><div className="image-gallery-columns"><div className="image-gallery-list" aria-label="Danh sách ảnh chờ duyệt">{openGroup.entries.map(({ item }) => <button type="button" key={item.id} className={item.id === focusedEntry.item.id ? 'active' : ''} onClick={() => setFocusItemId(item.id)}>{item.storageKey ? <img src={`/api/studio/imports/items/${item.id}/media?size=thumb`} alt="" loading="lazy" /> : <span>?</span>}<span>{item.name}<small>{item.reviewStatus} · {item.mediaState}</small></span></button>)}</div><div className="image-gallery-detail">{focusedEntry.item.storageKey ? <img src={`/api/studio/imports/items/${focusedEntry.item.id}/media`} alt={focusedEntry.item.name} /> : <p>Ảnh chưa được tải lên.</p>}<h3>{focusedEntry.item.name}</h3><p>{focusedEntry.item.logicalId} · {focusedEntry.item.reviewStatus} · {focusedEntry.batch.sourceType.toUpperCase()}</p>{focusedEntry.item.error && <p className="error">{focusedEntry.item.error}</p>}<div className="review-image-actions">{canReview && focusedEntry.item.reviewStatus === 'PENDING' && <><label><input type="checkbox" checked={selectedIds.includes(focusedEntry.item.id)} onChange={() => toggle(focusedEntry.item.id)} /> Chọn</label>{focusedEntry.item.mediaState === 'PENDING_BINARY' && <label className="outline">Tải ảnh còn thiếu<input type="file" accept="image/png,image/jpeg,image/webp" className="file-input-hidden" disabled={busy} onChange={event => { const file = event.target.files?.[0]; if (file) void upload(focusedEntry.item.id, file); event.target.value = ''; }} /></label>}<button type="button" disabled={busy} onClick={() => void review(focusedEntry.item.id, 'reject')}>Từ chối</button><button type="button" className="primary" disabled={busy || !isReviewReady(focusedEntry.item)} onClick={() => void review(focusedEntry.item.id, 'approve')}>Duyệt</button></>}{canEdit && focusedEntry.item.reviewStatus !== 'APPROVED' && <button type="button" className="danger-outline" disabled={busy} onClick={() => remove(focusedEntry.item)}>Xóa nháp</button>}</div><details className="image-more"><summary aria-label="Thông tin ảnh">⋮</summary><small>{new Date(focusedEntry.batch.createdAt).toLocaleString()}</small>{focusedEntry.item.markdown && <pre>{focusedEntry.item.markdown}</pre>}{focusedEntry.item.normalizedData && <pre>{JSON.stringify(focusedEntry.item.normalizedData, null, 2)}</pre>}</details></div></div></div></div>}
     {status && <p role="status">{status}</p>}{error && <p className="error" role="alert">{error}</p>}
   </section>;
 }

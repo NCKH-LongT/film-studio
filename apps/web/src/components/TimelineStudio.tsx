@@ -1,8 +1,8 @@
 "use client";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { TimelineClipInspector } from './TimelineClipInspector';
 
-type Take = { id: string; status: string; durationSec: number; shot: { id: string; stableId: string } };
+type Take = { id: string; status: string; durationSec: number; shot: { id: string; stableId: string; frames?: { assetVersionId: string }[] } };
 type TimelineVersionSummary = { id: string; versionNo: number; createdAt: string; renders: { id: string; status: string }[] };
 type Clip = {
   takeId: string;
@@ -16,12 +16,14 @@ type Clip = {
 };
 type Subtitle = { startSec: number; endSec: number; text: string };
 type Music = { storageKey: string; name: string; volume: number; volumePoints?: { atSec: number; volume: number }[] };
+type AudioClip = Music & { startSec: number; trimStartSec: number; durationSec: number; sourceDurationSec: number };
+type SharedAudio = { id: string; name: string; owner: string; durationSec: number | null; mine: boolean };
 type Timeline = {
   id: string;
   versionNo: number;
   fps: number;
   aspectRatio: string;
-  tracks: { clips: Clip[]; subtitles?: Subtitle[]; music?: Music | null };
+  tracks: { clips: Clip[]; subtitles?: Subtitle[]; music?: Music | null; audioClips?: AudioClip[] };
 };
 type Render = {
   id: string;
@@ -41,27 +43,48 @@ function clipVolumeAt(clip: Clip, atSec: number) {
   }
   return previous.volume;
 }
+function audioVolumeAt(clip: AudioClip, atSec: number) {
+  const points = [...(clip.volumePoints || [])].sort((a, b) => a.atSec - b.atSec);
+  let previous = { atSec: 0, volume: clip.volume };
+  for (const point of points) {
+    if (point.atSec >= atSec) return point.atSec === previous.atSec ? point.volume : previous.volume + (point.volume - previous.volume) * (atSec - previous.atSec) / (point.atSec - previous.atSec);
+    previous = point;
+  }
+  return previous.volume;
+}
 
 export function TimelineStudio({ projectId }: { projectId: string }) {
   const [takes, setTakes] = useState<Take[]>([]),
     [clips, setClips] = useState<Clip[]>([]),
     [subtitles, setSubtitles] = useState<Subtitle[]>([]);
   const [music, setMusic] = useState<Music | null>(null),
+    [audioClips, setAudioClips] = useState<AudioClip[]>([]),
     [timeline, setTimeline] = useState<Timeline | null>(null),
     [renders, setRenders] = useState<Render[]>([]);
   const [fps, setFps] = useState(24),
     [ratio, setRatio] = useState("16:9"),
     [selected, setSelected] = useState(0),
-    [playhead, setPlayhead] = useState(0);
+    [playhead, setPlayhead] = useState(0),
+    [timelinePlayhead, setTimelinePlayhead] = useState(0),
+    [pixelsPerSecond, setPixelsPerSecond] = useState(48),
+    [selectedAudio, setSelectedAudio] = useState<number | null>(null),
+    [inspectorOpen, setInspectorOpen] = useState(false);
   const [error, setError] = useState(""),
     [busy, setBusy] = useState(false),
     [savedState, setSavedState] = useState("");
   const [checkedTakes, setCheckedTakes] = useState<string[]>([]);
+  const [sharedAudio, setSharedAudio] = useState<SharedAudio[]>([]);
+  const [showSharedAudio, setShowSharedAudio] = useState(false);
+  const [sharedAudioQuery, setSharedAudioQuery] = useState('');
+  const [audioNotice, setAudioNotice] = useState('');
   const [selectedVersionShot, setSelectedVersionShot] = useState('');
   const [takeVersions, setTakeVersions] = useState<Take[]>([]);
   const [timelineVersions, setTimelineVersions] = useState<TimelineVersionSummary[]>([]);
   const musicFileRef = useRef<HTMLInputElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
+  const audioRefs = useRef(new Map<number, HTMLAudioElement>());
+  const previewPlaying = useRef(false);
+  const changingClip = useRef(false);
   const load = useCallback(async () => {
     const responses = await Promise.all(
       ["approved-takes", "timeline", "renders", "take-versions", "timeline/versions"].map((path) =>
@@ -84,6 +107,7 @@ export function TimelineStudio({ projectId }: { projectId: string }) {
       setClips(version.tracks.clips || []);
       setSubtitles(version.tracks.subtitles || []);
       setMusic(version.tracks.music || null);
+      setAudioClips(version.tracks.audioClips || []);
       setFps(version.fps);
       setRatio(version.aspectRatio);
       setSavedState(
@@ -91,12 +115,13 @@ export function TimelineStudio({ projectId }: { projectId: string }) {
           clips: version.tracks.clips || [],
           subtitles: version.tracks.subtitles || [],
           music: version.tracks.music || null,
+          audioClips: version.tracks.audioClips || [],
           fps: version.fps,
           ratio: version.aspectRatio,
         }),
       );
     } else {
-      setTimeline(null); setClips([]); setSubtitles([]); setMusic(null); setSavedState('');
+      setTimeline(null); setClips([]); setSubtitles([]); setMusic(null); setAudioClips([]); setSavedState('');
     }
   }, [projectId]);
   const refreshTakes = useCallback(async () => {
@@ -122,6 +147,12 @@ export function TimelineStudio({ projectId }: { projectId: string }) {
     void load().catch((cause) => setError(String(cause)));
   }, [load]);
   useEffect(() => {
+    if (!inspectorOpen) return;
+    const close = (event: KeyboardEvent) => { if (event.key === 'Escape') setInspectorOpen(false); };
+    window.addEventListener('keydown', close);
+    return () => window.removeEventListener('keydown', close);
+  }, [inspectorOpen]);
+  useEffect(() => {
     const timer = window.setInterval(async () => {
       if (document.hidden) return;
       const response = await fetch(`/api/studio/projects/${projectId}/renders`);
@@ -129,13 +160,16 @@ export function TimelineStudio({ projectId }: { projectId: string }) {
     }, 5000);
     return () => window.clearInterval(timer);
   }, [projectId]);
-  const totalFrames = clips.reduce(
-      (sum, clip) => sum + toFrame(clip.durationSec, fps),
-      0,
-    ),
-    total = toSec(totalFrames, fps);
+  const { totalFrames, clipStartFrames } = useMemo(() => {
+    const starts: number[] = [];
+    let length = 0;
+    for (const clip of clips) { starts.push(length); length += toFrame(clip.durationSec, fps); }
+    return { totalFrames: length, clipStartFrames: starts };
+  }, [clips, fps]);
+  const total = toSec(totalFrames, fps);
+  const takeById = useMemo(() => new Map(takes.map(item => [item.id, item])), [takes]);
   const current = clips[selected],
-    take = takes.find((item) => item.id === current?.takeId);
+    take = takeById.get(current?.takeId || '');
   const versionShotId = selectedVersionShot || take?.shot.id || takeVersions[0]?.shot.id || '';
   const zoomProgress = current
     ? Math.max(
@@ -150,7 +184,7 @@ export function TimelineStudio({ projectId }: { projectId: string }) {
     ? (current.zoomStart ?? 1) +
       ((current.zoomEnd ?? 1) - (current.zoomStart ?? 1)) * zoomProgress
     : 1;
-  const state = JSON.stringify({ clips, subtitles, music, fps, ratio }),
+  const state = JSON.stringify({ clips, subtitles, music, audioClips, fps, ratio }),
     dirty = state !== savedState;
   function add(id: string) {
     const item = takes.find((candidate) => candidate.id === id);
@@ -167,6 +201,8 @@ export function TimelineStudio({ projectId }: { projectId: string }) {
       },
     ]);
     setSelected(clips.length);
+    setTimelinePlayhead(totalFrames);
+    setPlayhead(0);
   }
   function update(index: number, patch: Partial<Clip>) {
     setClips((value) =>
@@ -188,6 +224,35 @@ export function TimelineStudio({ projectId }: { projectId: string }) {
     setClips(value => { const next = [...value]; const [item] = next.splice(index, 1); next.splice(target, 0, item!); return next; });
     setSelected(target);
   }
+  function resizeAudio(index: number, edge: 'start' | 'end', originX: number) {
+    const original = audioClips[index];
+    if (!original) return;
+    const move = (event: PointerEvent) => {
+      const delta = Math.round(((event.clientX - originX) / pixelsPerSecond) * fps) / fps;
+      setAudioClips(value => value.map((clip, i) => {
+        if (i !== index) return clip;
+        if (edge === 'start') {
+          const change = Math.max(-original.trimStartSec, -original.startSec, Math.min(original.durationSec - 1 / fps, delta));
+          return { ...clip, startSec: Math.max(0, original.startSec + change), trimStartSec: Math.max(0, original.trimStartSec + change), durationSec: original.durationSec - change };
+        }
+        return { ...clip, durationSec: Math.max(1 / fps, Math.min(original.sourceDurationSec - original.trimStartSec, total - original.startSec, original.durationSec + delta)) };
+      }));
+    };
+    const stop = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', stop); };
+    window.addEventListener('pointermove', move); window.addEventListener('pointerup', stop, { once: true });
+  }
+  function resizeSubtitle(index: number, edge: 'start' | 'end', originX: number) {
+    const original = subtitles[index];
+    if (!original) return;
+    const move = (event: PointerEvent) => {
+      const delta = Math.round(((event.clientX - originX) / pixelsPerSecond) * fps) / fps;
+      setSubtitles(value => value.map((item, i) => i !== index ? item : edge === 'start'
+        ? { ...item, startSec: Math.max(0, Math.min(original.endSec - 1 / fps, original.startSec + delta)) }
+        : { ...item, endSec: Math.min(total, Math.max(original.startSec + 1 / fps, original.endSec + delta)) }));
+    };
+    const stop = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', stop); };
+    window.addEventListener('pointermove', move); window.addEventListener('pointerup', stop, { once: true });
+  }
   function split() {
     if (!current || !take) return;
     const at = toSec(playhead, fps) - current.trimStartSec;
@@ -196,10 +261,47 @@ export function TimelineStudio({ projectId }: { projectId: string }) {
     setClips(value => [...value.slice(0, selected), { ...current, durationSec: at, volumePoints: current.volumePoints ? [...current.volumePoints.filter(point => point.atSec < at), { atSec: at, volume: cutVolume }] : undefined }, { ...current, trimStartSec: current.trimStartSec + at, durationSec: current.durationSec - at, volumePoints: current.volumePoints ? [{ atSec: 0, volume: cutVolume }, ...current.volumePoints.filter(point => point.atSec > at).map(point => ({ ...point, atSec: point.atSec - at }))] : undefined }, ...value.slice(selected + 1)]);
     setSelected(selected + 1);
   }
+  function splitAudio() {
+    if (selectedAudio === null) return;
+    const clip = audioClips[selectedAudio];
+    if (!clip) return;
+    const at = toSec(timelinePlayhead, fps) - clip.startSec;
+    if (at < 1 / fps || at > clip.durationSec - 1 / fps) return;
+    setAudioClips(value => [...value.slice(0, selectedAudio), { ...clip, durationSec: at, volumePoints: clip.volumePoints?.filter(point => point.atSec <= at) }, { ...clip, startSec: clip.startSec + at, trimStartSec: clip.trimStartSec + at, durationSec: clip.durationSec - at, volumePoints: clip.volumePoints?.filter(point => point.atSec >= at).map(point => ({ ...point, atSec: point.atSec - at })) }, ...value.slice(selectedAudio + 1)]);
+    setSelectedAudio(selectedAudio + 1);
+  }
   function addSubtitle() {
     if (total <= 0.1) return;
-    const startSec = Math.max(0, Math.min(total - 0.1, toSec(playhead, fps)));
+    const startSec = Math.max(0, Math.min(total - 0.1, toSec(timelinePlayhead, fps)));
     setSubtitles(value => [...value, { startSec, endSec: Math.min(total, startSec + 3), text: '' }]);
+  }
+  function syncAudio(atSec: number, playing: boolean) {
+    audioClips.forEach((clip, index) => {
+      const element = audioRefs.current.get(index);
+      if (!element) return;
+      const offset = atSec - clip.startSec;
+      if (offset < 0 || offset >= clip.durationSec || !playing) { element.pause(); return; }
+      const sourceTime = clip.trimStartSec + offset;
+      if (Math.abs(element.currentTime - sourceTime) > 0.25) element.currentTime = sourceTime;
+      element.volume = Math.max(0, Math.min(1, audioVolumeAt(clip, offset)));
+      if (element.paused) void element.play().catch(() => undefined);
+    });
+  }
+  function seekTimeline(frame: number) {
+    const target = Math.max(0, Math.min(Math.max(0, totalFrames - 1), frame));
+    setTimelinePlayhead(target);
+    let start = 0;
+    for (let index = 0; index < clips.length; index++) {
+      const length = toFrame(clips[index]!.durationSec, fps);
+      if (target < start + length || index === clips.length - 1) {
+        const source = toFrame(clips[index]!.trimStartSec, fps) + target - start;
+        setSelected(index); setPlayhead(source);
+        if (videoRef.current && selected === index) videoRef.current.currentTime = toSec(source, fps);
+        syncAudio(toSec(target, fps), previewPlaying.current);
+        break;
+      }
+      start += length;
+    }
   }
   async function deleteTakes() {
     if (!checkedTakes.length || !window.confirm(`Xóa ${checkedTakes.length} take đã chọn? Video đang dùng trong timeline đã lưu sẽ được bảo vệ.`)) return;
@@ -215,16 +317,22 @@ export function TimelineStudio({ projectId }: { projectId: string }) {
     finally { setBusy(false); }
   }
   function seek(frame: number) {
+    const start = toFrame(current?.trimStartSec || 0, fps);
+    const end = start + toFrame(current?.durationSec || 0, fps) - 1;
     const target = Math.max(
-      0,
-      Math.min(toFrame(take?.durationSec || 0, fps) - 1, frame),
+      start,
+      Math.min(Math.max(start, end), frame),
     );
     setPlayhead(target);
+    setTimelinePlayhead((clipStartFrames[selected] || 0) + target - toFrame(current?.trimStartSec || 0, fps));
     if (videoRef.current) videoRef.current.currentTime = toSec(target, fps);
+    syncAudio(toSec((clipStartFrames[selected] || 0) + target - toFrame(current?.trimStartSec || 0, fps), fps), previewPlaying.current);
   }
   useEffect(() => {
-    if (videoRef.current && current)
-      videoRef.current.currentTime = current.trimStartSec;
+    if (videoRef.current && current) {
+      videoRef.current.currentTime = Math.max(current.trimStartSec, toSec(playhead, fps));
+      if (previewPlaying.current) void videoRef.current.play().then(() => { changingClip.current = false; }).catch(() => undefined);
+    }
   }, [selected, current?.takeId, current?.trimStartSec, fps]);
   async function save() {
     setBusy(true);
@@ -236,7 +344,7 @@ export function TimelineStudio({ projectId }: { projectId: string }) {
           method: "PUT",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({
-            tracks: { clips, subtitles, music },
+            tracks: { clips, subtitles, music, audioClips },
             fps,
             aspectRatio: ratio,
           }),
@@ -256,6 +364,17 @@ export function TimelineStudio({ projectId }: { projectId: string }) {
     setBusy(true);
     setError("");
     try {
+      const objectUrl = URL.createObjectURL(file);
+      let durationSec: number;
+      try {
+        durationSec = await new Promise<number>((resolve, reject) => {
+          const probe = new Audio();
+          probe.preload = 'metadata'; probe.src = objectUrl;
+          probe.onloadedmetadata = () => resolve(probe.duration);
+          probe.onerror = () => reject(new Error('Không đọc được thời lượng tệp âm thanh'));
+        });
+      } finally { URL.revokeObjectURL(objectUrl); }
+      if (!Number.isFinite(durationSec) || durationSec <= 0) throw new Error('Thời lượng nhạc không hợp lệ');
       const body = new FormData();
       body.append("file", file);
       const response = await fetch(
@@ -264,12 +383,110 @@ export function TimelineStudio({ projectId }: { projectId: string }) {
       );
       const result = await response.json();
       if (!response.ok) throw Error(result.message || "Không thể tải nhạc nền");
-      setMusic(result);
+      const startSec = Math.min(toSec(timelinePlayhead, fps), Math.max(0, total - 0.04));
+      setAudioClips(value => [...value, { ...result, startSec, trimStartSec: 0, durationSec: Math.min(durationSec, total - startSec), sourceDurationSec: durationSec }]);
+      setMusic(null);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
       setBusy(false);
     }
+  }
+  async function loadSharedAudio(query = sharedAudioQuery) {
+    setError('');
+    try { const response = await fetch(`/api/studio/shared-library?kind=AUDIO&q=${encodeURIComponent(query)}`); const result = await response.json(); if (!response.ok) throw new Error(result.message || `HTTP ${response.status}`); setSharedAudio(result); }
+    catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
+  }
+  async function importSharedAudio(item: SharedAudio) {
+    setBusy(true); setError('');
+    try {
+      const response = await fetch(`/api/studio/projects/${projectId}/shared-library/import/${item.id}`, { method: 'POST' });
+      const result = await response.json(); if (!response.ok) throw new Error(result.message || `HTTP ${response.status}`);
+      const duration = Number(result.sourceDurationSec);
+      const startSec = Math.min(toSec(timelinePlayhead, fps), Math.max(0, total - 1 / fps));
+      if (!Number.isFinite(duration) || duration <= 0) throw new Error('Tệp thư viện không có thời lượng hợp lệ');
+      setAudioClips(value => [...value, { storageKey: result.storageKey, name: result.name, volume: result.volume, startSec, trimStartSec: 0, sourceDurationSec: duration, durationSec: Math.min(duration, total - startSec) }]);
+      setMusic(null); setAudioNotice(`Đã thêm ${item.name} vào track âm thanh.`);
+    } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
+    finally { setBusy(false); }
+  }
+  async function publishSelectedAudio() {
+    if (selectedAudio === null || !audioClips[selectedAudio] || !window.confirm('Chia sẻ tệp nhạc này cho mọi tài khoản Film Studio?')) return;
+    const clip = audioClips[selectedAudio]!;
+    setBusy(true); setError('');
+    try { const response = await fetch(`/api/studio/projects/${projectId}/shared-library/audio`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ storageKey: clip.storageKey, name: clip.name, durationSec: clip.sourceDurationSec }) }); const result = await response.json(); if (!response.ok) throw new Error(result.message || `HTTP ${response.status}`); setAudioNotice(`Đã chia sẻ ${clip.name} vào thư viện âm thanh.`); if (showSharedAudio) await loadSharedAudio(); }
+    catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
+    finally { setBusy(false); }
+  }
+  async function unpublishAudio(item: SharedAudio) {
+    if (!window.confirm(`Gỡ ${item.name} khỏi thư viện âm thanh? Các dự án đã dùng vẫn giữ bản sao.`)) return;
+    setBusy(true); setError('');
+    try { const response = await fetch(`/api/studio/shared-library/${item.id}`, { method: 'DELETE' }); const result = await response.json(); if (!response.ok) throw new Error(result.message || `HTTP ${response.status}`); setAudioNotice('Đã gỡ chia sẻ âm thanh.'); await loadSharedAudio(); }
+    catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
+    finally { setBusy(false); }
+  }
+  async function exportLocalTrim() {
+    const element = videoRef.current as (HTMLVideoElement & { captureStream?: () => MediaStream }) | null;
+    if (!current || !element?.captureStream || typeof MediaRecorder === 'undefined') { setError('Trình duyệt này chưa hỗ trợ tạo clip tạm từ preview. Bạn vẫn có thể lưu điểm cắt và render trên server.'); return; }
+    setBusy(true); setError('');
+    try {
+      element.pause();
+      if (Math.abs(element.currentTime - current.trimStartSec) > 0.03) {
+        const seeking = new Promise<void>(resolve => element.addEventListener('seeked', () => resolve(), { once: true }));
+        element.currentTime = current.trimStartSec; await seeking;
+      }
+      const stream = element.captureStream();
+      const mimeType = ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'].find(value => MediaRecorder.isTypeSupported(value));
+      if (!mimeType) throw new Error('Trình duyệt không hỗ trợ ghi WebM');
+      const recorder = new MediaRecorder(stream, { mimeType });
+      const chunks: BlobPart[] = [];
+      recorder.ondataavailable = event => { if (event.data.size) chunks.push(event.data); };
+      const stopped = new Promise<void>((resolve, reject) => { recorder.onstop = () => resolve(); recorder.onerror = () => reject(new Error('Không ghi được clip tạm')); });
+      recorder.start(); await element.play();
+      await new Promise<void>(resolve => {
+        const done = () => { element.removeEventListener('timeupdate', check); window.clearTimeout(timer); resolve(); };
+        const check = () => { if (element.currentTime >= current.trimStartSec + current.durationSec) done(); };
+        const timer = window.setTimeout(done, (current.durationSec + 5) * 1000);
+        element.addEventListener('timeupdate', check);
+      });
+      recorder.stop(); element.pause(); await stopped;
+      stream.getTracks().forEach(track => track.stop());
+      const url = URL.createObjectURL(new Blob(chunks, { type: 'video/webm' }));
+      const link = document.createElement('a'); link.href = url; link.download = `film-${take?.shot.stableId || 'clip'}-${selected + 1}.webm`; link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 60000);
+    } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
+    finally { setBusy(false); }
+  }
+  async function exportLocalAudioTrim() {
+    const audioIndex = selectedAudio;
+    const clip = audioIndex === null ? null : audioClips[audioIndex];
+    const element = audioIndex === null ? null : audioRefs.current.get(audioIndex) as (HTMLAudioElement & { captureStream?: () => MediaStream }) | undefined;
+    if (!clip || !element?.captureStream || typeof MediaRecorder === 'undefined') { setError('Trình duyệt này chưa hỗ trợ lưu đoạn nhạc cắt tạm. Điểm cắt vẫn được lưu cho bước render.'); return; }
+    setBusy(true); setError('');
+    try {
+      element.pause();
+      if (Math.abs(element.currentTime - clip.trimStartSec) > 0.03) {
+        const seeking = new Promise<void>(resolve => element.addEventListener('seeked', () => resolve(), { once: true }));
+        element.currentTime = clip.trimStartSec; await seeking;
+      }
+      const mimeType = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg'].find(value => MediaRecorder.isTypeSupported(value));
+      if (!mimeType) throw new Error('Trình duyệt không hỗ trợ ghi âm thanh tạm');
+      const stream = element.captureStream(), recorder = new MediaRecorder(stream, { mimeType }), chunks: BlobPart[] = [];
+      recorder.ondataavailable = event => { if (event.data.size) chunks.push(event.data); };
+      const stopped = new Promise<void>((resolve, reject) => { recorder.onstop = () => resolve(); recorder.onerror = () => reject(new Error('Không ghi được âm thanh tạm')); });
+      recorder.start(); await element.play();
+      await new Promise<void>(resolve => {
+        const done = () => { element.removeEventListener('timeupdate', check); window.clearTimeout(timer); resolve(); };
+        const check = () => { if (element.currentTime >= clip.trimStartSec + clip.durationSec) done(); };
+        const timer = window.setTimeout(done, (clip.durationSec + 5) * 1000);
+        element.addEventListener('timeupdate', check);
+      });
+      recorder.stop(); element.pause(); await stopped; stream.getTracks().forEach(track => track.stop());
+      const url = URL.createObjectURL(new Blob(chunks, { type: mimeType }));
+      const link = document.createElement('a'); link.href = url; link.download = `film-audio-${audioIndex! + 1}.${mimeType.includes('ogg') ? 'ogg' : 'webm'}`; link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 60000);
+    } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
+    finally { setBusy(false); }
   }
   async function render() {
     if (!timeline || dirty) return;
@@ -312,26 +529,39 @@ export function TimelineStudio({ projectId }: { projectId: string }) {
           <h3>Preview shot</h3>
           {current ? (
             <>
-              <div className="timeline-video-frame">
+              <div className="timeline-video-frame" style={{ aspectRatio: ratio === '9:16' ? '9 / 16' : '16 / 9', maxWidth: ratio === '9:16' ? 236 : '100%' }}>
                 <video
                   ref={videoRef}
                   key={current.takeId}
                   playsInline
                   style={{ transform: `scale(${previewZoom})` }}
                   src={`/api/studio/takes/${current.takeId}/media`}
-                  onLoadedMetadata={() =>
-                    seek(toFrame(current.trimStartSec, fps))
-                  }
+                  onLoadedMetadata={() => { if (videoRef.current) { videoRef.current.currentTime = toSec(playhead || toFrame(current.trimStartSec, fps), fps); videoRef.current.muted = !!current.muted; videoRef.current.volume = Math.max(0, Math.min(1, clipVolumeAt(current, toSec(playhead, fps) - current.trimStartSec))); if (changingClip.current) void videoRef.current.play().then(() => { changingClip.current = false; }).catch(() => undefined); } }}
+                  onPlay={() => { previewPlaying.current = true; syncAudio(toSec(timelinePlayhead, fps), true); }}
+                  onPause={() => { if (previewPlaying.current && !changingClip.current) { previewPlaying.current = false; syncAudio(toSec(timelinePlayhead, fps), false); } }}
                   onTimeUpdate={(event) => {
                     const frame = toFrame(event.currentTarget.currentTime, fps);
                     setPlayhead(frame);
-                    if (
+                    event.currentTarget.muted = !!current.muted;
+                    event.currentTarget.volume = Math.max(0, Math.min(1, clipVolumeAt(current, event.currentTarget.currentTime - current.trimStartSec)));
+                    const globalFrame = (clipStartFrames[selected] || 0) + frame - toFrame(current.trimStartSec, fps);
+                    setTimelinePlayhead(globalFrame);
+                    syncAudio(toSec(globalFrame, fps), !event.currentTarget.paused);
+                    if (!busy &&
                       event.currentTarget.currentTime >=
                       current.trimStartSec + current.durationSec
-                    )
-                      event.currentTarget.pause();
+                    ) {
+                      if (selected + 1 < clips.length) {
+                        previewPlaying.current = true;
+                        changingClip.current = true;
+                        setSelected(selected + 1);
+                        setPlayhead(toFrame(clips[selected + 1]!.trimStartSec, fps));
+                        setTimelinePlayhead(clipStartFrames[selected + 1] || 0);
+                      } else event.currentTarget.pause();
+                    }
                   }}
                 />
+                {subtitles.filter(item => item.startSec <= toSec(timelinePlayhead, fps) && item.endSec > toSec(timelinePlayhead, fps)).map((item, index) => <div key={index} className="timeline-preview-subtitle">{item.text}</div>)}
               </div>
               <div className="frame-controls">
                 <button onClick={() => seek(playhead - 1)}>← Frame</button>
@@ -344,7 +574,7 @@ export function TimelineStudio({ projectId }: { projectId: string }) {
                   ▶ / ⏸
                 </button>
                 <span>
-                  Frame {playhead} · {toSec(playhead, fps).toFixed(2)}s · zoom{" "}
+                  Frame {timelinePlayhead} · {toSec(timelinePlayhead, fps).toFixed(2)}s · zoom{" "}
                   {previewZoom.toFixed(2)}×
                 </span>
                 <button onClick={() => seek(playhead + 1)}>Frame →</button>
@@ -353,10 +583,10 @@ export function TimelineStudio({ projectId }: { projectId: string }) {
                 className="frame-scrubber"
                 type="range"
                 min={0}
-                max={Math.max(0, toFrame(take?.durationSec || 0, fps) - 1)}
-                value={playhead}
-                onChange={(event) => seek(Number(event.target.value))}
-                aria-label="Chọn frame để xem"
+                max={Math.max(0, totalFrames - 1)}
+                value={Math.max(0, Math.min(totalFrames - 1, timelinePlayhead))}
+                onChange={(event) => seekTimeline(Number(event.target.value))}
+                aria-label="Playhead toàn timeline; kéo để xem và cắt"
               />
             </>
           ) : (
@@ -488,7 +718,8 @@ export function TimelineStudio({ projectId }: { projectId: string }) {
                   Xóa clip
                 </button>
               </div>
-              <TimelineClipInspector projectId={projectId} takeId={current.takeId} onApproved={async id => { const list = await refreshTakes(); const newTake = list.find(item => item.id === id); update(selected, { takeId: id, trimStartSec: 0, durationSec: Math.min(current.durationSec, newTake?.durationSec || 5) }); }} />
+              <button type="button" className="outline" onClick={() => setInspectorOpen(true)}>Mở gói prompt và ảnh</button>
+              <button type="button" className="outline" disabled={busy} onClick={() => void exportLocalTrim()}>Lưu clip cắt tạm trên máy</button>
             </>
           )}
         </div>
@@ -496,7 +727,7 @@ export function TimelineStudio({ projectId }: { projectId: string }) {
       <div className="panel">
         <div className="section-head">
           <h3>Tracks</h3>
-          <div className="inline-form"><button type="button" className="outline" onClick={() => musicFileRef.current?.click()}>＋ Nhạc nền</button><button type="button" className="outline" disabled={total <= 0.1} onClick={addSubtitle}>＋ Phụ đề</button><select
+          <div className="inline-form"><button type="button" className="outline" disabled={total <= 0.1} onClick={() => musicFileRef.current?.click()}>＋ Nhạc nền</button><button type="button" className="outline" disabled={total <= 0.1} onClick={addSubtitle}>＋ Phụ đề</button><select
             aria-label="Thêm take đã duyệt"
             defaultValue=""
             onChange={(event) => {
@@ -512,58 +743,22 @@ export function TimelineStudio({ projectId }: { projectId: string }) {
             ))}
           </select></div>
         </div>
-        <div className="timeline-scroll">
-          <div
-            className="timeline-ruler"
-            style={{ minWidth: Math.max(600, total * 48) }}
-          >
-            {Array.from({ length: Math.ceil(total / 5) + 1 }, (_, i) => (
-              <span
-                key={i}
-                style={{ left: `${total ? ((i * 5) / total) * 100 : 0}%` }}
-              >
-                {i * 5}s
-              </span>
-            ))}
-          </div>
-          <div
-            className="timeline-lane"
-            style={{ minWidth: Math.max(600, total * 48) }}
-          >
-            <span className="lane-label">VIDEO</span>
-            {clips.map((clip, index) => (
-              <button
-                key={`${clip.takeId}-${index}`}
-                className={`timeline-block ${index === selected ? "active" : ""}`}
-                draggable
-                onDragStart={event => event.dataTransfer.setData('text/plain', String(index))}
-                onDragOver={event => event.preventDefault()}
-                onDrop={event => { event.preventDefault(); moveTo(Number(event.dataTransfer.getData('text/plain')), index); }}
-                style={{
-                  width: `${Math.max(8, (toFrame(clip.durationSec, fps) / Math.max(1, totalFrames)) * 100)}%`,
-                }}
-                onClick={() => setSelected(index)}
-              >
-                {takes.find((item) => item.id === clip.takeId)?.shot.stableId ||
-                  "Take"}
-                <small>{toFrame(clip.durationSec, fps)}f</small>
-              </button>
-            ))}
-          </div>
-          <div className="timeline-lane audio-lane">
-            <span className="lane-label">AUDIO</span>
-            <button type="button" className="timeline-lane-add" aria-label="Thêm nhạc nền trên track" onClick={() => musicFileRef.current?.click()}>＋</button>
-            <span className="timeline-track-summary">
-              {music
-                ? `♫ ${music.name} · ${Math.round(music.volume * 100)}%`
-                : "Chưa có nhạc nền"}
-            </span>
-          </div>
-          <div className="timeline-lane subtitle-lane" onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); const source = Number(event.dataTransfer.getData('text/plain').split(':')[1]); if (!Number.isInteger(source) || !subtitles[source]) return; const rect = event.currentTarget.getBoundingClientRect(); const duration = subtitles[source]!.endSec - subtitles[source]!.startSec; const target = Math.max(0, Math.min(total - duration, ((event.clientX - rect.left) / rect.width) * total)); setSubtitles(value => value.map((entry, i) => i === source ? { ...entry, startSec: target, endSec: target + duration } : entry)); }}>
-            <span className="lane-label">SUBTITLE</span>
-            <button type="button" className="timeline-lane-add" aria-label="Thêm phụ đề trên track" disabled={total <= 0.1} onClick={addSubtitle}>＋</button>
-            {subtitles.map((item, index) => <button type="button" key={index} className="timeline-subtitle-block" draggable onDragStart={event => event.dataTransfer.setData('text/plain', `subtitle:${index}`)} onClick={() => document.getElementById(`subtitle-${index}`)?.focus()}>{item.text || `Phụ đề ${index + 1}`} · {item.startSec.toFixed(1)}s</button>)}
-          </div>
+        <label className="timeline-zoom-control">Tỷ lệ thời gian <input type="range" min={12} max={160} step={4} value={pixelsPerSecond} onChange={event => setPixelsPerSecond(Number(event.target.value))} />{pixelsPerSecond} px/giây</label>
+        <div className="timeline-scroll" aria-label="Các track dựng phim">
+          <div className="timeline-ruler timeline-track-row" style={{ width: Math.max(600, total * pixelsPerSecond + 68) }}><span className="lane-label">GIÂY</span><div className="timeline-track-content" style={{ width: Math.max(532, total * pixelsPerSecond) }} onClick={event => seekTimeline(toFrame((event.clientX - event.currentTarget.getBoundingClientRect().left) / pixelsPerSecond, fps))}>{Array.from({ length: Math.floor(total / (pixelsPerSecond >= 80 ? 1 : pixelsPerSecond >= 32 ? 5 : 10)) + 1 }, (_, i) => { const second = i * (pixelsPerSecond >= 80 ? 1 : pixelsPerSecond >= 32 ? 5 : 10); return <span key={second} style={{ left: second * pixelsPerSecond }}>{second}s</span>; })}<i className="timeline-playhead" style={{ left: toSec(timelinePlayhead, fps) * pixelsPerSecond }} /></div></div>
+          <div className="timeline-lane timeline-track-row" style={{ width: Math.max(600, total * pixelsPerSecond + 68) }}><span className="lane-label">VIDEO</span><div className="timeline-track-content" style={{ width: Math.max(532, total * pixelsPerSecond) }}>
+            {clips.map((clip, index) => { const item = takeById.get(clip.takeId); const frameId = item?.shot.frames?.[0]?.assetVersionId; return <button key={`${clip.takeId}-${index}`} type="button" className={`timeline-block ${index === selected ? 'active' : ''}`} draggable onDragStart={event => event.dataTransfer.setData('text/plain', `video:${index}`)} onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); moveTo(Number(event.dataTransfer.getData('text/plain').split(':')[1]), index); }} style={{ left: toSec(clipStartFrames[index] || 0, fps) * pixelsPerSecond, width: Math.max(1, clip.durationSec * pixelsPerSecond) }} onClick={() => seekTimeline(clipStartFrames[index] || 0)}>{frameId && <img src={`/api/studio/assets/versions/${frameId}/media?size=thumb`} alt="" loading="lazy" />}<span>{item?.shot.stableId || 'Take'}<small>{clip.durationSec.toFixed(2)}s</small></span></button>; })}
+            <i className="timeline-playhead" style={{ left: toSec(timelinePlayhead, fps) * pixelsPerSecond }} />
+          </div></div>
+          <div className="timeline-lane audio-lane timeline-track-row" style={{ width: Math.max(600, total * pixelsPerSecond + 68) }}><span className="lane-label">AUDIO</span><div className="timeline-track-content" style={{ width: Math.max(532, total * pixelsPerSecond) }} onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); const [kind, raw] = event.dataTransfer.getData('text/plain').split(':'); const index = Number(raw); if (kind !== 'audio' || !audioClips[index]) return; const rect = event.currentTarget.getBoundingClientRect(); const startSec = Math.round(Math.max(0, Math.min(total - audioClips[index]!.durationSec, (event.clientX - rect.left) / pixelsPerSecond)) * fps) / fps; setAudioClips(value => value.map((clip, i) => i === index ? { ...clip, startSec } : clip)); }}>
+            {music && <span className="timeline-audio-block legacy" style={{ left: 0, width: total * pixelsPerSecond }}>♫ {music.name} · nhạc nền cũ</span>}
+            {audioClips.map((clip, index) => <div key={`${clip.storageKey}-${index}`} className={`timeline-audio-block ${selectedAudio === index ? 'active' : ''}`} draggable onDragStart={event => event.dataTransfer.setData('text/plain', `audio:${index}`)} onClick={() => setSelectedAudio(index)} style={{ left: clip.startSec * pixelsPerSecond, width: Math.max(1, clip.durationSec * pixelsPerSecond) }} title={`${clip.name} · ${clip.durationSec.toFixed(1)}s`}><button className="timeline-trim-handle" type="button" aria-label={`Rút đầu ${clip.name}`} onPointerDown={event => { event.preventDefault(); event.stopPropagation(); resizeAudio(index, 'start', event.clientX); }} /><span>♫ {clip.name}<small>{clip.durationSec.toFixed(1)}s</small></span><button className="timeline-trim-handle" type="button" aria-label={`Rút cuối ${clip.name}`} onPointerDown={event => { event.preventDefault(); event.stopPropagation(); resizeAudio(index, 'end', event.clientX); }} /></div>)}
+            <i className="timeline-playhead" style={{ left: toSec(timelinePlayhead, fps) * pixelsPerSecond }} />
+          </div></div>
+          <div className="timeline-lane subtitle-lane timeline-track-row" style={{ width: Math.max(600, total * pixelsPerSecond + 68) }}><span className="lane-label">PHỤ ĐỀ</span><div className="timeline-track-content" style={{ width: Math.max(532, total * pixelsPerSecond) }} onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); const [kind, raw] = event.dataTransfer.getData('text/plain').split(':'); const index = Number(raw); if (kind !== 'subtitle' || !subtitles[index]) return; const rect = event.currentTarget.getBoundingClientRect(); const duration = subtitles[index]!.endSec - subtitles[index]!.startSec; const startSec = Math.round(Math.max(0, Math.min(total - duration, (event.clientX - rect.left) / pixelsPerSecond)) * fps) / fps; setSubtitles(value => value.map((entry, i) => i === index ? { ...entry, startSec, endSec: startSec + duration } : entry)); }}>
+            {subtitles.map((item, index) => <div key={index} className="timeline-subtitle-block" draggable onDragStart={event => event.dataTransfer.setData('text/plain', `subtitle:${index}`)} style={{ left: item.startSec * pixelsPerSecond, width: Math.max(1, (item.endSec - item.startSec) * pixelsPerSecond) }}><button className="timeline-trim-handle" type="button" aria-label={`Kéo đầu phụ đề ${index + 1}`} onPointerDown={event => { event.preventDefault(); resizeSubtitle(index, 'start', event.clientX); }} /><button className="timeline-subtitle-label" type="button" onClick={() => document.getElementById(`subtitle-${index}`)?.focus()}>{item.text || `Phụ đề ${index + 1}`}</button><button className="timeline-trim-handle" type="button" aria-label={`Kéo cuối phụ đề ${index + 1}`} onPointerDown={event => { event.preventDefault(); resizeSubtitle(index, 'end', event.clientX); }} /></div>)}
+            <i className="timeline-playhead" style={{ left: toSec(timelinePlayhead, fps) * pixelsPerSecond }} />
+          </div></div>
         </div>
         <div className="timeline-actions">
           <button
@@ -596,18 +791,23 @@ export function TimelineStudio({ projectId }: { projectId: string }) {
             MP3, WAV, M4A hoặc AAC; tối đa 30 MB. Âm thanh gốc của clip vẫn được
             giữ.
           </p>
+          <button type="button" className="outline" onClick={() => { setShowSharedAudio(value => !value); if (!showSharedAudio) void loadSharedAudio(''); }}>Thư viện âm thanh dùng chung</button>
+          {showSharedAudio && <div className="shared-audio-panel"><form className="inline-form" onSubmit={event => { event.preventDefault(); void loadSharedAudio(); }}><input type="search" value={sharedAudioQuery} onChange={event => setSharedAudioQuery(event.target.value)} placeholder="Tìm nhạc nền" aria-label="Tìm âm thanh dùng chung" /><button className="outline" type="submit">Tìm</button></form>{sharedAudio.map(item => <div key={item.id} className="shared-audio-row"><div><strong>{item.name}</strong><small>{item.owner} · {item.durationSec?.toFixed(1) || '?'}s</small></div><audio controls preload="none" src={`/api/studio/shared-library/${item.id}/files/0/media`} /><button type="button" className="outline" disabled={busy || total <= 0.1} onClick={() => void importSharedAudio(item)}>Thêm vào track</button>{item.mine && <button type="button" className="danger-outline" disabled={busy} onClick={() => void unpublishAudio(item)}>Gỡ chia sẻ</button>}</div>)}{!sharedAudio.length && <p className="muted">Chưa có âm thanh phù hợp.</p>}</div>}
           <input
             ref={musicFileRef}
             hidden
             type="file"
             accept=".mp3,.wav,.m4a,.aac,audio/*"
-            disabled={busy}
+            disabled={busy || total <= 0.1}
             aria-label="Tải nhạc nền"
             onChange={(event) => {
               const file = event.target.files?.[0];
               if (file) void uploadMusic(file);
             }}
           />
+          {audioClips.map((clip, index) => <audio key={`${clip.storageKey}-${index}`} ref={node => { if (node) audioRefs.current.set(index, node); else audioRefs.current.delete(index); }} preload="metadata" src={`/api/studio/projects/${projectId}/timeline/music?key=${encodeURIComponent(clip.storageKey)}`} hidden />)}
+          {selectedAudio !== null && audioClips[selectedAudio] && <div className="timeline-audio-editor"><strong>{audioClips[selectedAudio]!.name}</strong><div className="timeline-settings"><label>Vị trí (giây)<input type="number" min={0} max={total - audioClips[selectedAudio]!.durationSec} step={1 / fps} value={audioClips[selectedAudio]!.startSec} onChange={event => setAudioClips(value => value.map((clip, i) => i === selectedAudio ? { ...clip, startSec: Number(event.target.value) } : clip))} /></label><label>Đầu tệp (giây)<input type="number" min={0} max={audioClips[selectedAudio]!.sourceDurationSec - audioClips[selectedAudio]!.durationSec} step={1 / fps} value={audioClips[selectedAudio]!.trimStartSec} onChange={event => setAudioClips(value => value.map((clip, i) => i === selectedAudio ? { ...clip, trimStartSec: Number(event.target.value) } : clip))} /></label><label>Độ dài (giây)<input type="number" min={1 / fps} max={Math.min(total - audioClips[selectedAudio]!.startSec, audioClips[selectedAudio]!.sourceDurationSec - audioClips[selectedAudio]!.trimStartSec)} step={1 / fps} value={audioClips[selectedAudio]!.durationSec} onChange={event => setAudioClips(value => value.map((clip, i) => i === selectedAudio ? { ...clip, durationSec: Number(event.target.value) } : clip))} /></label><label>Âm lượng {Math.round(audioClips[selectedAudio]!.volume * 100)}%<input type="range" min={0} max={1} step={0.05} value={audioClips[selectedAudio]!.volume} onChange={event => setAudioClips(value => value.map((clip, i) => i === selectedAudio ? { ...clip, volume: Number(event.target.value) } : clip))} /></label></div><div className="inline-form"><button type="button" className="outline" onClick={splitAudio}>Cắt nhạc tại playhead</button><button type="button" className="outline" disabled={busy} onClick={() => void exportLocalAudioTrim()}>Lưu đoạn cắt trên máy</button><button type="button" className="outline" disabled={audioClips[selectedAudio]!.startSec + 2 * audioClips[selectedAudio]!.durationSec > total} onClick={() => { const copy = audioClips[selectedAudio]!; setAudioClips(value => [...value, { ...copy, startSec: copy.startSec + copy.durationSec }]); setSelectedAudio(audioClips.length); }}>Nhân bản đoạn nhạc</button><button type="button" className="outline" disabled={busy} onClick={() => void publishSelectedAudio()}>Chia sẻ âm thanh</button><button type="button" className="danger-outline" onClick={() => { setAudioClips(value => value.filter((_, i) => i !== selectedAudio)); setSelectedAudio(null); }}>Bỏ đoạn nhạc</button></div><div className="timeline-volume-points"><strong>Điểm âm lượng đoạn nhạc</strong><button type="button" className="outline" onClick={() => { const clip = audioClips[selectedAudio]!; const atSec = Math.max(0, Math.min(clip.durationSec, toSec(timelinePlayhead, fps) - clip.startSec)); setAudioClips(value => value.map((entry, i) => i === selectedAudio ? { ...entry, volumePoints: [...(entry.volumePoints || []).filter(point => Math.abs(point.atSec - atSec) > 1 / fps), { atSec, volume: entry.volume }].sort((a, b) => a.atSec - b.atSec) } : entry)); }}>＋ Điểm tại playhead</button>{(audioClips[selectedAudio]!.volumePoints || []).map((point, index) => <div key={`${point.atSec}-${index}`} className="subtitle-row"><input aria-label="Giây của điểm âm lượng" type="number" min={0} max={audioClips[selectedAudio]!.durationSec} step={1 / fps} value={point.atSec} onChange={event => setAudioClips(value => value.map((entry, i) => i === selectedAudio ? { ...entry, volumePoints: entry.volumePoints!.map((item, p) => p === index ? { ...item, atSec: Number(event.target.value) } : item) } : entry))} /><input aria-label="Âm lượng tại điểm" type="range" min={0} max={1} step={0.05} value={point.volume} onChange={event => setAudioClips(value => value.map((entry, i) => i === selectedAudio ? { ...entry, volumePoints: entry.volumePoints!.map((item, p) => p === index ? { ...item, volume: Number(event.target.value) } : item) } : entry))} /><button type="button" aria-label="Xóa điểm âm lượng" onClick={() => setAudioClips(value => value.map((entry, i) => i === selectedAudio ? { ...entry, volumePoints: entry.volumePoints!.filter((_, p) => p !== index) } : entry))}>×</button></div>)}</div></div>}
+          {audioNotice && <p role="status">{audioNotice}</p>}
           {music && (
             <>
               <audio
@@ -642,9 +842,7 @@ export function TimelineStudio({ projectId }: { projectId: string }) {
         </div>
         <div className="panel">
           <h3>Phụ đề</h3>
-          <p className="muted">
-            Phụ đề được xuất dưới dạng tệp SRT đi cùng MP4.
-          </p>
+          <p className="muted">Phụ đề hiển thị trong preview và được gắn trực tiếp vào MP4; tệp SRT vẫn có thể tải riêng.</p>
           {subtitles.map((item, index) => (
             <div className="subtitle-row" key={index}>
               <input
@@ -677,10 +875,12 @@ export function TimelineStudio({ projectId }: { projectId: string }) {
                   )
                 }
               />
-              <input
+              <textarea
                 aria-label="Nội dung"
                 id={`subtitle-${index}`}
                 value={item.text}
+                maxLength={500}
+                rows={2}
                 onChange={(event) =>
                   setSubtitles((value) =>
                     value.map((entry, i) =>
@@ -707,6 +907,7 @@ export function TimelineStudio({ projectId }: { projectId: string }) {
       </div>
       <div className="panel timeline-take-versions"><div className="section-head"><h3>Phiên bản video theo shot</h3><button type="button" className="outline" onClick={() => void refreshTakes()}>Tải lại</button></div><label>Shot<select value={versionShotId} onChange={event => { setSelectedVersionShot(event.target.value); setCheckedTakes([]); }}>{[...new Map(takeVersions.map(item => [item.shot.id, item.shot])).values()].map(shot => <option key={shot.id} value={shot.id}>{shot.stableId}</option>)}</select></label><p className="muted">Có thể xóa take đã duyệt hoặc từ chối nếu không còn timeline nào dùng nó. Take chờ duyệt cần được xử lý trước.</p>{takeVersions.filter(item => item.shot.id === versionShotId).map((item, index) => <label key={item.id} className="timeline-version-row"><input type="checkbox" checked={checkedTakes.includes(item.id)} onChange={event => setCheckedTakes(value => event.target.checked ? [...value, item.id] : value.filter(id => id !== item.id))} /><span>v{takeVersions.filter(candidate => candidate.shot.id === item.shot.id).length - index} · {item.status} · {item.id.slice(0, 12)} · {item.durationSec?.toFixed(1)}s {item.id === current?.takeId ? '· đang chọn' : ''}</span>{item.status === 'APPROVED' && <button type="button" className="outline" onClick={() => current ? update(selected, { takeId: item.id, trimStartSec: 0, durationSec: Math.min(current.durationSec, item.durationSec) }) : add(item.id)}>Chọn</button>}</label>)}<button type="button" className="danger-outline" disabled={busy || !checkedTakes.length} onClick={() => void deleteTakes()}>Xóa {checkedTakes.length} take đã chọn</button></div>
       <div className="panel timeline-take-versions"><h3>Phiên bản timeline</h3><p className="muted">Xóa bản dựng cũ chưa render để gỡ liên kết với take không còn dùng. Bản đã render được giữ làm lịch sử đầu vào.</p>{timelineVersions.map(version => <div className="timeline-version-row" key={version.id}><span>v{version.versionNo} · {new Date(version.createdAt).toLocaleString('vi-VN')} · {version.renders.length} render</span><button type="button" className="danger-outline" disabled={busy || version.renders.length > 0} onClick={() => void deleteTimelineVersion(version.id)}>Xóa</button></div>)}</div>
+      {inspectorOpen && current && <div className="asset-modal-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) setInspectorOpen(false); }}><div className="panel timeline-prompt-dialog" role="dialog" aria-modal="true" aria-label="Gói prompt và ảnh của clip"><div className="section-head"><h3>Gói prompt và ảnh</h3><button type="button" className="outline" autoFocus onClick={() => setInspectorOpen(false)}>Đóng</button></div><TimelineClipInspector projectId={projectId} takeId={current.takeId} onApproved={async id => { const list = await refreshTakes(); const newTake = list.find(item => item.id === id); update(selected, { takeId: id, trimStartSec: 0, durationSec: Math.min(current.durationSec, newTake?.durationSec || 5) }); setInspectorOpen(false); }} /></div></div>}
       {error && (
         <p className="error" role="alert">
           {error}

@@ -58,6 +58,21 @@ model User {
   refreshTokens RefreshToken[]
   quota UserQuota?
   providerKeys UserProviderKey[]
+  sharedLibraryItems SharedLibraryItem[]
+}
+
+model SharedLibraryItem {
+  id String @id @default(cuid())
+  ownerUserId String
+  kind AssetType
+  name String
+  description String @default("")
+  sourceFingerprint String
+  files Json
+  createdAt DateTime @default(now())
+  owner User @relation(fields: [ownerUserId], references: [id], onDelete: Cascade)
+  @@unique([ownerUserId, sourceFingerprint])
+  @@index([kind, name])
 }
 
 model UserQuota {

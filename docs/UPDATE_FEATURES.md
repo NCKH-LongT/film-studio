@@ -25,7 +25,7 @@ Gói prompt video lấy cả asset ghim ở scene và ở shot. Các bản asset
 
 ## Timeline và video
 
-Trong trang timeline, kéo clip để đổi thứ tự, cắt clip tại playhead, kéo phụ đề, thêm nhạc và phụ đề bằng nút `＋` trên track. Chỉnh tiếng gốc, tắt tiếng clip, đặt các điểm âm lượng theo thời gian cho clip và nhạc. Worker nội suy các điểm khi render MP4; phụ đề xuất thành SRT. Preview clip chỉ phát một clip, còn phối âm đầy đủ nằm trong bản render.
+Trong trang timeline, kéo clip để đổi thứ tự, cắt clip tại playhead, kéo phụ đề, thêm nhạc và phụ đề bằng các nút trên track. Chỉnh tiếng gốc, tắt tiếng clip, đặt điểm âm lượng theo thời gian cho clip và nhạc. Track âm thanh hỗ trợ nhiều đoạn, kéo vị trí, cắt, nhân bản và thu phóng thước thời gian. Preview nối các clip và hiển thị phụ đề; worker gắn phụ đề vào MP4 và vẫn xuất SRT riêng. Xem [TIMELINE_SHARED_LIBRARY.md](TIMELINE_SHARED_LIBRARY.md) để dùng thư viện ảnh và âm thanh chung.
 
 Chọn clip để mở prompt và ảnh hiện hành, sửa prompt, chọn lại ảnh, rồi xác nhận job có phí. Take mới phải được duyệt trước khi thay clip; take cũ vẫn tồn tại. Danh sách phiên bản video hiển thị cả take đã duyệt, chờ duyệt và bị từ chối. Có thể chọn nhiều take để xóa. Take đang được phiên bản timeline lưu tham chiếu sẽ bị chặn xóa. Trong mục phiên bản timeline, xóa bản cũ chưa render để gỡ tham chiếu; bản đã render luôn giữ lịch sử đầu vào.
 

@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 
 export type AssetVersion = {
   id: string; versionNo: number; markdown?: string | null; storageKey?: string | null;
@@ -7,6 +7,7 @@ export type AssetVersion = {
 };
 export type Asset = { id: string; logicalId: string; name: string; type: string; masterVersionId?: string | null; versions: AssetVersion[] };
 type AlbumPlan = { assetId: string; assetName: string; images: { sourceVersionId: string; fileName: string; prompt: string }[]; workInstruction: string; estimatedCostUsd: number };
+type SharedItem = { id: string; kind: string; name: string; description: string; owner: string; fileCount: number; mine: boolean };
 const sections = [
   { type: 'CHARACTER', title: 'Nhân vật' },
   { type: 'LOCATION', title: 'Bối cảnh' },
@@ -26,9 +27,12 @@ export function currentVersions(asset: Asset) {
   return [...slots.values()].sort((a, b) => a.versionNo - b.versionNo);
 }
 
-export function AssetLibrary({ projectId, assets, onAdd, onRegenerate, onOpenAi }: { projectId: string; assets: Asset[]; onAdd: () => void; onRegenerate?: (asset: Asset, version: AssetVersion) => void; onOpenAi?: () => void }) {
+export function AssetLibrary({ projectId, assets, onAdd, onRegenerate, onOpenAi, onChanged }: { projectId: string; assets: Asset[]; onAdd: () => void; onRegenerate?: (asset: Asset, version: AssetVersion) => void; onOpenAi?: () => void; onChanged?: () => Promise<void> }) {
+  const currentByAsset = useMemo(() => new Map(assets.map(asset => [asset.id, currentVersions(asset)])), [assets]);
+  const versionsFor = (asset: Asset) => currentByAsset.get(asset.id) || [];
   const [selected, setSelected] = useState<{ asset: Asset; version: AssetVersion } | null>(null);
   const [selectedAlbum, setSelectedAlbum] = useState<Asset | null>(null);
+  const [albumFocusId, setAlbumFocusId] = useState('');
   const [album, setAlbum] = useState<AlbumPlan | null>(null);
   const [albumBusy, setAlbumBusy] = useState(false);
   const [albumError, setAlbumError] = useState('');
@@ -38,6 +42,37 @@ export function AssetLibrary({ projectId, assets, onAdd, onRegenerate, onOpenAi 
   const [useReferenceImage, setUseReferenceImage] = useState(false);
   const [confirmPaid, setConfirmPaid] = useState(false);
   const [uploadedItems, setUploadedItems] = useState<Record<string, string>>({});
+  const [showShared, setShowShared] = useState(false);
+  const [sharedItems, setSharedItems] = useState<SharedItem[]>([]);
+  const [sharedQuery, setSharedQuery] = useState('');
+  const [sharedBusy, setSharedBusy] = useState(false);
+  const [sharedStatus, setSharedStatus] = useState('');
+  async function loadShared(query = sharedQuery) {
+    setSharedBusy(true);
+    try { const response = await fetch(`/api/studio/shared-library?q=${encodeURIComponent(query)}`); const result = await response.json(); if (!response.ok) throw new Error(result.message || `HTTP ${response.status}`); setSharedItems((result as SharedItem[]).filter(item => item.kind !== 'AUDIO')); }
+    catch (cause) { setAlbumError(cause instanceof Error ? cause.message : String(cause)); }
+    finally { setSharedBusy(false); }
+  }
+  async function publishShared(asset: Asset) {
+    if (!window.confirm(`Chia sẻ công khai bộ ảnh ${asset.name} để các tài khoản Film Studio khác có thể đưa vào dự án của họ?`)) return;
+    setSharedBusy(true); setAlbumError('');
+    try { const response = await fetch(`/api/studio/projects/${projectId}/shared-library/assets/${asset.id}`, { method: 'POST' }); const result = await response.json(); if (!response.ok) throw new Error(result.message || `HTTP ${response.status}`); setSharedStatus(`Đã lưu ${result.fileCount} ảnh vào thư viện dùng chung.`); await loadShared(); }
+    catch (cause) { setAlbumError(cause instanceof Error ? cause.message : String(cause)); }
+    finally { setSharedBusy(false); }
+  }
+  async function importShared(item: SharedItem) {
+    setSharedBusy(true); setAlbumError('');
+    try { const response = await fetch(`/api/studio/projects/${projectId}/shared-library/import/${item.id}`, { method: 'POST' }); const result = await response.json(); if (!response.ok) throw new Error(result.message || `HTTP ${response.status}`); setSharedStatus(result.alreadyImported ? 'Bộ ảnh đã có trong dự án.' : `Đã đưa ${item.fileCount} ảnh vào dự án.`); await onChanged?.(); }
+    catch (cause) { setAlbumError(cause instanceof Error ? cause.message : String(cause)); }
+    finally { setSharedBusy(false); }
+  }
+  async function unpublishShared(item: SharedItem) {
+    if (!window.confirm(`Gỡ bộ ${item.name} khỏi thư viện dùng chung? Các dự án đã nhập vẫn giữ bản sao.`)) return;
+    setSharedBusy(true); setAlbumError('');
+    try { const response = await fetch(`/api/studio/shared-library/${item.id}`, { method: 'DELETE' }); const result = await response.json(); if (!response.ok) throw new Error(result.message || `HTTP ${response.status}`); setSharedStatus('Đã gỡ chia sẻ.'); await loadShared(); }
+    catch (cause) { setAlbumError(cause instanceof Error ? cause.message : String(cause)); }
+    finally { setSharedBusy(false); }
+  }
   async function openAlbum(asset: Asset) {
     setAlbumBusy(true); setAlbumError(''); setAlbumStatus(''); setAlbumStarted(false); setUploadedItems({}); setConfirmPaid(false); setUseReferenceImage(false); setProvider('seedream');
     try {
@@ -85,7 +120,8 @@ export function AssetLibrary({ projectId, assets, onAdd, onRegenerate, onOpenAi 
     return () => window.removeEventListener('keydown', onKey);
   }, [selected, album, selectedAlbum]);
   return <>
-    <div className="section-head"><div><p className="eyebrow">APPROVED REFERENCES</p><h2>Asset Library</h2><p className="muted">{assets.length} bộ asset · {assets.reduce((sum, asset) => sum + currentVersions(asset).length, 0)} ảnh hiện hành</p></div><button className="primary" onClick={onAdd}>+ Thêm assets</button></div>
+    <div className="section-head"><div><p className="eyebrow">APPROVED REFERENCES</p><h2>Asset Library</h2><p className="muted">{assets.length} bộ asset · {assets.reduce((sum, asset) => sum + versionsFor(asset).length, 0)} ảnh hiện hành</p></div><div className="inline-form"><button className="outline" type="button" onClick={() => { setShowShared(value => !value); if (!showShared) void loadShared(''); }}>Tìm bộ ảnh dùng chung</button><button className="primary" onClick={onAdd}>+ Thêm assets</button></div></div>
+    {showShared && <section className="panel shared-library-panel"><h3>Thư viện ảnh dùng chung</h3><p className="muted">Bộ ảnh chỉ xuất hiện ở đây khi chủ dự án chọn chia sẻ. Khi thêm, hệ thống tạo bản sao cho dự án này để ảnh không mất nếu dự án nguồn bị xóa.</p><form className="inline-form" onSubmit={event => { event.preventDefault(); void loadShared(); }}><input type="search" value={sharedQuery} onChange={event => setSharedQuery(event.target.value)} placeholder="Tìm nhân vật, props, bối cảnh" aria-label="Tìm bộ ảnh" /><button type="submit" className="outline" disabled={sharedBusy}>Tìm</button></form><div className="shared-library-grid">{sharedItems.map(item => <article key={item.id}><img src={`/api/studio/shared-library/${item.id}/files/0/media?size=thumb`} alt={item.name} loading="lazy" /><strong>{item.name}</strong><small>{item.kind} · {item.fileCount} ảnh · {item.owner}</small><button type="button" className="primary" disabled={sharedBusy || !onRegenerate} onClick={() => void importShared(item)}>Thêm vào dự án</button>{item.mine && <button type="button" className="danger-outline" disabled={sharedBusy} onClick={() => void unpublishShared(item)}>Gỡ chia sẻ</button>}</article>)}</div>{!sharedItems.length && !sharedBusy && <p className="muted">Chưa tìm thấy bộ ảnh phù hợp.</p>}{sharedBusy && <p role="status">Đang xử lý…</p>}{sharedStatus && <p role="status">{sharedStatus}</p>}</section>}
     {albumBusy && !album && <p role="status">Đang đọc bộ ảnh...</p>}
     {albumError && !album && <p className="error" role="alert">{albumError}</p>}
     {!assets.length && <div className="empty">Chưa có asset được duyệt. Hãy nhập ảnh và duyệt trong Review Inbox.</div>}
@@ -93,19 +129,17 @@ export function AssetLibrary({ projectId, assets, onAdd, onRegenerate, onOpenAi 
       const members = assets.filter(asset => section.type === 'OTHER' ? !['CHARACTER', 'LOCATION', 'PROP'].includes(asset.type) : asset.type === section.type);
       if (section.type === 'OTHER' && !members.length) return null;
       return <section className="asset-section" key={section.type} aria-label={section.title}>
-        <div className="section-head"><h3>{section.title}</h3><span>{members.length} bộ · {members.reduce((sum, asset) => sum + currentVersions(asset).length, 0)} ảnh</span></div>
+        <div className="section-head"><h3>{section.title}</h3><span>{members.length} bộ · {members.reduce((sum, asset) => sum + versionsFor(asset).length, 0)} ảnh</span></div>
         {members.length ? <div className="asset-grid">{members.map(asset => <article className="asset-card asset-album" key={asset.id}>
-          <div className="asset-album-head"><div><small>{asset.type}</small><h3>{asset.name}</h3><p>{currentVersions(asset).length} ảnh hiện hành · {asset.logicalId}</p></div>{onRegenerate && ['CHARACTER', 'PROP', 'LOCATION'].includes(asset.type) && <button className="outline" type="button" disabled={albumBusy} onClick={() => void openAlbum(asset)}>Tạo lại bộ ảnh</button>}</div>
-          <div className="asset-thumbnails">{currentVersions(asset).slice(0, 4).map(version => <button className="asset-thumbnail" key={version.id} onClick={() => setSelected({ asset, version })} aria-label={`Xem ${meta(version, 'imageName') || asset.name}`}>
+          <div className="asset-album-head"><div><small>{asset.type}</small><h3>{asset.name}</h3><p>{versionsFor(asset).length} ảnh hiện hành · {asset.logicalId}</p></div>{onRegenerate && ['CHARACTER', 'PROP', 'LOCATION'].includes(asset.type) && <div className="inline-form"><button className="outline" type="button" disabled={albumBusy || sharedBusy} onClick={() => void publishShared(asset)}>Chia sẻ bộ ảnh</button><button className="outline" type="button" disabled={albumBusy} onClick={() => void openAlbum(asset)}>Tạo lại bộ ảnh</button></div>}</div>
+          <div className="asset-thumbnails">{versionsFor(asset).slice(0, 1).map(version => <button className="asset-thumbnail" key={version.id} onClick={() => { setSelectedAlbum(asset); setAlbumFocusId(version.id); }} aria-label={`Xem bộ ảnh ${asset.name}`}>
             <span className="asset-thumbnail-image">{version.storageKey ? <img src={`${imageUrl(version)}?size=thumb`} alt={meta(version, 'imageName') || asset.name} loading="lazy" decoding="async" /> : <span>✦</span>}</span>
             <strong>{meta(version, 'imageName') || (asset.versions.length > 1 ? `Bản ${version.versionNo}` : asset.name)}</strong>
-            <small>{meta(version, 'sceneHint') || `Version ${version.versionNo}`}</small>
-            <small>{usage(version)}</small>
-          </button>)}</div>{currentVersions(asset).length > 4 && <button type="button" className="outline asset-open-album" onClick={() => setSelectedAlbum(asset)}>Xem toàn bộ {currentVersions(asset).length} ảnh</button>}{asset.versions.filter(version => version.storageKey).length > currentVersions(asset).length && <details className="asset-history"><summary>Lịch sử ảnh ({asset.versions.filter(version => version.storageKey).length - currentVersions(asset).length})</summary><div className="asset-history-list">{asset.versions.filter(version => version.storageKey && !currentVersions(asset).some(current => current.id === version.id)).map(version => <button type="button" key={version.id} className="outline" onClick={() => setSelected({ asset, version })}>{meta(version, 'fileName') || asset.name} · bản {version.versionNo}</button>)}</div></details>}
+          </button>)}</div><div className="asset-card-footer"><span>{versionsFor(asset).length} ảnh · xem bộ ảnh</span><details className="image-more"><summary aria-label={`Thông tin bộ ảnh ${asset.name}`}>⋮</summary><p>{versionsFor(asset)[0] ? usage(versionsFor(asset)[0]!) : 'Chưa có ảnh'}</p><p>{asset.logicalId}</p></details></div>{asset.versions.filter(version => version.storageKey).length > versionsFor(asset).length && <details className="asset-history"><summary>Lịch sử ảnh ({asset.versions.filter(version => version.storageKey).length - versionsFor(asset).length})</summary><div className="asset-history-list">{asset.versions.filter(version => version.storageKey && !versionsFor(asset).some(current => current.id === version.id)).map(version => <button type="button" key={version.id} className="outline" onClick={() => setSelected({ asset, version })}>{meta(version, 'fileName') || asset.name} · bản {version.versionNo}</button>)}</div></details>}
         </article>)}</div> : <div className="empty">Chưa có bộ ảnh nào.</div>}
       </section>;
     })}
-    {selectedAlbum && <div className="asset-modal-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) setSelectedAlbum(null); }}><div className="panel asset-gallery-dialog" role="dialog" aria-modal="true" aria-label={`Bộ ảnh ${selectedAlbum.name}`}><div className="section-head"><h2>{selectedAlbum.name} · {currentVersions(selectedAlbum).length} ảnh</h2><button type="button" className="outline" onClick={() => setSelectedAlbum(null)} autoFocus>Đóng</button></div><div className="asset-thumbnails">{currentVersions(selectedAlbum).map(version => <button type="button" className="asset-thumbnail" key={version.id} onClick={() => { setSelected({ asset: selectedAlbum, version }); setSelectedAlbum(null); }}><span className="asset-thumbnail-image"><img src={`${imageUrl(version)}?size=thumb`} alt={meta(version, 'imageName') || selectedAlbum.name} loading="lazy" /></span><strong>{meta(version, 'imageName') || meta(version, 'fileName') || selectedAlbum.name}</strong><small>{usage(version)}</small></button>)}</div></div></div>}
+    {selectedAlbum && <div className="asset-modal-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) setSelectedAlbum(null); }}><div className="panel asset-gallery-dialog" role="dialog" aria-modal="true" aria-label={`Bộ ảnh ${selectedAlbum.name}`}><div className="section-head"><h2>{selectedAlbum.name} · {versionsFor(selectedAlbum).length} ảnh</h2><button type="button" className="outline" onClick={() => setSelectedAlbum(null)} autoFocus>Đóng</button></div><div className="image-gallery-columns"><div className="image-gallery-list" aria-label="Danh sách ảnh">{versionsFor(selectedAlbum).map(version => <button type="button" className={albumFocusId === version.id ? 'active' : ''} key={version.id} onClick={() => setAlbumFocusId(version.id)}><img src={`${imageUrl(version)}?size=thumb`} alt="" loading="lazy" /><span>{meta(version, 'imageName') || meta(version, 'fileName') || selectedAlbum.name}</span></button>)}</div>{(() => { const version = versionsFor(selectedAlbum).find(item => item.id === albumFocusId) || versionsFor(selectedAlbum)[0]; if (!version) return <p>Chưa có ảnh.</p>; return <div className="image-gallery-detail"><img src={imageUrl(version)} alt={meta(version, 'imageName') || selectedAlbum.name} /><h3>{meta(version, 'imageName') || meta(version, 'fileName') || selectedAlbum.name}</h3><p>{usage(version)}</p>{onRegenerate && <button type="button" className="outline" onClick={() => { onRegenerate(selectedAlbum, version); setSelectedAlbum(null); }}>Tạo lại ảnh</button>}<details className="image-more"><summary aria-label="Thông tin ảnh">⋮</summary><p>Mã: {meta(version, 'catalogCode') || selectedAlbum.logicalId} · Bản {version.versionNo}</p><p>{meta(version, 'description')}</p>{version.markdown && <pre>{version.markdown}</pre>}{version.metadata && <pre>{JSON.stringify(version.metadata, null, 2)}</pre>}</details></div>; })()}</div></div></div>}
     {selected && <div className="asset-modal-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) setSelected(null); }}>
       <div className="asset-modal" role="dialog" aria-modal="true" aria-label={`Ảnh ${meta(selected.version, 'imageName') || selected.asset.name}`}>
         <button className="asset-modal-close" onClick={() => setSelected(null)} autoFocus aria-label="Đóng ảnh">×</button>

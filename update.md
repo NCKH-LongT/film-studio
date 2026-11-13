@@ -1,14 +1,13 @@
-- tôi muốn tạo mcp để cho chatwork có thể lấy thông tin từng tập và tạo các shot quay theo yêu cầu, sau đó đẩy lên web, và gắn các asset cần thiết vào, có thể chép đè, hoặc xóa shot cũ, có thể get thông tin tập, thông tin shot gôm các asset luôn, để người dùng có thể dễ thao tác.
-- ngoài ra ở phần timeline tôi muốn chỗ tracks có thể kéo thả, bấm dấu cộng thêm nhạc nền, bấm dấu cộng để thêm phụ đề trực tiếp trên tracks, ngoài ra có thể cắt video chèn, xóa, kéo thả các thứ, có chức năng mute video để ghép nhạc nền, có thể tăng giảm âm lượng, tạo point để tăng giảm âm lượng trực tiếp trên timeline.
-- ở timeline khi bấm vào 1 video có thể xem đc thông tin prompt của clip đó, có thể chỉnh sửa prompt, thay đổi asset ( có thể bấm cập nhật asset để lấy asset mới ), và bấm nút để gen lại video chèn lên video cũ, video cũ sẽ được lưu trữ đến khi người dùng muốn xóa.
-- ở timeline có danh sách video theo version từng shot, và có thể xóa, có xóa hàng loạt, và checkbox để xóa những video đã chọn.
-- ở timeline, khi bấm quay lại, nó sẽ quay về chi tiết của film project, không phải về trang dashboard, home.
-- nút xóa dự án sẽ xóa toàn bộ data có trong hệ thống.
-- có 1 menu để quản lý tài nguyên cho admin, admin có thể xem các dự án của user thống kê chi tiết gồm danh sách user, dung lượng, ... để dễ quan sát,  , có thống kê trên toàn hệ thống, để kiểm soát các file không có được map, hoặc file ngầm chưa xóa. các thống kê đầy đủ.
-- các chức năng thống kê nên được lưu lại để get nhanh hơn, không phải là tính toán tại lúc gọi sẽ tốn thời gian và xử lý nhiều, khi nào user có thao tác thì sẽ cập nhật các thông số thống kê.
-- admin có quyền giới hạn user tạo dự án, và dung lượng dự án, giới hạn số lần gọi token, số giây tạo video.
-- user có chức năng dán key của các api bytedance, byteplus, viggle, kling, firebase...
-- trang asset library mỗi section nhân vật, props, bối cảnh nếu có nhiều ảnh sẽ có chức năng bấm vào chi tiết nó ra popup để show các ảnh để tránh bị dài trang web quá. các chức năng trong đó không thay đổi, chỉ thay đổi Ui/UX
-- các nút template thiết kế lại cho gọn nó là icon có ý nghĩa không có viền nút bên ngoài.
-- tab tác vụ cột xem chi tiết 1 job, nên có thể colapse để chừa chỗ cho danh sách job bên trái rộng ra, co giãn được.
-- refactor code để dễ đọc, phát triển, bảo trì code.
+- chức năng timeline khi bấm vào mở gói prompt và ảnh hiện ảnh tôi muốn nó nhảy popup chứ không append vào
+- ở tab tracks tôi muốn khi add nhạc vào nó sẽ hiển thị 1 khoảng bài hát đúng thời lượng của nó, nếu cần thiết có thể copy và kéo nhạc tới vị trí mong muốn như thanh video trong tracks,
+- tab tracks tôi muốn có 1 cây tracking thời gian playhead để kéo tới kéo lui để có thể strim, cut video hoặc audio, hệ thống sẽ cắt ra file tạm trên máy user
+- tab tracks có phần play để xem thử các edit đó của tôi.
+- phụ đề khi đưa vào biên của phụ đề có thể kéo giãn hoặc rút ngắn theo thời gian để nó hiển thị, text được sắp xếp gọn vào video ngang hoặc dọc, chữ dài sẽ xuống dòng không làm vỡ cấu trúc hoặc mất chữ, ngoài ra khi render hiện tại phụ đề chưa có hiển thị trên web,
+- ở phần tracks ở hàng video mỗi video đc ađ vào sẽ có 1 avatar frame để hiện lên từng video trong track đó, để dễ nhận dạng
+- ở phần track nên có thể scale thời gian để dễ nhìn hết video đc ađd vào hoặc muốn select frame cho dễ
+- phần track nên dùng thư viện phù hợp để gắn vào
+- ở chức năng mcp, tôi muốn đưa hướng dẫn sử dụng vào plugin, để user có thể biết cách thao tác chức năng trên mcp đó.
+- ở tab review inbox và asset library tôi muốn các chú thích trong tấm ảnh sẽ được lưu vào dấu 3 chấm, dấu 3 chấm ở góc phải bên dưới ảnh, khi user bấm vào nó mới colapse lên.
+- và nếu nhân vật, bối cảnh, props có nhiẻu ảnh sẽ chỉ hiển thị ảnh đầu, khi bấm vào sẽ có popup, popup sẽ chia làm 2 cột, 1 bên là danh sách ảnh thuộc nhân vật, props, bối cảnh ođs, 1 bên là hiển thị chi thiết khi bấm vào 1 tấm bên trái.
+- tôi muốn các asset ảnh, đặc biếtj là nhân vật được tái sử dụng cho các dự án sau, có cách nào để tái sử dụng để tiết kiệm token không, có thể tạo 1 album nhân vật để user lên tìm và add lên dự án họ.
+- tôi cũng muốn các user có thể  add và sử dụng bộ thư viện âm thanh nền dùng chung nếu họ muốn.

@@ -12,6 +12,7 @@
   <main>
     <h1>Film Studio</h1>
     <p class="muted">Chọn phim, xem brief rồi yêu cầu ChatGPT tạo bản nháp qua MCP. Bản nháp cần được duyệt trong Film Studio Web.</p>
+    <details class="card"><summary><strong>Hướng dẫn dùng plugin</strong></summary><ol><li>Trong ChatGPT Work, chọn plugin Film Studio bằng ký hiệu @ và yêu cầu tìm đúng dự án.</li><li>Yêu cầu đọc trạng thái phim rồi tạo kịch bản, prompt ảnh hoặc PNG. Tệp ảnh thật phải được gửi qua công cụ upload, không chỉ gửi mô tả.</li><li>Kiểm tra job nhập Drive bằng <code>film_get_import_status</code>; duyệt bản nháp trong AI Studio và ảnh trong Review Inbox trên web.</li><li>Nếu công cụ mới chưa hiện, mở trang chi tiết plugin, bấm Refresh rồi bắt đầu hội thoại mới.</li></ol><p>Hỏi ChatGPT “Dùng <code>film_get_help</code> để hướng dẫn tôi” để xem toàn bộ quy trình.</p></details>
     <label for="project">Dự án</label><select id="project"><option value="">Đang tải…</option></select>
     <section id="details" class="card" hidden>
       <h2 id="title"></h2><p id="synopsis"></p><div id="tags" class="tags"></div>

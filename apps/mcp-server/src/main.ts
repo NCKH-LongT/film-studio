@@ -72,7 +72,7 @@ async function downloadWorkFile(rawUrl: string) {
 }
 
 function serverFor(token: string) {
-  const server = new McpServer({ name: 'film-studio', version: '0.1.0' }, { instructions: 'Read project state and the approved C/P/B/F image prompt catalog first. For Seedance portrait requests call film_compose_seedance_portrait_prompt before generating, then use ChatGPT image generation only if available. For a whole approved asset set call film_get_asset_regeneration_plan and upload each real PNG with film_upload_asset_replacement using its exact replaceVersionId. For new catalog images call film_upload_generated_image. A ChatGPT Work upload is not a trusted ModelArk original portrait image; do not promise Seedance acceptance or claim moderation can be bypassed. Never claim an image was uploaded without a successful tool result. If the file is unavailable to tools, ask the user to attach it or import a downloaded folder in Film Studio Web. For public Drive folders, call film_queue_drive_import and poll film_get_import_status. Users approve downloaded images in Review Inbox. Submit scripts and metadata only as drafts.' });
+  const server = new McpServer({ name: 'film-studio', version: '0.1.0' }, { instructions: 'Film Studio guide: call film_get_help when users ask how to use this plugin. Start with film_find_projects and film_get_project_state. Read approved script/assets before editing; submit scripts, image catalogs and images as drafts, then ask the user to approve them in Film Studio Web. For public Drive folders call film_queue_drive_import, then film_get_import_status. Never claim an upload succeeded without a successful tool result. For portrait image prompts use film_compose_seedance_portrait_prompt; ChatGPT uploads do not guarantee provider acceptance. For complete asset albums read film_get_asset_regeneration_plan and use exact replacement IDs.' });
   const authMeta = { securitySchemes: [{ type: 'oauth2', scopes: ['film:read', 'film:draft'] }] };
   async function call(path: string, method = 'GET', body?: unknown) {
     const r = await fetch(`${apiUrl}/v1/${path}`, { method, headers: { authorization: token, 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -96,6 +96,14 @@ function serverFor(token: string) {
   }
   const result = (data: unknown) => ({ content: [{ type: 'text' as const, text: JSON.stringify(data) }] });
   registerAppResource(server, 'film-studio-board', studioUiUri, {}, async () => ({ contents: [{ uri: studioUiUri, mimeType: RESOURCE_MIME_TYPE, text: studioUi }] }));
+  server.registerTool('film_get_help', { description: 'Read a concise Film Studio usage guide, including how to submit scripts, import Drive images, regenerate assets and approve drafts in the web UI. Use when the user asks how to operate the plugin.', inputSchema: {}, annotations: { readOnlyHint: true }, _meta: authMeta }, async () => result({ web: publicOrigin || 'Film Studio Web', steps: [
+    'Find the project with film_find_projects, then read film_get_project_state.',
+    'Submit screenplay with film_submit_byteplus_script or image catalog with film_submit_image_prompt_catalog. These are drafts; approve in Web → AI Studio, then Review Inbox.',
+    'For public Drive images call film_queue_drive_import, poll film_get_import_status and approve images in Web → Review Inbox.',
+    'For generated PNGs call film_upload_generated_image with the actual file; for replacement albums read film_get_asset_regeneration_plan, then call film_upload_asset_replacement for each version ID.',
+    'Use film_get_episode_work or film_get_shot_work before film_sync_scene_shots. Revision conflicts require rereading the project.',
+    'In ChatGPT Work select the Film Studio plugin with @. If new tools do not appear after a deploy, refresh the plugin in its detail settings and start a new conversation.'
+  ], approval: 'MCP cannot approve, delete or publish assets. Review every draft in Film Studio Web.' }));
   registerAppTool(server, 'film_open_studio', {
     title: 'Open Film Studio',
     description: 'Show the Film Studio project board inside an MCP Apps capable host. Optionally open one project and its current brief, progress, and review count.',

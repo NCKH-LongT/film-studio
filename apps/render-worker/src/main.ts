@@ -15,6 +15,7 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import { jobTelemetry } from "@film/job-telemetry";
 import { volumeFilter, type VolumePoint } from "./volume";
+import { wrapSubtitle } from './subtitles';
 import { releaseProjectBytes, reserveProjectBytes } from '@film/storage-quota';
 
 const ffmpeg = require("ffmpeg-static") as string,
@@ -93,6 +94,7 @@ async function render(renderJobId: string) {
     }[];
     subtitles?: { startSec: number; endSec: number; text: string }[];
     music?: { storageKey: string; volume: number; volumePoints?: VolumePoint[] } | null;
+    audioClips?: { storageKey: string; startSec: number; trimStartSec: number; durationSec: number; volume: number; volumePoints?: VolumePoint[] }[];
   };
   const dir = await mkdtemp(join(tmpdir(), "film-render-"));
   try {
@@ -214,7 +216,33 @@ async function render(renderJobId: string) {
       ],
       { timeout: 180000 },
     );
-    if (tracks.music?.storageKey) {
+    let subtitleKey: string | undefined;
+    let subtitleBytes: Buffer | undefined;
+    if (tracks.subtitles?.length) {
+      const text = tracks.subtitles.map((s, i) => `${i + 1}\n${srtTime(s.startSec)} --> ${srtTime(s.endSec)}\n${wrapSubtitle(s.text, ratio === '9:16' ? 24 : 42)}\n`).join('\n');
+      const subtitleFile = join(dir, 'subtitles.srt');
+      await writeFile(subtitleFile, text);
+      subtitleKey = `renders/${job.projectId}/${renderJobId}/subtitles.srt`;
+      subtitleBytes = Buffer.from(text);
+    }
+    const audioOutput = subtitleKey ? join(dir, 'mixed.mp4') : output;
+    if (tracks.audioClips?.length) {
+      const inputArgs: string[] = [];
+      const filters = ['[0:a]volume=1[original]'];
+      const mixInputs = ['[original]'];
+      for (let i = 0; i < tracks.audioClips.length; i++) {
+        const clip = tracks.audioClips[i]!;
+        if (!clip.storageKey.startsWith(`audio/${job.projectId}/`)) throw new Error('Invalid audio clip');
+        const source = join(dir, `audio-${i}`);
+        await writeFile(source, await download(clip.storageKey));
+        inputArgs.push('-i', source);
+        const label = `audio${i}`;
+        filters.push(`[${i + 1}:a]atrim=start=${clip.trimStartSec}:duration=${clip.durationSec},asetpts=PTS-STARTPTS,${volumeFilter(clip.volume, clip.volumePoints)},adelay=${Math.round(clip.startSec * 1000)}:all=1[${label}]`);
+        mixInputs.push(`[${label}]`);
+      }
+      filters.push(`${mixInputs.join('')}amix=inputs=${mixInputs.length}:duration=first:dropout_transition=0[mixed]`);
+      await exec(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-i', joined, ...inputArgs, '-filter_complex', filters.join(';'), '-map', '0:v:0', '-map', '[mixed]', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', '-t', String(expected), '-movflags', '+faststart', '-y', audioOutput], { timeout: 180000 });
+    } else if (tracks.music?.storageKey) {
       if (
         !tracks.music.storageKey.startsWith(`audio/${job.projectId}/`) ||
         !Number.isFinite(tracks.music.volume) ||
@@ -253,7 +281,7 @@ async function render(renderJobId: string) {
           "-movflags",
           "+faststart",
           "-y",
-          output,
+          audioOutput,
         ],
         { timeout: 180000 },
       );
@@ -271,10 +299,15 @@ async function render(renderJobId: string) {
           "-movflags",
           "+faststart",
           "-y",
-          output,
+          audioOutput,
         ],
         { timeout: 180000 },
       );
+    if (subtitleKey) {
+      const fontSize = ratio === '9:16' ? 68 : 54;
+      const margin = ratio === '9:16' ? 100 : 80;
+      await exec(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-i', audioOutput, '-vf', `subtitles=${join(dir, 'subtitles.srt')}:force_style='FontName=DejaVu Sans,FontSize=${fontSize},Outline=3,Shadow=1,Alignment=2,MarginL=${margin},MarginR=${margin},MarginV=${margin}'`, '-c:v', 'libx264', '-preset', 'fast', '-crf', '18', '-pix_fmt', 'yuv420p', '-c:a', 'copy', '-movflags', '+faststart', '-y', output], { timeout: 300000 });
+    }
     const probe = await exec(
       ffprobe,
       [
@@ -301,17 +334,7 @@ async function render(renderJobId: string) {
       key = `renders/${job.projectId}/${renderJobId}/${checksum}.mp4`;
     await log("UPLOADING", "Đang lưu phim vào kho media", 92);
     await storeProjectObject(job.projectId, key, bytes, 'video/mp4', checksum);
-    let subtitleKey: string | undefined;
-    if (tracks.subtitles?.length) {
-      const text = tracks.subtitles
-        .map(
-          (s, i) =>
-            `${i + 1}\n${srtTime(s.startSec)} --> ${srtTime(s.endSec)}\n${s.text.replace(/[\r\n]+/g, " ")}\n`,
-        )
-        .join("\n");
-      subtitleKey = `renders/${job.projectId}/${renderJobId}/subtitles.srt`;
-      await storeProjectObject(job.projectId, subtitleKey, Buffer.from(text), 'text/plain; charset=utf-8');
-    }
+    if (subtitleKey && subtitleBytes) await storeProjectObject(job.projectId, subtitleKey, subtitleBytes, 'text/plain; charset=utf-8');
     await db.renderJob.update({
       where: { id: renderJobId },
       data: {

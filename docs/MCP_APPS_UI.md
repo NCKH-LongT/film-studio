@@ -33,6 +33,8 @@ Trong hội thoại mới, chọn plugin Film Studio và yêu cầu rõ: “Dùn
 
 ## Luồng người dùng
 
+Trong card Film Studio đã có mục **Hướng dẫn dùng plugin**. Trong hội thoại, có thể yêu cầu “Dùng `film_get_help` hướng dẫn tôi nhập ảnh và duyệt kịch bản”. Công cụ chỉ đọc này nêu thứ tự thao tác và vị trí duyệt trên web. Sau khi Jenkins deploy tool mới, mở chi tiết plugin trong ChatGPT, bấm **Refresh**, rồi mở hội thoại mới; trang cài đặt tải lại tool, mô tả và server instructions theo [tài liệu OpenAI](https://developers.openai.com/api/docs/guides/custom-mcp-server).
+
 1. Tạo phim trong Film Studio Web, điền synopsis, thể loại, độ dài, đối tượng, phong cách, ngôn ngữ và tỉ lệ khung hình.
 2. Cài Film Studio MCP server vào ChatGPT/Work khi server đã có HTTPS và OAuth hợp lệ. Trong chat, yêu cầu: “Mở Film Studio”. ChatGPT gọi `film_open_studio`; card dự án xuất hiện.
 3. Chọn phim, nhập yêu cầu, bấm **Tạo cốt truyện và cảnh**. Card gửi tin nhắn vào hội thoại. ChatGPT đọc trạng thái qua MCP và gửi kết quả bằng `film_submit_film_plan` với `projectId`, `idempotencyKey`, `plan`.
@@ -78,6 +80,6 @@ Tài liệu chính thức: [MCP Apps UI](https://developers.openai.com/plugins/b
 ## Giới hạn hiện tại
 
 - Card MCP Apps chỉ xuất hiện trong host có hỗ trợ UI; web Film Studio hiển thị danh sách bản nháp và hành động duyệt.
-- MCP tool gửi plan có cấu trúc và metadata ảnh; bytes ảnh vẫn cần đường upload có chủ đích. `PENDING_BINARY` không phải một asset đã duyệt.
+- MCP có thể nhận bytes ảnh qua `film_upload_generated_image` hoặc `film_upload_asset_replacement` khi host cung cấp tệp thật; nếu chỉ gửi metadata thì ảnh ở `PENDING_BINARY`. Mọi ảnh vẫn cần người dùng duyệt trên web.
 - Form Mock trong web sinh dữ liệu mẫu để kiểm tra quy trình, không gọi mô hình AI. Không cấu hình `OPENAI_API_KEY` cho hướng MCP này.
 - `test:mcp-oauth` mô phỏng OAuth với callback ChatGPT, chưa xác nhận giao diện liên kết trên tài khoản ChatGPT/Work thực tế. Việc hiển thị UI và quyền plugin phụ thuộc tài khoản/workspace.

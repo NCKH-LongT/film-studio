@@ -32,6 +32,7 @@ type Timeline = {
   clips: Clip[];
   subtitles?: { startSec: number; endSec: number; text: string }[];
   music?: { storageKey: string; name: string; volume: number; volumePoints?: { atSec: number; volume: number }[] } | null;
+  audioClips?: { storageKey: string; name: string; startSec: number; trimStartSec: number; durationSec: number; sourceDurationSec: number; volume: number; volumePoints?: { atSec: number; volume: number }[] }[];
 };
 @Injectable()
 export class TimelineService {
@@ -62,7 +63,7 @@ export class TimelineService {
         status: "APPROVED",
         shot: { scene: { episode: { projectId } } },
       },
-      include: { shot: { select: { id: true, stableId: true } } },
+      include: { shot: { select: { id: true, stableId: true, frames: { where: { role: 'first' }, select: { assetVersionId: true }, take: 1 } } } },
       orderBy: { createdAt: "desc" },
     });
   }
@@ -209,6 +210,18 @@ export class TimelineService {
     )
       throw new BadRequestException("Invalid subtitles");
     const music = b.tracks.music;
+    const audioClips = b.tracks.audioClips || [];
+    if (!Array.isArray(audioClips) || audioClips.length > 30 || (music && audioClips.length)) throw new BadRequestException('Track âm thanh không hợp lệ');
+    const audioKeys = new Set<string>();
+    for (const clip of audioClips) {
+      if (typeof clip.storageKey !== 'string' || !/^audio\/[A-Za-z0-9_-]+\/[A-Za-z0-9-]+\.(mp3|wav|m4a|aac)$/.test(clip.storageKey) || !clip.storageKey.startsWith(`audio/${projectId}/`) || typeof clip.name !== 'string' || clip.name.length > 120 || !Number.isFinite(clip.startSec) || clip.startSec < 0 || !Number.isFinite(clip.trimStartSec) || clip.trimStartSec < 0 || !Number.isFinite(clip.durationSec) || clip.durationSec <= 0 || !Number.isFinite(clip.sourceDurationSec) || clip.sourceDurationSec <= 0 || clip.trimStartSec + clip.durationSec > clip.sourceDurationSec + 0.05 || clip.startSec + clip.durationSec > total + 0.05 || !Number.isFinite(clip.volume) || clip.volume < 0 || clip.volume > 1) throw new BadRequestException('Đoạn nhạc vượt ngoài tệp hoặc timeline');
+      this.validatePoints(clip.volumePoints, clip.durationSec);
+      audioKeys.add(clip.storageKey);
+    }
+    for (const key of audioKeys) {
+      try { await this.s3.send(new HeadObjectCommand({ Bucket: process.env.S3_BUCKET || 'film-studio', Key: key })); }
+      catch { throw new BadRequestException('Không tìm thấy tệp âm thanh trên track'); }
+    }
     if (music) {
       if (
         typeof music.storageKey !== "string" ||
