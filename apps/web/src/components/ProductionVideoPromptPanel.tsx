@@ -22,6 +22,7 @@ function initialOptions(provider: PaidVideoOptions['provider'], seconds: number,
 
 export function ProductionVideoPromptPanel({ projectId, sceneId, shots, assets, canReview, onLinked }: { projectId: string; sceneId: string; shots: { id: string; stableId: string }[]; assets: Asset[]; canReview: boolean; onLinked: () => Promise<unknown> }) {
   const [map, setMap] = useState<ProductionMap>(null);
+  const [mapLoaded, setMapLoaded] = useState(false);
   const [shotId, setShotId] = useState('');
   const [provider, setProvider] = useState('seedance');
   const [model, setModel] = useState('');
@@ -49,7 +50,7 @@ export function ProductionVideoPromptPanel({ projectId, sceneId, shots, assets, 
     }
   };
   const loadTakes = useCallback(async (id: string) => { if (!id) return; const response = await fetch(`/api/studio/shots/${id}/takes`); if (response.ok) setTakes(await response.json()); }, []);
-  useEffect(() => { let active = true; setPack(null); setMap(null); setError(''); setShotId(shots[0]?.id || ''); void fetch(`/api/studio/projects/${projectId}/production-map`).then(async response => { const data = await response.json(); if (!response.ok) throw new Error(data.message || `HTTP ${response.status}`); if (active) setMap(data); }).catch(cause => { if (active) setError(String(cause)); }); return () => { active = false; }; }, [projectId, sceneId, shots[0]?.id]);
+  useEffect(() => { let active = true; setPack(null); setMap(null); setMapLoaded(false); setError(''); setShotId(shots[0]?.id || ''); void fetch(`/api/studio/projects/${projectId}/production-map`).then(async response => { const data = await response.json(); if (!response.ok) throw new Error(data.message || `HTTP ${response.status}`); if (active) setMap(data); }).catch(cause => { if (active) setError(String(cause)); }).finally(() => { if (active) setMapLoaded(true); }); return () => { active = false; }; }, [projectId, sceneId, shots[0]?.id]);
   useEffect(() => { setTakes([]); setJob(null); setConfirmed(false); void loadTakes(shotId); }, [shotId, loadTakes]);
   useEffect(() => { if (!shotId) return; const timer = setInterval(() => { void loadTakes(shotId); if (job && ['QUEUED','PROCESSING'].includes(job.status)) void fetch(`/api/studio/projects/${projectId}/monitor/jobs/generation/${job.id}`).then(response => response.ok ? response.json() : null).then(value => { if (value) { setJob(value); if (['FAILED','READY'].includes(value.status)) setStatus(''); } }).catch(() => {}); }, 4000); return () => clearInterval(timer); }, [shotId, projectId, job?.id, job?.status, loadTakes]);
   const scene = map?.episodes.flatMap(episode => episode.scenes).find(item => item.id === sceneId);
@@ -64,7 +65,7 @@ export function ProductionVideoPromptPanel({ projectId, sceneId, shots, assets, 
       ? 'Đã chọn Viggle. Tạo gói prompt mới, chọn Ảnh tham chiếu và giữ ảnh nhân vật cần cho shot. Job thất bại vẫn xem được trong tab Jobs.'
       : 'Đã chọn Kling. Tạo gói prompt mới và chọn ảnh đầu có nhân vật, đạo cụ, bối cảnh của shot. Job thất bại vẫn xem được trong tab Jobs.');
   };
-  if (!map && !error) return <div className="script-subsection production-prompt"><h4>Bản đồ ảnh</h4><p className="muted">Lưu bộ prompt ảnh trong AI Studio, rồi tạo bản đồ để gắn ảnh vào cảnh.</p><button className="outline" disabled={busy} onClick={() => void resolve()}>Tạo / kiểm tra bản đồ ảnh</button>{status && <p role="status">{status}</p>}</div>;
+  if (!mapLoaded) return <div className="script-subsection production-prompt" role="status">Đang tải bản đồ ảnh…</div>;
   async function generate() {
     if (!shotId) return;
     setBusy(true); setError(''); setStatus('');
@@ -126,7 +127,7 @@ export function ProductionVideoPromptPanel({ projectId, sceneId, shots, assets, 
       if (!response.ok) throw new Error(result.message || `HTTP ${response.status}`);
       const refreshed = await fetch(`/api/studio/projects/${projectId}/production-map`);
       if (!refreshed.ok) throw new Error(`HTTP ${refreshed.status}`);
-      setMap(await refreshed.json()); setPack(null); setConfirmed(false); await onLinked(); setStatus(`Đã gắn ${result.linked} ảnh và cập nhật ${result.updated || 0} liên kết cũ; còn ${result.unresolved} ảnh thiếu. Tạo lại gói prompt để kiểm tra trước khi gửi video.`);
+      setMap(await refreshed.json()); setPack(null); setConfirmed(false); await onLinked(); setStatus(`Đã gắn ${result.linked} ảnh vào cảnh, ${result.shotLinks || 0} ảnh vào shot và cập nhật ${result.updated || 0} liên kết cũ; còn ${result.unresolved} ảnh thiếu. Tạo lại gói prompt trước khi gửi video.`);
     } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
     finally { setBusy(false); }
   }
@@ -147,13 +148,13 @@ export function ProductionVideoPromptPanel({ projectId, sceneId, shots, assets, 
   return <div className="script-subsection production-prompt" aria-label="Bản đồ ảnh và prompt video">
     <h4>Bản đồ ảnh cảnh {scene?.number}</h4>
     <p className="muted">Ảnh có dấu ✓ đã duyệt và ghim đúng phiên bản. Ảnh thiếu cần nhập qua Drive hoặc Review Inbox.</p>
-    {!scene && <p className="muted">Chưa có bản đồ cho cảnh này. Kiểm tra mã cảnh trong kịch bản và bộ prompt.</p>}
+    {!scene && <p className="muted">Chưa có bộ prompt ảnh C/P/B/F cho cảnh này. Nếu kịch bản MCP đã ghim ảnh trực tiếp vào shot, bạn vẫn có thể tạo gói prompt video bên dưới; ảnh đã ghim sẽ được dùng.</p>}
     <div className="catalog-ref-grid">{scene?.references.map(ref => <div key={ref.id}>
       {ref.assetVersionId ? <a href={`/api/studio/assets/versions/${ref.assetVersionId}/media`} target="_blank" rel="noopener noreferrer"><img src={`/api/studio/assets/versions/${ref.assetVersionId}/media`} alt={ref.fileName} /></a> : <div className="review-icon">{ref.role === 'voice' ? '♪' : '○'}</div>}
       <small>{ref.code} · {ref.fileName}{ref.assetVersionId ? ' ✓' : ''}</small>
       {ref.role !== 'voice' && !ref.assetVersionId && <div className="inline-form"><select aria-label={`Chọn ảnh cho ${ref.code} ${ref.fileName}`} value={choices[ref.id] || ''} onChange={event => setChoices(previous => ({ ...previous, [ref.id]: event.target.value }))}><option value="">Chọn ảnh đã duyệt</option>{assets.filter(asset => asset.logicalId === ref.code || asset.versions.some(version => version.metadata?.catalogCode === ref.code)).flatMap(asset => asset.versions.filter(version => version.storageKey).map(version => <option key={version.id} value={version.id}>{String(version.metadata?.fileName || asset.name)} · v{version.versionNo}</option>))}</select><button className="outline" disabled={busy || !choices[ref.id]} onClick={() => void bind(ref)}>Gắn ảnh này</button></div>}
     </div>)}</div>
-    <button className="outline" disabled={busy} onClick={() => void resolve()}>Đồng bộ ảnh mới đã duyệt</button>
+    {map && <button className="outline" disabled={busy} onClick={() => void resolve()}>Đồng bộ ảnh mới đã duyệt</button>}
     <div className="inline-form video-prompt-controls"><select aria-label="Shot để tạo prompt" value={shotId} onChange={event => { setShotId(event.target.value); setPack(null); }}>{shots.map(shot => <option key={shot.id} value={shot.id}>{shot.stableId}</option>)}</select><select aria-label="Nhà cung cấp video" value={provider} onChange={event => { setProvider(event.target.value); setPack(null); setConfirmed(false); }}><option value="seedance">BytePlus · Seedance</option><option value="kling">Kling</option><option value="viggle">Viggle</option></select>{provider === 'seedance' && <select aria-label="Model BytePlus" value={model} onChange={event => { setModel(event.target.value); setPack(null); setConfirmed(false); }}><option value="">Model mặc định trên server</option>{bytePlusVideoModels.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}<option value="seedance-1-5-pro-251215" disabled>Seedance 1.5 Pro · đã ngừng 11/11/2026</option></select>}<button className="primary" disabled={busy || !shotId} onClick={() => void generate()}>Tạo gói prompt</button></div>
     {provider === 'seedance' && <p className="muted">Chỉ chọn model đã Activate trong cùng project ModelArk của API key. Seedance 1.0 Pro/Fast nhận một ảnh đầu; Seedance 2.0/2.5 nhận nhiều ảnh tham chiếu. Mọi model đều có thể kiểm duyệt nội dung.</p>}
     {pack && <div className="catalog-composed"><strong>{pack.provider === 'seedance' ? 'BYTEPLUS · SEEDANCE' : pack.provider.toUpperCase()} · {pack.workflow}</strong><p className="muted">Model đang cấu hình: {pack.providerModel || 'Chưa cấu hình'}</p><p>{pack.guidance}</p><label>Prompt chuyển động (có thể sửa trước khi gửi)<textarea rows={10} maxLength={2500} value={promptDraft} onChange={event => { setPromptDraft(event.target.value); setConfirmed(false); }} aria-label="Prompt video theo shot" /></label><div className="inline-form"><button className="outline" onClick={() => void navigator.clipboard.writeText(promptDraft).then(() => setStatus('Đã sao chép prompt.')).catch(() => setError('Không sao chép được prompt.'))}>Sao chép prompt</button><a href={pack.docs} target="_blank" rel="noopener noreferrer">Tài liệu provider ↗</a></div>

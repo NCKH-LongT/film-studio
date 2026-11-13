@@ -31,10 +31,19 @@ export class ProductionVideoService {
     const shotContent = shot.content && typeof shot.content === 'object' && !Array.isArray(shot.content) ? shot.content as Record<string, unknown> : {};
     const shotFiles = Array.isArray(shotContent.referenceFileNames) ? shotContent.referenceFileNames.filter((value): value is string => typeof value === 'string') : null;
     const effectiveLinks = [...shot.links, ...shot.scene.links];
-    const attachments = shot.scene.references.filter(reference => reference.role !== 'voice' && (!shotFiles || shotFiles.includes(reference.fileName))).sort((a, b) => a.design.code.localeCompare(b.design.code) || a.fileName.localeCompare(b.fileName)).map(reference => {
+    const attachments: { code: string; name: string; role: string; fileName: string; variant: string; designPrompt: string; assetVersionId: string | null; mediaPath: string | null }[] = shot.scene.references.filter(reference => reference.role !== 'voice' && (!shotFiles || shotFiles.includes(reference.fileName))).sort((a, b) => a.design.code.localeCompare(b.design.code) || a.fileName.localeCompare(b.fileName)).map(reference => {
       const pinned = effectiveLinks.find(link => link.role === reference.role && link.asset.logicalId === reference.design.code && link.assetVersion.storageKey && (link.assetVersion.metadata as Record<string, unknown>)?.fileName === reference.fileName);
       return { code: reference.design.code, name: reference.design.name, role: reference.role, fileName: reference.fileName, variant: reference.variant, designPrompt: reference.design.prompt, assetVersionId: pinned?.assetVersionId || null, mediaPath: pinned ? `/api/studio/assets/versions/${pinned.assetVersionId}/media` : null };
     });
+    // Script-transfer imports can pin approved images without a production-map catalog.
+    for (const link of effectiveLinks) {
+      if (!link.assetVersion.storageKey) continue;
+      const metadata = link.assetVersion.metadata && typeof link.assetVersion.metadata === 'object' && !Array.isArray(link.assetVersion.metadata) ? link.assetVersion.metadata as Record<string, unknown> : {};
+      const fileName = typeof metadata.fileName === 'string' ? metadata.fileName : typeof metadata.imageName === 'string' ? metadata.imageName : link.asset.name;
+      if (shotFiles && !shotFiles.includes(fileName)) continue;
+      if (attachments.some(item => item.assetVersionId === link.assetVersionId && item.role === link.role)) continue;
+      attachments.push({ code: link.asset.logicalId, name: link.asset.name, role: link.role, fileName, variant: String(metadata.variant || 'default'), designPrompt: link.assetVersion.markdown || '', assetVersionId: link.assetVersionId, mediaPath: `/api/studio/assets/versions/${link.assetVersionId}/media` });
+    }
     const missingReferences = shotFiles ? shotFiles.filter(fileName => !attachments.some(item => item.fileName === fileName && item.assetVersionId)) : attachments.filter(item => !item.assetVersionId).map(item => item.fileName);
     const frameVersions = await this.db.assetVersion.findMany({ where: { id: { in: shot.frames.map(frame => frame.assetVersionId) }, storageKey: { not: null } }, select: { id: true } });
     const availableFrameIds = new Set(frameVersions.map(version => version.id));

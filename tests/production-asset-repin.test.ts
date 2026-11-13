@@ -11,14 +11,15 @@ describe('approved image synchronization', () => {
         { id: 'new', versionNo: 2, storageKey: 'new.png', metadata: { fileName: 'Martin.png' } },
         { id: 'old', versionNo: 1, storageKey: 'old.png', metadata: { fileName: 'Martin.png' } }
       ] }]) },
-      storyAssetLink: { findMany: vi.fn().mockResolvedValue([old]), create: vi.fn() }
+      storyAssetLink: { findMany: vi.fn().mockResolvedValue([old]), create: vi.fn() },
+      shot: { findMany: vi.fn().mockResolvedValue([]) }
     };
     const studio = { project: vi.fn(), repinApprovedVersion: vi.fn().mockResolvedValue(2) };
     const service = new ProductionImportService(db as never, studio as never);
     vi.spyOn(service, 'syncByteplus').mockResolvedValue({ created: false, reason: 'existing-map' });
     vi.spyOn(service, 'map').mockResolvedValue({ source: {} as never, episodes: [] });
 
-    expect(await service.resolve('user', 'project')).toEqual({ linked: 0, updated: 2, unresolved: 0 });
+    expect(await service.resolve('user', 'project')).toEqual({ linked: 0, shotLinks: 0, updated: 2, unresolved: 0 });
     expect(studio.repinApprovedVersion).toHaveBeenCalledWith('user', 'project', 'old', 'new');
     expect(db.storyAssetLink.create).not.toHaveBeenCalled();
   });
@@ -36,7 +37,7 @@ describe('approved image synchronization', () => {
     vi.spyOn(service, 'syncByteplus').mockResolvedValue({ created: false, reason: 'existing-map' });
     vi.spyOn(service, 'map').mockResolvedValue({ source: {} as never, episodes: [] });
 
-    expect(await service.resolve('user', 'project')).toEqual({ linked: 0, updated: 1, unresolved: 0 });
+    expect(await service.resolve('user', 'project')).toEqual({ linked: 0, shotLinks: 0, updated: 1, unresolved: 0 });
     expect(studio.repinApprovedVersion).toHaveBeenCalledWith('user', 'project', 'old', 'new');
   });
 

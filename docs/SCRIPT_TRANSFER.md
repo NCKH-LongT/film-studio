@@ -13,4 +13,14 @@ Nếu kịch bản trên web thay đổi sau khi xuất JSON, bước nhập tr�
 
 API: `GET /v1/projects/:id/script-transfer`, `POST /v1/projects/:id/script-transfer/preview`, `POST /v1/projects/:id/script-transfer` với body `{ "document": <JSON đã xuất>, "mode": "merge" | "override" }`.
 
+### Gắn ảnh tự động khi nhập từ ChatGPT Work/MCP
+
+MCP `film_preview_episode_import` và `film_import_episodes` gửi thêm `autoMapAssets: true` theo mặc định. API tìm **ảnh đã duyệt thuộc đúng dự án** theo `content.referenceFileNames` (tên tệp chính xác), `content.assetIds` (logical ID) và `content.characters` (tên nhân vật chính xác). Trên cảnh còn có thể dùng `content.location` hoặc `content.background` để tìm bối cảnh. Shot không có gợi ý ảnh riêng sẽ nhận liên kết ảnh của cảnh; shot có `referenceFileNames` chỉ nhận những ảnh đã liệt kê. Kết quả preview/import có `assetMapping.scenesMapped`, `shotsMapped`, `unresolved` và `shotsWithoutImages` để kiểm tra tên ảnh thiếu, trùng hoặc shot còn chưa ghim ảnh. Không tự đoán ảnh chưa duyệt hoặc tên mơ hồ.
+
+Có thể tiếp tục ghi `assets: [{ "logicalId": "C01", "versionId": "...", "role": "character" }]` để ghim chính xác phiên bản; danh sách đã ghi được ưu tiên. Với MCP, đặt `autoMapAssets: false` nếu chủ ý dùng `assets: []` để xóa liên kết. Web import JSON mặc định giữ quy tắc cũ, không tự ánh xạ nếu không gửi cờ này. Sau khi nhập, xem **Script Studio → Shots** để thấy asset ghim từng shot và duyệt lại tập trước khi tạo video.
+
+Kịch bản BytePlus nhập bằng `film_submit_byteplus_script` vẫn phải được duyệt trong AI Studio. Nếu đã có catalog C/P/B/F và ảnh được duyệt, hệ thống gắn ảnh theo `Refs:` vào đúng shot; ảnh được duyệt sau sẽ được gắn khi review hoặc khi bấm **Đồng bộ ảnh mới đã duyệt** trong Script Studio → Video.
+
+Với kịch bản đã nhập trước đây mà shot còn trống ảnh, gọi `film_preview_asset_mapping` bằng `projectId`, kiểm tra `assetMapping.unresolved`, rồi gọi `film_map_script_assets` với `expectedRevision` đúng bằng `currentRevision` của preview. Hai công cụ này xử lý trực tiếp trên server, không cần gửi toàn bộ JSON của 20 tập qua ChatGPT. Nếu script đổi giữa hai bước, server trả 409 để xem trước lại.
+
 Kiểm thử local: chạy `pnpm check`, khởi động API cùng PostgreSQL/Redis/MinIO, rồi chạy `API_URL=http://127.0.0.1:43181 node --env-file=.env tests/script-transfer.mjs`. Bài kiểm thử xác nhận export, diff preview, ghi đè cảnh/shot, giữ liên kết asset và snapshot duyệt cũ, xung đột revision, merge chỉ thêm, kiểm tra mã trùng và quyền workspace.

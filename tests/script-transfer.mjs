@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 
 const base = process.env.API_URL || 'http://127.0.0.1:43181';
 async function call(path, token, body, method = 'GET') {
-  const response = await fetch(`${base}/v1/${path}`, { method, headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...(body === undefined ? {} : { 'content-type': 'application/json' }) }, body: body === undefined ? undefined : JSON.stringify(body) });
+  const response = await fetch(`${base}/v1/${path}`, { method, headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...(body === undefined || body instanceof FormData ? {} : { 'content-type': 'application/json' }) }, body: body === undefined ? undefined : body instanceof FormData ? body : JSON.stringify(body) });
   return { status: response.status, data: await response.json().catch(() => ({})) };
 }
 async function ok(path, token, body, method = 'GET') {
@@ -100,4 +100,41 @@ assert.equal(rebuilt.applied, 3);
 const reexported = await ok(`projects/${project.id}/script-transfer`, owner.accessToken);
 assert.equal(reexported.episodes[0].scenes[0].assets[0].versionId, asset.versions[0].id);
 assert.equal(reexported.episodes[0].scenes[0].shots[0].assets[0].versionId, asset.versions[0].id);
-console.log(JSON.stringify({ ok: true, projectId: project.id, checks: ['export and asset catalog access', 'preview diff', 'override scene and shot with asset pins', 'approved snapshot preserved', 'stale conflict', 'merge only adds', 'invalid asset rejected', 'reset confirmation and workspace access', 'asset library preserved and reused in rebuilt episode'] }));
+const mappedProject = await ok('projects', owner.accessToken, { workspaceId: me.memberships[0].workspaceId, name: 'Automatic asset mapping' }, 'POST');
+const imageBatch = await ok(`projects/${mappedProject.id}/imports`, owner.accessToken, { sourceType: 'web', idempotencyKey: randomUUID() }, 'POST');
+const imageItem = await ok(`imports/batches/${imageBatch.id}/items`, owner.accessToken, { logicalId: 'CHAR_MAP', type: 'CHARACTER', name: 'Martin Vale', metadata: { fileName: 'Martin Vale.png' }, requiresBinary: true }, 'POST');
+const form = new FormData();
+form.append('file', new Blob([Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lD8AAAAASUVORK5CYII=', 'base64')], { type: 'image/png' }), 'Martin Vale.png');
+await ok(`imports/items/${imageItem.id}/upload`, owner.accessToken, form, 'POST');
+await ok(`imports/items/${imageItem.id}/review`, owner.accessToken, { action: 'approve' }, 'POST');
+const mappingDoc = await ok(`projects/${mappedProject.id}/script-transfer`, owner.accessToken);
+mappingDoc.episodes = [{ number: 1, title: 'EP01', scenes: [{ stableId: 'EP01-SC01', order: 1, title: 'Martin về nhà', content: { characters: ['Martin Vale'] }, shots: [
+  { stableId: 'EP01-SC01-SH01', order: 1, content: { description: 'Martin bước vào', referenceFileNames: ['Martin Vale.png'] } },
+  { stableId: 'EP01-SC01-SH02', order: 2, content: { description: 'Martin nhìn quanh' } },
+  { stableId: 'EP01-SC01-SH03', order: 3, content: { description: 'Ảnh chưa tải', referenceFileNames: ['Missing.png'] } },
+] }] }];
+const mappingPreview = await ok(`projects/${mappedProject.id}/script-transfer/preview`, owner.accessToken, { document: mappingDoc, mode: 'merge', autoMapAssets: true }, 'POST');
+assert.equal(mappingPreview.assetMapping.scenesMapped, 1);
+assert.equal(mappingPreview.assetMapping.shotsMapped, 2);
+assert.deepEqual(mappingPreview.assetMapping.unresolved.map(item => item.value), ['Missing.png']);
+assert.equal(mappingPreview.assetMapping.shotsWithoutImages, 1);
+const mappingResult = await ok(`projects/${mappedProject.id}/script-transfer`, owner.accessToken, { document: mappingDoc, mode: 'merge', autoMapAssets: true }, 'POST');
+assert.equal(mappingResult.assetMapping.shotsMapped, 2);
+const mapped = await ok(`projects/${mappedProject.id}/script-transfer`, owner.accessToken);
+const imageVersionId = mapped.episodes[0].scenes[0].assets[0].versionId;
+assert.equal(mapped.episodes[0].scenes[0].shots[0].assets[0].versionId, imageVersionId);
+assert.equal(mapped.episodes[0].scenes[0].shots[1].assets[0].versionId, imageVersionId);
+assert.deepEqual(mapped.episodes[0].scenes[0].shots[2].assets, []);
+mapped.episodes[0].scenes[0].shots[2].content.referenceFileNames = ['Martin Vale.png'];
+await ok(`projects/${mappedProject.id}/script-transfer`, owner.accessToken, { document: mapped, mode: 'override', autoMapAssets: false }, 'POST');
+const repairPreview = await ok(`projects/${mappedProject.id}/script-assets/preview`, owner.accessToken);
+assert.equal(repairPreview.assetMapping.shotsMapped, 1);
+assert.equal((await call(`projects/${mappedProject.id}/script-assets/map`, stranger.accessToken, { expectedRevision: repairPreview.currentRevision }, 'POST')).status, 403);
+assert.equal((await call(`projects/${mappedProject.id}/script-assets/map`, owner.accessToken, { expectedRevision: '0'.repeat(64) }, 'POST')).status, 409);
+await ok(`projects/${mappedProject.id}/script-assets/map`, owner.accessToken, { expectedRevision: repairPreview.currentRevision }, 'POST');
+const repaired = await ok(`projects/${mappedProject.id}/script-transfer`, owner.accessToken);
+assert.equal(repaired.episodes[0].scenes[0].shots[2].assets[0].versionId, imageVersionId);
+const mappedEpisodes = await ok(`projects/${mappedProject.id}/episodes`, owner.accessToken);
+const pack = await ok(`shots/${mappedEpisodes[0].scenes[0].shots[0].id}/production-prompt?provider=viggle`, owner.accessToken);
+assert.equal(pack.attachments[0].assetVersionId, imageVersionId);
+console.log(JSON.stringify({ ok: true, projectId: project.id, checks: ['export and asset catalog access', 'preview diff', 'override scene and shot with asset pins', 'approved snapshot preserved', 'stale conflict', 'merge only adds', 'invalid asset rejected', 'reset confirmation and workspace access', 'asset library preserved and reused in rebuilt episode', 'automatic shot asset mapping and video prompt fallback'] }));

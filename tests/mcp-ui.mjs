@@ -45,6 +45,9 @@ try {
   assert.ok(tools.some(tool => tool.name === 'film_queue_drive_import'));
   assert.ok(tools.some(tool => tool.name === 'film_submit_image_prompt_catalog'));
   assert.ok(tools.some(tool => tool.name === 'film_get_prompt_template'));
+  assert.ok(tools.some(tool => tool.name === 'film_import_episodes' && tool.inputSchema?.properties?.autoMapAssets));
+  assert.ok(tools.some(tool => tool.name === 'film_preview_asset_mapping'));
+  assert.ok(tools.some(tool => tool.name === 'film_map_script_assets'));
   const template = await rpc(token, 'tools/call', { name: 'film_get_prompt_template', arguments: { kind: 'script-audit-work' } });
   const templateData = JSON.parse(template.content[0].text);
   assert.equal(templateData.fileName, 'script-audit-work-sample.md');

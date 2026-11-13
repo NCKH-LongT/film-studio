@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { filmPlanSchema, mapByteplusReferences, mapProductionReferences, parseImagePromptCatalog, parseProductionScript, sha256 } from '@film/schemas';
 import { Db } from './db';
 import { StudioService } from './studio.service';
+import { pinReferenceToShots } from './production-shot-mapping';
 
 const input = z.object({ scriptText: z.string().min(1).max(150000), imagePromptText: z.string().min(1).max(150000) }).strict();
 type Parsed = ReturnType<typeof parseInput>;
@@ -137,6 +138,7 @@ export class ProductionImportService {
     const references = await this.db.sceneReference.findMany({ where: { design: { projectId } }, include: { design: true } });
     const assets = await this.db.asset.findMany({ where: { projectId }, include: { versions: { where: { storageKey: { not: null } }, orderBy: { versionNo: 'desc' } } } });
     let linked = 0;
+    let shotLinks = 0;
     let updated = 0;
     const repinned = new Set<string>();
     for (const asset of assets) {
@@ -167,9 +169,10 @@ export class ProductionImportService {
         updated += await this.studio.repinApprovedVersion(userId, projectId, link.assetVersionId, match.version.id);
         repinned.add(link.assetVersionId);
       }
+      shotLinks += await pinReferenceToShots(this.db, ref.sceneId, ref.fileName, ref.role, match.asset.id, match.version.id);
     }
     const current = await this.map(userId, projectId);
-    return { linked, updated, unresolved: current?.episodes.flatMap(episode => episode.scenes.flatMap(scene => scene.references)).filter(ref => ref.role !== 'voice' && !ref.assetVersionId).length || 0 };
+    return { linked, shotLinks, updated, unresolved: current?.episodes.flatMap(episode => episode.scenes.flatMap(scene => scene.references)).filter(ref => ref.role !== 'voice' && !ref.assetVersionId).length || 0 };
   }
   async bind(userId: string, projectId: string, referenceId: string, assetVersionId: string, expectedFileName?: string) {
     await this.studio.project(userId, projectId, 'EDITOR');
@@ -182,6 +185,24 @@ export class ProductionImportService {
       if (expectedFileName && reference.fileName !== expectedFileName) throw new ConflictException('Tham chiếu đã thay đổi; tải lại bản đồ ảnh');
       const metadata = version.metadata && typeof version.metadata === 'object' && !Array.isArray(version.metadata) ? version.metadata as Record<string, unknown> : {};
       if (reference.role === 'voice' || version.asset.logicalId !== reference.design.code && metadata.catalogCode !== reference.design.code || typeof metadata.fileName !== 'string') throw new BadRequestException('Chọn ảnh đã duyệt đúng mã thiết kế');
+      const affected = await tx.sceneReference.findMany({ where: { designId: reference.designId, fileName: reference.fileName, role: reference.role }, select: { sceneId: true } });
+      const sceneIds = [...new Set(affected.map(item => item.sceneId))];
+      const shots = await tx.shot.findMany({ where: { sceneId: { in: sceneIds } }, select: { id: true, content: true } });
+      const changedShots: string[] = [];
+      for (const shot of shots) {
+        const content = shot.content && typeof shot.content === 'object' && !Array.isArray(shot.content) ? shot.content as Record<string, unknown> : {};
+        if (Array.isArray(content.referenceFileNames) && !content.referenceFileNames.includes(reference.fileName)) continue;
+        if (Array.isArray(content.referenceFileNames)) await tx.shot.update({ where: { id: shot.id }, data: { content: { ...content, referenceFileNames: content.referenceFileNames.map(file => file === reference.fileName ? metadata.fileName : file) } as Prisma.InputJsonValue } });
+        changedShots.push(shot.id);
+      }
+      const oldLinks = await tx.storyAssetLink.findMany({ where: { role: reference.role, OR: [{ sceneId: { in: sceneIds } }, { shotId: { in: changedShots } }] }, select: { id: true, assetVersion: { select: { metadata: true } } } });
+      const oldLinkIds = oldLinks.filter(link => (link.assetVersion.metadata as Record<string, unknown>)?.fileName === reference.fileName).map(link => link.id);
+      if (oldLinkIds.length) await tx.storyAssetLink.deleteMany({ where: { id: { in: oldLinkIds } } });
+      if (changedShots.length) {
+        await tx.shot.updateMany({ where: { id: { in: changedShots } }, data: { status: 'STALE', approvedVideoTakeId: null } });
+        await tx.shotFrame.updateMany({ where: { shotId: { in: changedShots }, role: 'actual_last' }, data: { status: 'STALE' } });
+      }
+      if (sceneIds.length) await tx.scene.updateMany({ where: { id: { in: sceneIds } }, data: { revision: { increment: 1 } } });
       return tx.sceneReference.updateMany({ where: { designId: reference.designId, fileName: reference.fileName, role: reference.role }, data: { fileName: metadata.fileName } });
     });
     return { ...await this.resolve(userId, projectId), updated: updated.count };

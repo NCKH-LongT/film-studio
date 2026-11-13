@@ -16,6 +16,8 @@ export class ProductionController {
   @Get('shots/:id/work') shotWorkPacket(@Headers('authorization') a: string, @Param('id') id: string) { return this.shotWork.shot(this.user(a), id); }
   @Put('scenes/:id/shots/sync') syncShots(@Headers('authorization') a: string, @Param('id') id: string, @Body() b: unknown) { return this.shotWork.sync(this.user(a), id, b); }
   @Get('projects/:id/script-transfer') exportScript(@Headers('authorization') a: string, @Param('id') id: string) { return this.scriptTransfer.export(this.user(a), id); }
+  @Get('projects/:id/script-assets/preview') previewAssetMapping(@Headers('authorization') a: string, @Param('id') id: string) { return this.scriptTransfer.previewAssetMapping(this.user(a), id); }
+  @Post('projects/:id/script-assets/map') applyAssetMapping(@Headers('authorization') a: string, @Param('id') id: string, @Body() b: { expectedRevision?: string }) { return this.scriptTransfer.applyAssetMapping(this.user(a), id, b?.expectedRevision || ''); }
   @Post('projects/:id/script-transfer/preview') previewScript(@Headers('authorization') a: string, @Param('id') id: string, @Body() b: unknown) { return this.scriptTransfer.preview(this.user(a), id, b); }
   @Post('projects/:id/script-transfer') importScript(@Headers('authorization') a: string, @Param('id') id: string, @Body() b: unknown) { return this.scriptTransfer.import(this.user(a), id, b); }
   @Post('projects/:id/episodes') createEpisode(@Headers('authorization') a: string, @Param('id') id: string, @Body() b: { number: number; title: string }) { return this.production.createEpisode(this.user(a), id, b); }

@@ -10,6 +10,7 @@ import { readZip } from './zip';
 import { matchDriveCatalogEntry } from './drive-import.helpers';
 import { FirebaseStorageService } from './firebase-storage.service';
 import { StorageQuotaService } from './storage-quota.service';
+import { pinReferenceToShots } from './production-shot-mapping';
 
 type Actor = { sub: string; email: string };
 const rank: Record<Role, number> = { VIEWER: 0, REVIEWER: 1, EDITOR: 2, OWNER: 3 };
@@ -305,10 +306,14 @@ export class StudioService {
     if (!png && !jpg && !webp) throw new BadRequestException('Only PNG, JPEG and WebP images are supported here');
     const mime = png ? 'image/png' : jpg ? 'image/jpeg' : 'image/webp'; const checksum = sha256(b); const key = `imports/${item.batch.projectId}/${item.id}/${checksum}`;
     const metadata = item.normalizedData && typeof item.normalizedData === 'object' && !Array.isArray(item.normalizedData) ? item.normalizedData as Record<string, unknown> : {};
+    let originalName = file.originalname || '';
     if (typeof metadata.catalogCode === 'string' && typeof metadata.fileName === 'string') {
-      const extension = file.originalname?.match(/\.(png|jpe?g|webp)$/i)?.[1]?.toLowerCase();
+      // Multipart parsers may expose UTF-8 filenames as Latin-1; accept only a decoding
+      // that matches the exact approved catalog filename.
+      if (originalName !== metadata.fileName && Buffer.from(originalName, 'latin1').toString('utf8') === metadata.fileName) originalName = metadata.fileName;
+      const extension = originalName.match(/\.(png|jpe?g|webp)$/i)?.[1]?.toLowerCase();
       const expectedMime = extension === 'png' ? 'image/png' : extension === 'jpg' || extension === 'jpeg' ? 'image/jpeg' : extension === 'webp' ? 'image/webp' : null;
-      if (!(typeof metadata.replaceVersionId === 'string' && (item.batch.sourceType === 'ai' || item.batch.sourceType === 'mcp' && metadata.source === 'chatgpt-work-replacement')) && (file.originalname !== metadata.fileName || expectedMime !== mime)) throw new BadRequestException(`Ảnh mã ${metadata.catalogCode} cần đúng tên và định dạng ${metadata.fileName}`);
+      if (!(typeof metadata.replaceVersionId === 'string' && (item.batch.sourceType === 'ai' || item.batch.sourceType === 'mcp' && metadata.source === 'chatgpt-work-replacement')) && (originalName !== metadata.fileName || expectedMime !== mime)) throw new BadRequestException(`Ảnh mã ${metadata.catalogCode} cần đúng tên và định dạng ${metadata.fileName}`);
     }
     if (item.storageKey === key) return item;
     if (item.storageKey) throw new ConflictException('Import item already has different binary');
@@ -318,7 +323,7 @@ export class StudioService {
     const reserved = await this.storageQuota.reserve(item.batch.projectId, b.length * (firebaseEnabled ? 2 : 1));
     try {
       await this.ensureBucket(); await this.s3.send(new PutObjectCommand({ Bucket: this.bucket, Key: key, Body: b, ContentType: mime, Metadata: { sha256: checksum } }));
-      const firebasePath = await this.firebase.uploadImage({ projectId: item.batch.projectId, itemId, logicalId: item.logicalId, type: item.type, fileName: file.originalname || `${item.logicalId}.png`, bytes: b, mime, checksum, catalog: typeof metadata.catalogCode === 'string' ? metadata.catalogCode : undefined, prompt: typeof metadata.prompt === 'string' ? metadata.prompt : undefined, description: typeof metadata.description === 'string' ? metadata.description : undefined }, userId);
+      const firebasePath = await this.firebase.uploadImage({ projectId: item.batch.projectId, itemId, logicalId: item.logicalId, type: item.type, fileName: originalName || `${item.logicalId}.png`, bytes: b, mime, checksum, catalog: typeof metadata.catalogCode === 'string' ? metadata.catalogCode : undefined, prompt: typeof metadata.prompt === 'string' ? metadata.prompt : undefined, description: typeof metadata.description === 'string' ? metadata.description : undefined }, userId);
       return await this.db.importItem.update({ where: { id: itemId }, data: { storageKey: key, mediaState: 'READY', error: null, contentSha: sha256(item.contentSha + checksum), normalizedData: { ...metadata, ...(firebasePath ? { firebasePath } : {}) } as Prisma.InputJsonValue } });
     } catch (error) {
       if (reserved) await this.storageQuota.release(item.batch.projectId, b.length * (firebaseEnabled ? 2 : 1));
@@ -398,6 +403,7 @@ export class StudioService {
         for (const reference of references) {
           const pinned = await tx.storyAssetLink.findMany({ where: { sceneId: reference.sceneId, role: reference.role }, include: { assetVersion: { select: { metadata: true } } } });
           if (!pinned.some(link => (link.assetVersion.metadata as Record<string, unknown>)?.fileName === reference.fileName)) await tx.storyAssetLink.create({ data: { sceneId: reference.sceneId, assetId: asset.id, assetVersionId: approvedVersionId, role: reference.role } });
+          await pinReferenceToShots(tx, reference.sceneId, reference.fileName, reference.role, asset.id, approvedVersionId);
         }
       }
       await tx.importItem.update({ where: { id: itemId }, data: { reviewStatus: 'APPROVED', type, normalizedData: metadata as Prisma.InputJsonValue } });

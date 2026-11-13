@@ -4,9 +4,11 @@ import { isDeepStrictEqual } from 'node:util';
 import { scriptRevision, scriptTransferRequest, validateScriptTransfer, type ScriptTransferDocument } from '@film/schemas';
 import { Db } from './db';
 import { StudioService } from './studio.service';
+import { scriptAssetMatcher, type MappingIssue } from './script-asset-mapping';
 
 type Mode = 'merge' | 'override';
 type Change = { kind: 'episode' | 'scene' | 'shot'; action: 'add' | 'update'; label: string };
+type MappingWarning = MappingIssue & { sceneId: string; shotId?: string };
 function linkDocuments(links: { asset: { logicalId: string }; assetVersionId: string; role: string }[]) {
   const byKey = new Map<string, { logicalId: string; versionId: string; role: string }>();
   for (const link of links) byKey.set(`${link.assetVersionId}:${link.role}`, { logicalId: link.asset.logicalId, versionId: link.assetVersionId, role: link.role });
@@ -114,39 +116,86 @@ export class ScriptTransferService {
     }
     return new Map(versions.map(version => [version.id, version.asset.id]));
   }
+  private async mapMissingAssets(db: Db | Prisma.TransactionClient, projectId: string, current: ScriptTransferDocument['episodes'], incoming: ScriptTransferDocument['episodes'], mode: Mode, enabled?: boolean) {
+    if (!enabled) return { episodes: incoming, scenesMapped: 0, shotsMapped: 0, warnings: [] as MappingWarning[], shotsWithoutImages: [] as string[] };
+    const assets = await db.asset.findMany({ where: { projectId }, include: { versions: { orderBy: { versionNo: 'desc' } } } });
+    const match = scriptAssetMatcher(assets);
+    const episodes = structuredClone(incoming);
+    const currentEpisodes = new Map(current.map(episode => [episode.number, episode]));
+    const warnings: MappingWarning[] = [];
+    const shotsWithoutImages: string[] = [];
+    let scenesMapped = 0, shotsMapped = 0;
+    for (const episode of episodes) {
+      const oldScenes = new Map(currentEpisodes.get(episode.number)?.scenes.map(scene => [scene.stableId, scene]) || []);
+      for (const scene of episode.scenes) {
+        const oldScene = oldScenes.get(scene.stableId);
+        if ((!oldScene || mode === 'override') && !scene.assets?.length && !oldScene?.assets?.length) {
+          const mapped = match(scene.content, true);
+          warnings.push(...mapped.issues.map(issue => ({ ...issue, sceneId: scene.stableId })));
+          if (mapped.links.length) { scene.assets = mapped.links; scenesMapped++; }
+        }
+        const sceneLinks = scene.assets?.length ? scene.assets : oldScene?.assets || [];
+        const oldShots = new Map(oldScene?.shots.map(shot => [shot.stableId, shot]) || []);
+        for (const shot of scene.shots) {
+          const oldShot = oldShots.get(shot.stableId);
+          if (!(mode === 'merge' && oldShot || shot.assets?.length || oldShot?.assets?.length)) {
+            const mapped = match(shot.content);
+            warnings.push(...mapped.issues.map(issue => ({ ...issue, sceneId: scene.stableId, shotId: shot.stableId })));
+            const links = mapped.hasHints ? mapped.links : sceneLinks;
+            if (links.length) { shot.assets = structuredClone(links); shotsMapped++; }
+          }
+          if (!shot.assets?.length && !oldShot?.assets?.length) shotsWithoutImages.push(`${scene.stableId}/${shot.stableId}`);
+        }
+      }
+    }
+    return { episodes, scenesMapped, shotsMapped, warnings, shotsWithoutImages };
+  }
   private async setLinks(tx: Prisma.TransactionClient, target: { sceneId?: string; shotId?: string }, links: NonNullable<ScriptTransferDocument['episodes'][number]['scenes'][number]['assets']>, assetIds: Map<string, string>) {
     await tx.storyAssetLink.deleteMany({ where: target });
     if (links.length) await tx.storyAssetLink.createMany({ data: links.map(link => ({ ...target, assetId: assetIds.get(link.versionId)!, assetVersionId: link.versionId, role: link.role })) });
   }
   async preview(userId: string, projectId: string, raw: unknown) {
     await this.studio.project(userId, projectId, 'EDITOR');
-    const { document, mode } = this.input(raw, projectId);
-    await this.assetIds(this.db, projectId, document.episodes);
+    const { document, mode, autoMapAssets } = this.input(raw, projectId);
     const current = this.documentEpisodes(await this.rows(this.db, projectId));
-    this.validateResult(current, document.episodes, mode);
-    const changes = this.changes(current, document.episodes, mode);
+    const mapping = await this.mapMissingAssets(this.db, projectId, current, document.episodes, mode, autoMapAssets);
+    await this.assetIds(this.db, projectId, mapping.episodes);
+    this.validateResult(current, mapping.episodes, mode);
+    const changes = this.changes(current, mapping.episodes, mode);
     return {
       mode, revisionMatches: document.baseRevision === scriptRevision(current), currentRevision: scriptRevision(current),
       counts: { episodesAdded: changes.filter(x => x.kind === 'episode' && x.action === 'add').length, episodesUpdated: changes.filter(x => x.kind === 'episode' && x.action === 'update').length, scenesAdded: changes.filter(x => x.kind === 'scene' && x.action === 'add').length, scenesUpdated: changes.filter(x => x.kind === 'scene' && x.action === 'update').length, shotsAdded: changes.filter(x => x.kind === 'shot' && x.action === 'add').length, shotsUpdated: changes.filter(x => x.kind === 'shot' && x.action === 'update').length },
       totalChanges: changes.length, changes: changes.slice(0, 40), omittedItemsPreserved: true,
+      assetMapping: { enabled: !!autoMapAssets, scenesMapped: mapping.scenesMapped, shotsMapped: mapping.shotsMapped, unresolved: mapping.warnings.slice(0, 100), unresolvedCount: mapping.warnings.length, shotsWithoutImages: mapping.shotsWithoutImages.length, shotsWithoutImagesSample: mapping.shotsWithoutImages.slice(0, 100) },
     };
+  }
+  async previewAssetMapping(userId: string, projectId: string) {
+    const document = await this.export(userId, projectId);
+    return this.preview(userId, projectId, { document, mode: 'override', autoMapAssets: true });
+  }
+  async applyAssetMapping(userId: string, projectId: string, expectedRevision: string) {
+    const document = await this.export(userId, projectId);
+    if (document.baseRevision !== expectedRevision) throw new ConflictException('Kịch bản đã thay đổi; hãy xem trước ánh xạ lại');
+    return this.import(userId, projectId, { document, mode: 'override', autoMapAssets: true });
   }
   async import(userId: string, projectId: string, raw: unknown) {
     await this.studio.project(userId, projectId, 'EDITOR');
-    const { document, mode } = this.input(raw, projectId);
+    const { document, mode, autoMapAssets } = this.input(raw, projectId);
     try {
       return await this.db.$transaction(async tx => {
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${projectId + ':script-transfer'}))`;
         const stored = await this.rows(tx, projectId);
         const current = this.documentEpisodes(stored);
         if (document.baseRevision !== scriptRevision(current)) throw new ConflictException('Kịch bản đã thay đổi sau khi xuất tệp; hãy xuất lại rồi nhập bản mới');
-        const assetIds = await this.assetIds(tx, projectId, document.episodes);
-        this.validateResult(current, document.episodes, mode);
-        const changes = this.changes(current, document.episodes, mode);
+        const mapping = await this.mapMissingAssets(tx, projectId, current, document.episodes, mode, autoMapAssets);
+        const incoming = mapping.episodes;
+        const assetIds = await this.assetIds(tx, projectId, incoming);
+        this.validateResult(current, incoming, mode);
+        const changes = this.changes(current, incoming, mode);
         const episodes = new Map(stored.map(episode => [episode.number, episode]));
         const changedSceneIds = new Set<string>();
         const changedShotIds = new Set<string>();
-        for (const incomingEpisode of document.episodes) {
+        for (const incomingEpisode of incoming) {
           const oldEpisode = episodes.get(incomingEpisode.number);
           const episode = oldEpisode || await tx.episode.create({ data: { projectId, number: incomingEpisode.number, title: incomingEpisode.title } });
           if (oldEpisode && mode === 'override' && oldEpisode.title !== incomingEpisode.title) await tx.episode.update({ where: { id: episode.id }, data: { title: incomingEpisode.title } });
@@ -200,7 +249,8 @@ export class ScriptTransferService {
           await tx.shotFrame.updateMany({ where: { shotId: { in: ids }, role: 'actual_last' }, data: { status: 'STALE' } });
         }
         const episodesAfter = this.documentEpisodes(await this.rows(tx, projectId));
-        return { applied: changes.length, mode, revision: scriptRevision(episodesAfter), staleShots: changedShotIds.size };
+        return { applied: changes.length, mode, revision: scriptRevision(episodesAfter), staleShots: changedShotIds.size,
+          assetMapping: { enabled: !!autoMapAssets, scenesMapped: mapping.scenesMapped, shotsMapped: mapping.shotsMapped, unresolved: mapping.warnings.slice(0, 100), unresolvedCount: mapping.warnings.length, shotsWithoutImages: mapping.shotsWithoutImages.length, shotsWithoutImagesSample: mapping.shotsWithoutImages.slice(0, 100) } };
       }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, timeout: 120000 });
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2034') throw new ConflictException('Kịch bản vừa được sửa đồng thời; hãy xem trước lại');

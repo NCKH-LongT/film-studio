@@ -16,7 +16,7 @@ export const scriptTransferDocument = z.object({
   baseRevision: z.string().regex(/^[a-f0-9]{64}$/),
   episodes: z.array(episode).max(100),
 }).strict();
-export const scriptTransferRequest = z.object({ document: scriptTransferDocument, mode: z.enum(['merge', 'override']) }).strict();
+export const scriptTransferRequest = z.object({ document: scriptTransferDocument, mode: z.enum(['merge', 'override']), autoMapAssets: z.boolean().optional() }).strict();
 export type ScriptTransferDocument = z.infer<typeof scriptTransferDocument>;
 export type ScriptTransferEpisode = ScriptTransferDocument['episodes'][number];
 
