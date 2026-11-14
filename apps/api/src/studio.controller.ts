@@ -53,6 +53,8 @@ export class StudioController {
   @Get('projects/:id/assets') assets(@Headers('authorization') a: string, @Param('id') id: string) { return this.studio.listAssets(this.user(a), id); }
   @Get('projects/:id/assets/old-versions') oldAssetVersions(@Headers('authorization') a: string, @Param('id') id: string) { return this.studio.oldAssetVersions(this.user(a), id); }
   @Post('projects/:id/assets/prune') pruneOldAssetVersions(@Headers('authorization') a: string, @Param('id') id: string, @Body() b: { confirmation?: string }) { return this.studio.pruneOldAssetVersions(this.user(a), id, b?.confirmation || ''); }
+  @Get('projects/:id/assets/characters/non-seedream') nonSeedreamCharacters(@Headers('authorization') a: string, @Param('id') id: string) { return this.studio.nonSeedreamCharacterPreview(this.user(a), id); }
+  @Post('projects/:id/assets/characters/non-seedream/purge') purgeNonSeedreamCharacters(@Headers('authorization') a: string, @Param('id') id: string, @Body() b: { confirmation?: string }) { return this.studio.purgeNonSeedreamCharacters(this.user(a), id, b?.confirmation || ''); }
   @Get('projects/:id/asset-catalog') assetCatalog(@Headers('authorization') a: string, @Param('id') id: string) { return this.studio.assetCatalog(this.user(a), id); }
   @Post('projects/:id/assets') createAsset(@Headers('authorization') a: string, @Param('id') id: string, @Body() b: unknown) { return this.studio.createAsset(this.user(a), id, b); }
   @Get('assets/versions/:id/media') async media(@Headers('authorization') a: string, @Param('id') id: string, @Query('size') size: string, @Res() res: Response) {

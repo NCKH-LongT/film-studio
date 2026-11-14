@@ -84,5 +84,28 @@ assert.equal((await call(`projects/${projectId}/assets/old-versions`, token)).pe
 await call(`assets/versions/${old.id}/media`, token, undefined, 'GET', 404);
 const s3 = new S3Client({ region: 'us-east-1', endpoint: process.env.S3_ENDPOINT || 'http://localhost:43190', forcePathStyle: true, credentials: { accessKeyId: process.env.S3_ACCESS_KEY || 'filmdev', secretAccessKey: process.env.S3_SECRET_KEY || 'filmdevpassword' } });
 await assert.rejects(s3.send(new HeadObjectCommand({ Bucket: process.env.S3_BUCKET || 'film-studio', Key: old.storageKey })), error => error.$metadata?.httpStatusCode === 404);
+const chatgptFront = await image('Martin front.png', Buffer.concat([pngB, Buffer.from('chatgpt-variant')]));
+await call(`shots/${shot.id}/frames`, token, { role: 'first', assetVersionId: chatgptFront.id }, 'POST', 201);
+const sourceDb = new PrismaClient();
+try {
+  const seedreamJob = await sourceDb.generationJob.create({ data: { projectId, targetType: 'asset', targetId: (await sourceDb.assetVersion.findUnique({ where: { id: latest.id } })).assetId, provider: 'byteplus', model: 'dola-seedream-5-0-flash-260915', workflow: 'asset_image', input: {}, result: { sha256: latest.storageKey.split('/').at(-1) }, status: 'READY', idempotencyKey: randomUUID() } });
+  await sourceDb.assetVersion.update({ where: { id: latest.id }, data: { sourceKind: 'ai', metadata: { fileName: 'Martin front.png', imageName: 'Martin front.png', provider: 'byteplus', generationJobId: seedreamJob.id } } });
+} finally { await sourceDb.$disconnect(); }
+const characterPreview = await call(`projects/${projectId}/assets/characters/non-seedream`, token);
+assert.equal(characterPreview.keep, 1);
+assert.equal(characterPreview.remove, 3);
+assert.equal(characterPreview.referencesWithoutSameImage, 1);
+await call(`projects/${projectId}/assets/characters/non-seedream`, other.accessToken, undefined, 'GET', 403);
+await call(`projects/${projectId}/assets/characters/non-seedream/purge`, token, { confirmation: 'wrong' }, 'POST', 400);
+const purged = await call(`projects/${projectId}/assets/characters/non-seedream/purge`, token, { confirmation: project.name }, 'POST', 201);
+assert.equal(purged.removed, 3);
+assert.equal(purged.remaining, 0);
+assert.deepEqual(purged.cleanupErrors, []);
+assert.deepEqual((await call(`projects/${projectId}/assets`, token)).flatMap(asset => asset.versions.filter(version => version.storageKey).map(version => version.id)), [latest.id]);
+assert.equal((await call(`projects/${projectId}/episodes`, token))[0].scenes[0].shots[0].links.length, 0);
+assert((await call(`shots/${shot.id}/frames`, token)).some(frame => frame.role === 'first' && frame.assetVersionId === latest.id));
+await assert.rejects(s3.send(new HeadObjectCommand({ Bucket: process.env.S3_BUCKET || 'film-studio', Key: side.storageKey })), error => error.$metadata?.httpStatusCode === 404);
+await assert.rejects(s3.send(new HeadObjectCommand({ Bucket: process.env.S3_BUCKET || 'film-studio', Key: alternative.storageKey })), error => error.$metadata?.httpStatusCode === 404);
+await assert.rejects(s3.send(new HeadObjectCommand({ Bucket: process.env.S3_BUCKET || 'film-studio', Key: chatgptFront.storageKey })), error => error.$metadata?.httpStatusCode === 404);
 await s3.destroy();
-console.log(JSON.stringify({ ok: true, projectId, checks: ['cross-asset shot image replacement', 'prompt image choices', 'owner and active-job guards', 'old version preview', 'per-image retention', 'link repin', 'MinIO media deletion'] }));
+console.log(JSON.stringify({ ok: true, projectId, checks: ['cross-asset shot image replacement', 'prompt image choices', 'owner and active-job guards', 'old version preview', 'per-image retention', 'link repin', 'MinIO media deletion', 'verified Seedream character retention', 'non-Seedream unlink and media removal'] }));

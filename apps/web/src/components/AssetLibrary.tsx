@@ -9,6 +9,7 @@ export type Asset = { id: string; logicalId: string; name: string; type: string;
 type AlbumPlan = { assetId: string; assetName: string; images: { sourceVersionId: string; fileName: string; prompt: string }[]; workInstruction: string; estimatedCostUsd: number };
 type SharedItem = { id: string; kind: string; name: string; description: string; owner: string; fileCount: number; mine: boolean };
 type AssetCatalog = { schemaVersion: string; projectId: string; projectName: string; exportedAt: string; assets: { id: string; logicalId: string; type: string; name: string; description: string; versions: { versionId: string; versionNo: number; mediaPath: string; metadata: unknown; markdown?: string | null; episodes: { number: number; title: string }[] }[] }[] };
+type CharacterCleanupPreview = { projectName: string; keep: number; remove: number; referencesWithoutSameImage: number; affectedAssets: { assetId: string; name: string; logicalId: string; keep: number; remove: number; unlinkedReferences: number }[] };
 function catalogMarkdown(catalog: AssetCatalog) {
   const lines = [`# Assets · ${catalog.projectName}`, '', `Project ID: ${catalog.projectId}`, `Xuất lúc: ${catalog.exportedAt}`, '', 'Dùng logicalId và versionId khi gắn ảnh vào cảnh/shot. Chỉ dùng ảnh đã duyệt.', ''];
   for (const asset of catalog.assets) {
@@ -66,6 +67,11 @@ export function AssetLibrary({ projectId, projectName, canPrune = false, assets,
   const [pruneBusy, setPruneBusy] = useState(false);
   const [pruneStatus, setPruneStatus] = useState('');
   const [pruneError, setPruneError] = useState('');
+  const [characterCleanup, setCharacterCleanup] = useState<CharacterCleanupPreview | null>(null);
+  const [characterConfirmation, setCharacterConfirmation] = useState('');
+  const [characterCleanupBusy, setCharacterCleanupBusy] = useState(false);
+  const [characterCleanupStatus, setCharacterCleanupStatus] = useState('');
+  const [characterCleanupError, setCharacterCleanupError] = useState('');
   const oldImageCount = assets.reduce((sum, asset) => sum + asset.versions.filter(version => version.storageKey).length - versionsFor(asset).length, 0);
   function openImageGallery(asset: Asset, regenerate: boolean) {
     setSelectedAlbum(asset);
@@ -88,6 +94,41 @@ export function AssetLibrary({ projectId, projectName, canPrune = false, assets,
       await onChanged?.();
     } catch (cause) { setPruneError(cause instanceof Error ? cause.message : String(cause)); }
     finally { setPruneBusy(false); }
+  }
+  async function previewCharacterCleanup() {
+    setCharacterCleanupBusy(true); setCharacterCleanupError(''); setCharacterCleanupStatus(''); setCharacterConfirmation('');
+    try {
+      const response = await fetch(`/api/studio/projects/${projectId}/assets/characters/non-seedream`);
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.message || `HTTP ${response.status}`);
+      setCharacterCleanup(result as CharacterCleanupPreview);
+    } catch (cause) { setCharacterCleanupError(cause instanceof Error ? cause.message : String(cause)); }
+    finally { setCharacterCleanupBusy(false); }
+  }
+  async function purgeNonSeedreamCharacters() {
+    if (!characterCleanup || characterConfirmation !== characterCleanup.projectName) return;
+    setCharacterCleanupBusy(true); setCharacterCleanupError('');
+    let removed = 0;
+    try {
+      for (let attempt = 0; attempt < Math.ceil(characterCleanup.remove / 20) + 2; attempt++) {
+        const response = await fetch(`/api/studio/projects/${projectId}/assets/characters/non-seedream/purge`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ confirmation: characterConfirmation }) });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.message || `HTTP ${response.status}`);
+        removed += result.removed;
+        setCharacterCleanupStatus(`Đã xóa ${removed}/${characterCleanup.remove} ảnh nhân vật không phải Seedream…`);
+        if (result.cleanupErrors?.length) throw new Error(`${result.cleanupErrors.length} tệp chưa dọn được; chạy lại sau khi kiểm tra storage.`);
+        if (!result.remaining) break;
+        if (!result.removed) throw new Error('Danh sách ảnh đã đổi trong lúc dọn; tải lại và thử tiếp.');
+      }
+      const preview = await fetch(`/api/studio/projects/${projectId}/assets/characters/non-seedream`);
+      const next = await preview.json();
+      if (!preview.ok) throw new Error(next.message || `HTTP ${preview.status}`);
+      setCharacterCleanup(next as CharacterCleanupPreview);
+      await onChanged?.();
+      setCharacterCleanupStatus(`Đã xóa ${removed} ảnh nhân vật không phải Seedream. ${next.remove ? `Còn ${next.remove} ảnh; chạy lại để hoàn tất.` : 'Chỉ còn ảnh Seedream đã xác minh.'}`);
+      setCharacterConfirmation('');
+    } catch (cause) { setCharacterCleanupError(cause instanceof Error ? cause.message : String(cause)); await onChanged?.(); }
+    finally { setCharacterCleanupBusy(false); }
   }
   async function exportCatalog(format: 'json' | 'md', assetId?: string) {
     setExportBusy(true); setAlbumError('');
@@ -176,8 +217,8 @@ export function AssetLibrary({ projectId, projectName, canPrune = false, assets,
     return () => window.removeEventListener('keydown', onKey);
   }, [selected, album, selectedAlbum]);
   return <>
-    <div className="section-head"><div><p className="eyebrow">APPROVED REFERENCES</p><h2>Asset Library</h2><p className="muted">{assets.length} bộ asset · {assets.reduce((sum, asset) => sum + versionsFor(asset).length, 0)} ảnh hiện hành</p></div><div className="inline-form"><button className="outline" type="button" disabled={exportBusy || !assets.length} onClick={() => void exportCatalog('json')}>Xuất JSON</button><button className="outline" type="button" disabled={exportBusy || !assets.length} onClick={() => void exportCatalog('md')}>Xuất MD</button>{canPrune && <button className="danger-outline" type="button" disabled={pruneBusy} onClick={() => void pruneOldImages()}>{oldImageCount ? `Dọn ${oldImageCount} ảnh cũ` : 'Dọn ảnh cũ'}</button>}<button className="outline" type="button" onClick={() => { setShowShared(value => !value); if (!showShared) void loadShared(''); }}>Tìm bộ ảnh dùng chung</button><button className="primary" onClick={onAdd}>+ Thêm assets</button></div></div>
-    {pruneStatus && <p role="status">{pruneStatus}</p>}{pruneError && <p className="error" role="alert">{pruneError}</p>}
+    <div className="section-head"><div><p className="eyebrow">APPROVED REFERENCES</p><h2>Asset Library</h2><p className="muted">{assets.length} bộ asset · {assets.reduce((sum, asset) => sum + versionsFor(asset).length, 0)} ảnh hiện hành</p></div><div className="inline-form"><button className="outline" type="button" disabled={exportBusy || !assets.length} onClick={() => void exportCatalog('json')}>Xuất JSON</button><button className="outline" type="button" disabled={exportBusy || !assets.length} onClick={() => void exportCatalog('md')}>Xuất MD</button>{canPrune && <button className="danger-outline" type="button" disabled={pruneBusy} onClick={() => void pruneOldImages()}>{oldImageCount ? `Dọn ${oldImageCount} ảnh cũ` : 'Dọn ảnh cũ'}</button>}{canPrune && <button className="danger-outline" type="button" disabled={characterCleanupBusy} onClick={() => void previewCharacterCleanup()}>Chỉ giữ ảnh Seedream</button>}<button className="outline" type="button" onClick={() => { setShowShared(value => !value); if (!showShared) void loadShared(''); }}>Tìm bộ ảnh dùng chung</button><button className="primary" onClick={onAdd}>+ Thêm assets</button></div></div>
+    {pruneStatus && <p role="status">{pruneStatus}</p>}{pruneError && <p className="error" role="alert">{pruneError}</p>}{characterCleanupStatus && <p role="status">{characterCleanupStatus}</p>}{characterCleanupError && !characterCleanup && <p className="error" role="alert">{characterCleanupError}</p>}
     {showShared && <section className="panel shared-library-panel"><h3>Thư viện ảnh dùng chung</h3><p className="muted">Bộ ảnh chỉ xuất hiện ở đây khi chủ dự án chọn chia sẻ. Khi thêm, hệ thống tạo bản sao cho dự án này để ảnh không mất nếu dự án nguồn bị xóa.</p><form className="inline-form" onSubmit={event => { event.preventDefault(); void loadShared(); }}><input type="search" value={sharedQuery} onChange={event => setSharedQuery(event.target.value)} placeholder="Tìm nhân vật, props, bối cảnh" aria-label="Tìm bộ ảnh" /><button type="submit" className="outline" disabled={sharedBusy}>Tìm</button></form><div className="shared-library-grid">{sharedItems.map(item => <article key={item.id}><img src={`/api/studio/shared-library/${item.id}/files/0/media?size=thumb`} alt={item.name} loading="lazy" /><strong>{item.name}</strong><small>{item.kind} · {item.fileCount} ảnh · {item.owner}</small><button type="button" className="primary" disabled={sharedBusy || !onRegenerate} onClick={() => void importShared(item)}>Thêm vào dự án</button>{item.mine && <button type="button" className="danger-outline" disabled={sharedBusy} onClick={() => void unpublishShared(item)}>Gỡ chia sẻ</button>}</article>)}</div>{!sharedItems.length && !sharedBusy && <p className="muted">Chưa tìm thấy bộ ảnh phù hợp.</p>}{sharedBusy && <p role="status">Đang xử lý…</p>}{sharedStatus && <p role="status">{sharedStatus}</p>}</section>}
     {albumBusy && !album && <p role="status">Đang đọc bộ ảnh...</p>}
     {albumError && !album && <p className="error" role="alert">{albumError}</p>}
@@ -196,6 +237,7 @@ export function AssetLibrary({ projectId, projectName, canPrune = false, assets,
         </article>)}</div> : <div className="empty">Chưa có bộ ảnh nào.</div>}
       </section>;
     })}
+    {characterCleanup && <div className="asset-modal-backdrop" onMouseDown={event => { if (event.target === event.currentTarget && !characterCleanupBusy) setCharacterCleanup(null); }}><div className="asset-album-dialog panel" role="dialog" aria-modal="true" aria-label="Chỉ giữ ảnh nhân vật Seedream"><div className="section-head"><h2>Chỉ giữ ảnh nhân vật Seedream</h2><button type="button" className="outline" disabled={characterCleanupBusy} onClick={() => setCharacterCleanup(null)}>Đóng</button></div><p>Sẽ giữ {characterCleanup.keep} ảnh được xác minh từ job Seedream và xóa vĩnh viễn {characterCleanup.remove} ảnh nhân vật khác khỏi database, MinIO và Firebase nếu có.</p>{characterCleanup.affectedAssets.some(asset => asset.keep === 0) && <p className="error">Có nhân vật chưa có ảnh Seedream; bộ ảnh của họ sẽ trống sau khi xóa. Hãy tạo và duyệt ảnh Seedream nếu còn cần dùng.</p>}{characterCleanup.referencesWithoutSameImage > 0 && <p className="error">Có {characterCleanup.referencesWithoutSameImage} ảnh đang ghim không có bản Seedream cùng tên. Liên kết và frame dùng ảnh đó sẽ được gỡ; shot liên quan cần gắn ảnh mới và duyệt lại.</p>}<div className="character-cleanup-list">{characterCleanup.affectedAssets.map(asset => <div key={asset.assetId}><strong>{asset.name} · @{asset.logicalId}</strong><small>Giữ Seedream: {asset.keep} · Xóa: {asset.remove}{asset.unlinkedReferences ? ` · ${asset.unlinkedReferences} ảnh đang ghim sẽ mất liên kết` : ''}</small></div>)}</div>{characterCleanup.remove > 0 && <><label className="character-cleanup-confirm">Nhập tên dự án để xác nhận xóa<input value={characterConfirmation} disabled={characterCleanupBusy} onChange={event => setCharacterConfirmation(event.target.value)} placeholder={characterCleanup.projectName} /></label><button type="button" className="danger-outline" disabled={characterCleanupBusy || characterConfirmation !== characterCleanup.projectName} onClick={() => void purgeNonSeedreamCharacters()}>{characterCleanupBusy ? 'Đang xóa ảnh…' : `Xóa ${characterCleanup.remove} ảnh không phải Seedream`}</button></>}{characterCleanup.remove === 0 && <p role="status">Không còn ảnh nhân vật không phải Seedream.</p>}{characterCleanupStatus && <p role="status">{characterCleanupStatus}</p>}{characterCleanupError && <p className="error" role="alert">{characterCleanupError}</p>}</div></div>}
     {selectedAlbum && <div className="asset-modal-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) setSelectedAlbum(null); }}><div className="panel asset-gallery-dialog" role="dialog" aria-modal="true" aria-label={`${regenerateImageMode ? 'Chọn ảnh để tạo lại' : 'Bộ ảnh'} ${selectedAlbum.name}`}><div className="section-head"><h2>{regenerateImageMode ? 'Chọn ảnh để tạo lại' : selectedAlbum.name} · {versionsFor(selectedAlbum).length} ảnh</h2><button type="button" className="outline" onClick={() => setSelectedAlbum(null)} autoFocus>Đóng</button></div><div className="image-gallery-columns"><div className="image-gallery-list" aria-label="Danh sách ảnh">{versionsFor(selectedAlbum).map(version => <button type="button" className={albumFocusId === version.id ? 'active' : ''} key={version.id} onClick={() => setAlbumFocusId(version.id)}><img src={`${imageUrl(version)}?size=thumb`} alt="" loading="lazy" /><span>{meta(version, 'imageName') || meta(version, 'fileName') || selectedAlbum.name}</span></button>)}</div>{(() => { const version = versionsFor(selectedAlbum).find(item => item.id === albumFocusId) || versionsFor(selectedAlbum)[0]; if (!version) return <p>Chưa có ảnh.</p>; return <div className="image-gallery-detail"><img src={imageUrl(version)} alt={meta(version, 'imageName') || selectedAlbum.name} /><h3>{meta(version, 'imageName') || meta(version, 'fileName') || selectedAlbum.name}</h3><p>{usage(version)}</p>{regenerateImageMode && onRegenerate && <button type="button" className="outline" onClick={() => { onRegenerate(selectedAlbum, version); setSelectedAlbum(null); }}>Tạo lại ảnh này</button>}<details className="image-more"><summary aria-label="Thông tin ảnh">⋮</summary><p>Mã: {meta(version, 'catalogCode') || selectedAlbum.logicalId} · Bản {version.versionNo}</p><p>{meta(version, 'description')}</p>{version.markdown && <pre>{version.markdown}</pre>}{version.metadata && <pre>{JSON.stringify(version.metadata, null, 2)}</pre>}</details></div>; })()}</div></div></div>}
     {selected && <div className="asset-modal-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) setSelected(null); }}>
       <div className="asset-modal" role="dialog" aria-modal="true" aria-label={`Ảnh ${meta(selected.version, 'imageName') || selected.asset.name}`}>

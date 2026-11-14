@@ -11,7 +11,7 @@ import { matchDriveCatalogEntry } from './drive-import.helpers';
 import { FirebaseStorageService } from './firebase-storage.service';
 import { StorageQuotaService } from './storage-quota.service';
 import { pinReferenceToShots } from './production-shot-mapping';
-import { oldImageVersions } from './asset-version-retention';
+import { imageSlot, isVerifiedSeedreamImage, oldImageVersions } from './asset-version-retention';
 
 type Actor = { sub: string; email: string };
 const rank: Record<Role, number> = { VIEWER: 0, REVIEWER: 1, EDITOR: 2, OWNER: 3 };
@@ -178,31 +178,104 @@ export class StudioService {
     const pendingCleanup = await this.db.auditLog.count({ where: { action: 'ASSET_MEDIA_CLEANUP_FAILED', details: { path: ['projectId'], equals: projectId } } });
     return { currentImages: plan.current.length, oldImages: plan.old.length, pendingCleanup };
   }
+  private async characterSeedreamPlan(projectId: string) {
+    const versions = await this.db.assetVersion.findMany({
+      where: { asset: { projectId, type: 'CHARACTER' }, storageKey: { not: null } },
+      select: { id: true, assetId: true, versionNo: true, storageKey: true, metadata: true, sourceKind: true, sourceItemId: true, asset: { select: { name: true, logicalId: true } } }
+    });
+    const jobIds = [...new Set(versions.map(version => {
+      const metadata = version.metadata && typeof version.metadata === 'object' && !Array.isArray(version.metadata) ? version.metadata as Record<string, unknown> : {};
+      return typeof metadata.generationJobId === 'string' ? metadata.generationJobId : null;
+    }).filter((id): id is string => !!id))];
+    const jobs = jobIds.length ? await this.db.generationJob.findMany({ where: { id: { in: jobIds }, projectId }, select: { id: true, provider: true, workflow: true, model: true, result: true } }) : [];
+    const byJobId = new Map(jobs.map(job => [job.id, job]));
+    const keep = versions.filter(version => {
+      const metadata = version.metadata && typeof version.metadata === 'object' && !Array.isArray(version.metadata) ? version.metadata as Record<string, unknown> : {};
+      return isVerifiedSeedreamImage(version, byJobId.get(String(metadata.generationJobId || '')));
+    });
+    const keepBySlot = new Map<string, typeof keep[number]>();
+    for (const version of [...keep].sort((a, b) => b.versionNo - a.versionNo)) {
+      const key = `${version.assetId}:${imageSlot(version)}`;
+      if (!keepBySlot.has(key)) keepBySlot.set(key, version);
+    }
+    const keepIds = new Set(keep.map(version => version.id));
+    const remove = versions.filter(version => !keepIds.has(version.id)).map(version => ({ version, replacement: keepBySlot.get(`${version.assetId}:${imageSlot(version)}`) || null }));
+    return { keep, remove };
+  }
+  async nonSeedreamCharacterPreview(userId: string, projectId: string) {
+    const project = await this.project(userId, projectId, 'OWNER');
+    const plan = await this.characterSeedreamPlan(projectId);
+    const ids = plan.remove.map(item => item.version.id);
+    const [links, frames] = ids.length ? await Promise.all([
+      this.db.storyAssetLink.findMany({ where: { assetVersionId: { in: ids } }, select: { assetVersionId: true } }),
+      this.db.shotFrame.findMany({ where: { assetVersionId: { in: ids } }, select: { assetVersionId: true } })
+    ]) : [[], []];
+    const linkedIds = new Set([...links, ...frames].map(item => item.assetVersionId));
+    const grouped = new Map<string, { assetId: string; name: string; logicalId: string; keep: number; remove: number; unlinkedReferences: number }>();
+    for (const version of plan.keep) {
+      const group = grouped.get(version.assetId) || { assetId: version.assetId, name: version.asset.name, logicalId: version.asset.logicalId, keep: 0, remove: 0, unlinkedReferences: 0 };
+      group.keep++;
+      grouped.set(version.assetId, group);
+    }
+    for (const item of plan.remove) {
+      const version = item.version;
+      const group = grouped.get(version.assetId) || { assetId: version.assetId, name: version.asset.name, logicalId: version.asset.logicalId, keep: 0, remove: 0, unlinkedReferences: 0 };
+      group.remove++;
+      if (!item.replacement && linkedIds.has(version.id)) group.unlinkedReferences++;
+      grouped.set(version.assetId, group);
+    }
+    return { projectName: project.name, keep: plan.keep.length, remove: plan.remove.length, affectedAssets: [...grouped.values()].filter(group => group.remove), referencesWithoutSameImage: [...grouped.values()].reduce((sum, group) => sum + group.unlinkedReferences, 0) };
+  }
   async pruneOldAssetVersions(userId: string, projectId: string, confirmation: string) {
+    return this.pruneVersionTargets(userId, projectId, confirmation, 'old');
+  }
+  async purgeNonSeedreamCharacters(userId: string, projectId: string, confirmation: string) {
+    return this.pruneVersionTargets(userId, projectId, confirmation, 'characters');
+  }
+  private async pruneVersionTargets(userId: string, projectId: string, confirmation: string, mode: 'old' | 'characters') {
     const project = await this.project(userId, projectId, 'OWNER');
     if (confirmation !== project.name) throw new BadRequestException('Nhập đúng tên dự án để xác nhận xóa vĩnh viễn ảnh cũ');
     if (await this.db.generationJob.count({ where: { projectId, status: { in: ['QUEUED', 'PROCESSING'] } } })) throw new ConflictException('Dự án còn job tạo nội dung đang chạy; thử lại khi job kết thúc');
     if (await this.db.importBatch.count({ where: { projectId, sourceType: 'drive', status: { in: ['QUEUED', 'PROCESSING'] } } })) throw new ConflictException('Dự án còn batch Drive đang tải ảnh; thử lại khi nhập xong');
     const versions = await this.db.assetVersion.findMany({ where: { asset: { projectId }, storageKey: { not: null } }, select: { id: true, assetId: true, versionNo: true, storageKey: true, metadata: true, sourceItemId: true } });
-    const plan = oldImageVersions(versions);
+    const characterPlan = mode === 'characters' ? await this.characterSeedreamPlan(projectId) : null;
+    const oldPlan = mode === 'old' ? oldImageVersions(versions) : null;
+    const targets = mode === 'characters' ? characterPlan!.remove.slice(0, 20) : oldPlan!.old;
     let removed = 0, mediaDeleted = 0;
     const cleanupErrors: string[] = [];
-    for (const { version, replacement } of plan.old) {
+    for (const { version, replacement } of targets) {
       const staleTakeKeys: { id: string; key: string }[] = [];
       const changed = await this.db.$transaction(async tx => {
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${projectId + ':asset-prune'}))`;
+        if (await tx.generationJob.count({ where: { projectId, status: { in: ['QUEUED', 'PROCESSING'] } } }) || await tx.importBatch.count({ where: { projectId, sourceType: 'drive', status: { in: ['QUEUED', 'PROCESSING'] } } })) throw new ConflictException('Dự án có tác vụ mới đang chạy; tải lại trước khi dọn ảnh');
         const current = await tx.assetVersion.findUnique({ where: { id: version.id }, select: { id: true, assetId: true, storageKey: true } });
-        const target = await tx.assetVersion.findUnique({ where: { id: replacement.id }, select: { id: true, assetId: true, storageKey: true } });
-        if (!current?.storageKey || !target?.storageKey || current.assetId !== target.assetId) return false;
-        const activeVersions = await tx.assetVersion.findMany({ where: { assetId: version.assetId, storageKey: { not: null } }, select: { id: true, assetId: true, versionNo: true, storageKey: true, metadata: true } });
-        const stillOld = oldImageVersions(activeVersions).old.find(item => item.version.id === version.id);
-        if (stillOld?.replacement.id !== replacement.id) return false;
+        const target = replacement ? await tx.assetVersion.findUnique({ where: { id: replacement.id }, select: { id: true, assetId: true, storageKey: true } }) : null;
+        if (!current?.storageKey || replacement && (!target?.storageKey || current.assetId !== target.assetId)) return false;
+        if (mode === 'old') {
+          const activeVersions = await tx.assetVersion.findMany({ where: { assetId: version.assetId, storageKey: { not: null } }, select: { id: true, assetId: true, versionNo: true, storageKey: true, metadata: true } });
+          const stillOld = oldImageVersions(activeVersions).old.find(item => item.version.id === version.id);
+          if (stillOld?.replacement.id !== replacement?.id) return false;
+        } else {
+          const source = await tx.assetVersion.findUnique({ where: { id: version.id }, select: { sourceKind: true, metadata: true, storageKey: true } });
+          const metadata = source?.metadata && typeof source.metadata === 'object' && !Array.isArray(source.metadata) ? source.metadata as Record<string, unknown> : {};
+          const job = typeof metadata.generationJobId === 'string' ? await tx.generationJob.findFirst({ where: { id: metadata.generationJobId, projectId }, select: { provider: true, model: true, workflow: true, result: true } }) : null;
+          if (source && isVerifiedSeedreamImage(source, job)) return false;
+          if (replacement) {
+            const targetSource = await tx.assetVersion.findUnique({ where: { id: replacement.id }, select: { sourceKind: true, metadata: true, storageKey: true } });
+            const targetMetadata = targetSource?.metadata && typeof targetSource.metadata === 'object' && !Array.isArray(targetSource.metadata) ? targetSource.metadata as Record<string, unknown> : {};
+            const targetJob = typeof targetMetadata.generationJobId === 'string' ? await tx.generationJob.findFirst({ where: { id: targetMetadata.generationJobId, projectId }, select: { provider: true, model: true, workflow: true, result: true } }) : null;
+            if (!targetSource || !isVerifiedSeedreamImage(targetSource, targetJob)) return false;
+          }
+        }
         const links = await tx.storyAssetLink.findMany({ where: { assetVersionId: version.id }, select: { sceneId: true, shot: { select: { sceneId: true } } } });
-        await this.repointVersion(tx, version.assetId, version.id, replacement.id, staleTakeKeys);
-        const sceneIds = [...new Set(links.map(link => link.sceneId || link.shot?.sceneId).filter((id): id is string => !!id))];
+        const frames = await tx.shotFrame.findMany({ where: { assetVersionId: version.id }, select: { shot: { select: { sceneId: true } } } });
+        if (replacement) await this.repointVersion(tx, version.assetId, version.id, replacement.id, staleTakeKeys);
+        else await this.unlinkVersion(tx, version.id, staleTakeKeys);
+        const sceneIds = [...new Set([...links.map(link => link.sceneId || link.shot?.sceneId), ...frames.map(frame => frame.shot.sceneId)].filter((id): id is string => !!id))];
         if (sceneIds.length) await tx.scene.updateMany({ where: { id: { in: sceneIds } }, data: { revision: { increment: 1 } } });
-        await tx.shotFrame.updateMany({ where: { assetVersionId: version.id }, data: { assetVersionId: replacement.id, status: 'STALE' } });
-        await tx.asset.updateMany({ where: { id: version.assetId, masterVersionId: version.id }, data: { masterVersionId: replacement.id } });
+        if (replacement) await tx.shotFrame.updateMany({ where: { assetVersionId: version.id }, data: { assetVersionId: replacement.id, status: 'STALE' } });
+        const fallbackId = replacement?.id || characterPlan?.keep.filter(item => item.assetId === version.assetId).sort((a, b) => b.versionNo - a.versionNo)[0]?.id || null;
+        await tx.asset.updateMany({ where: { id: version.assetId, masterVersionId: version.id }, data: { masterVersionId: fallbackId } });
         if (version.sourceItemId) await tx.importItem.updateMany({ where: { id: version.sourceItemId, storageKey: current.storageKey }, data: { storageKey: null, mediaState: 'NONE' } });
         await tx.assetVersion.delete({ where: { id: version.id } });
         return true;
@@ -248,7 +321,7 @@ export class StudioService {
         if (audit.targetId && !cleanupErrors.includes(audit.targetId)) cleanupErrors.push(audit.targetId);
       }
     }
-    return { removed, mediaDeleted, currentImages: plan.current.length, cleanupErrors };
+    return { removed, mediaDeleted, currentImages: mode === 'old' ? oldPlan!.current.length : characterPlan!.keep.length, remaining: mode === 'characters' ? (await this.characterSeedreamPlan(projectId)).remove.length : 0, cleanupErrors };
   }
   async createAsset(userId: string, projectId: string, raw: unknown) {
     await this.project(userId, projectId, 'EDITOR'); const x = assetInput.parse(raw);
@@ -519,6 +592,32 @@ export class StudioService {
       await tx.shot.updateMany({ where: { id: { in: affectedIds } }, data: { status: 'STALE', approvedVideoTakeId: null } });
     }
     return links.length + frames.length;
+  }
+  private async unlinkVersion(tx: Prisma.TransactionClient, versionId: string, staleTakeKeys: { id: string; key: string }[]) {
+    const [links, frames] = await Promise.all([
+      tx.storyAssetLink.findMany({ where: { assetVersionId: versionId }, select: { sceneId: true, shotId: true } }),
+      tx.shotFrame.findMany({ where: { assetVersionId: versionId }, select: { shotId: true } })
+    ]);
+    const sceneIds = [...new Set(links.map(link => link.sceneId).filter((id): id is string => !!id))];
+    const directIds = [...new Set([...links.map(link => link.shotId), ...frames.map(frame => frame.shotId)].filter((id): id is string => !!id))];
+    const affected = await tx.shot.findMany({ where: { OR: [{ id: { in: directIds } }, { sceneId: { in: sceneIds } }] }, select: { id: true } });
+    const shotIds = new Set(affected.map(shot => shot.id));
+    let frontier = [...shotIds];
+    while (frontier.length) {
+      const edges = await tx.frameDependency.findMany({ where: { fromShotId: { in: frontier } }, select: { toShotId: true } });
+      frontier = edges.map(edge => edge.toShotId).filter(id => !shotIds.has(id));
+      for (const id of frontier) shotIds.add(id);
+    }
+    await tx.storyAssetLink.deleteMany({ where: { assetVersionId: versionId } });
+    await tx.shotFrame.deleteMany({ where: { assetVersionId: versionId } });
+    if (shotIds.size) {
+      const ids = [...shotIds];
+      const pending = await tx.videoTake.findMany({ where: { shotId: { in: ids }, status: 'PENDING' }, select: { id: true, storageKey: true } });
+      staleTakeKeys.push(...pending.map(take => ({ id: take.id, key: take.storageKey })));
+      await tx.videoTake.updateMany({ where: { shotId: { in: ids }, status: 'PENDING' }, data: { status: 'REJECTED' } });
+      await tx.shotFrame.updateMany({ where: { shotId: { in: ids }, role: 'actual_last' }, data: { status: 'STALE' } });
+      await tx.shot.updateMany({ where: { id: { in: ids } }, data: { status: 'STALE', approvedVideoTakeId: null } });
+    }
   }
   private async cleanupStaleTakes(staleTakeKeys: { id: string; key: string }[]) {
     for (const take of staleTakeKeys) {

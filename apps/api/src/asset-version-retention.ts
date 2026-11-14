@@ -16,3 +16,15 @@ export function oldImageVersions<T extends ImageVersion>(versions: T[]) {
   }
   return { current: [...latest.values()], old };
 }
+
+type ImageOrigin = { sourceKind: string; metadata: unknown; storageKey: string | null };
+type SourceJob = { provider: string; model: string; workflow: string; result: unknown } | null | undefined;
+
+/** Only a reviewed BytePlus image job proves that a stored image came from Seedream. */
+export function isVerifiedSeedreamImage(version: ImageOrigin, job: SourceJob) {
+  const metadata = version.metadata && typeof version.metadata === 'object' && !Array.isArray(version.metadata) ? version.metadata as Record<string, unknown> : {};
+  const result = job?.result && typeof job.result === 'object' && !Array.isArray(job.result) ? job.result as Record<string, unknown> : {};
+  return version.sourceKind === 'ai' && metadata.provider === 'byteplus' && typeof metadata.generationJobId === 'string'
+    && job?.provider === 'byteplus' && job.workflow === 'asset_image' && /^dola-seedream-/i.test(job.model)
+    && typeof result.sha256 === 'string' && result.sha256 === version.storageKey?.split('/').at(-1);
+}
