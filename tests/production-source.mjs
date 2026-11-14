@@ -88,10 +88,10 @@ const originalShot = await db.shot.findUniqueOrThrow({ where: { id: shotId }, se
 try {
   await db.shot.update({ where: { id: shotId }, data: { content: { ...originalShot.content, motionPrompt: 'Martin moves at a natural pace. '.repeat(180) } } });
   const longPrompt = await call(`shots/${shotId}/production-prompt?provider=seedance`, token, undefined, 'POST', 400);
-  assert.match(longPrompt.message, /vượt giới hạn 4000 của Film Studio/);
+  assert.match(longPrompt.message, /vượt giới hạn 5000 của Film Studio/);
   const detail = await call(`${path}/monitor/jobs/generation/${longPrompt.jobId}`, token);
   assert.equal(detail.work.shot, map.episodes[0].scenes[0].shots[0].stableId);
-  assert.match(detail.events.at(-1).message, /vượt giới hạn 4000/);
+  assert.match(detail.events.at(-1).message, /vượt giới hạn 5000/);
 } finally {
   await db.shot.update({ where: { id: shotId }, data: { content: originalShot.content } });
   await db.$disconnect();

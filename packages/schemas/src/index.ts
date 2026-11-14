@@ -36,7 +36,7 @@ export const filmPlanSchema = z.object({
       shots: z.array(z.object({
         sourceShotNumber: z.string().regex(/^\d+-\d+-\d{2,3}$/),
         startSec: z.number().int().min(0), endSec: z.number().int().positive(),
-        imagePrompt: z.string().trim().min(1).max(3000), motionPrompt: z.string().trim().min(1).max(3000),
+        imagePrompt: z.string().trim().min(1).max(3000), motionPrompt: z.string().trim().min(1).max(5000),
         referenceFileNames: z.array(z.string().trim().regex(/^[^/\\]+\.(?:png|jpe?g|webp)$/i)).max(20)
       })).max(100).optional()
     })).min(1).max(30)

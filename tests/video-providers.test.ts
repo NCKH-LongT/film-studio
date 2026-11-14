@@ -75,10 +75,10 @@ describe('paid video provider adapters', () => {
     expect(request.content[2].image_url.url).toContain(second.toString('base64'));
   });
 
-  it('rejects Seedance prompts above Film Studio 4000 characters before a paid request', async () => {
+  it('rejects Seedance prompts above Film Studio 5000 characters before a paid request', async () => {
     process.env.ENABLE_PAID_PROVIDERS = 'true'; process.env.BYTEPLUS_API_KEY = 'test-key';
     const fetchMock = vi.fn(); vi.stubGlobal('fetch', fetchMock);
-    await expect(generatePaidVideo({ provider: 'seedance', model: 'dreamina-seedance-2-5-260628', prompt: 'A'.repeat(4001), durationSec: 5, aspectRatio: '9:16', options: { provider: 'seedance', durationSec: 5, resolution: '720p', aspectRatio: '9:16', generateAudio: false, watermark: false }, jobId: 'long-prompt', images: [image], onSubmitted: async () => {}, onProgress: async () => {} })).rejects.toThrow(/4000/);
+    await expect(generatePaidVideo({ provider: 'seedance', model: 'dreamina-seedance-2-5-260628', prompt: 'A'.repeat(5001), durationSec: 5, aspectRatio: '9:16', options: { provider: 'seedance', durationSec: 5, resolution: '720p', aspectRatio: '9:16', generateAudio: false, watermark: false }, jobId: 'long-prompt', images: [image], onSubmitted: async () => {}, onProgress: async () => {} })).rejects.toThrow(/5000/);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 

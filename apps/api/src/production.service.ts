@@ -79,7 +79,7 @@ export class ProductionService {
     if (!document.success || document.data.sceneStableId !== scene.stableId) throw new BadRequestException('JSON shot cần schemaVersion 1.0, đúng sceneStableId và 1–100 shots');
     const parsed = document.data.shots.map(shot => {
       const content = shot.content;
-      if (typeof content.description !== 'string' || !content.description.trim() || content.description.length > 4000 || typeof content.durationSec !== 'number' || !Number.isFinite(content.durationSec) || content.durationSec < 1 || content.durationSec > 30) throw new BadRequestException('Mỗi shot cần description và durationSec từ 1–30 giây');
+      if (typeof content.description !== 'string' || !content.description.trim() || content.description.length > 5000 || typeof content.durationSec !== 'number' || !Number.isFinite(content.durationSec) || content.durationSec < 1 || content.durationSec > 30) throw new BadRequestException('Mỗi shot cần description dài 1–5000 ký tự và durationSec từ 1–30 giây');
       if (content.assetIds !== undefined && (!Array.isArray(content.assetIds) || content.assetIds.length > 30 || content.assetIds.some(id => typeof id !== 'string'))) throw new BadRequestException('assetIds phải là danh sách mã asset');
       return shot;
     });

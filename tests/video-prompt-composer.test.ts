@@ -22,7 +22,7 @@ describe('shot video prompt', () => {
     expect(prompt).toContain('EP01-SC02-SH02');
     expect(prompt).toContain('Martin’s right hand continuing');
     expect(prompt).not.toContain('hold a stable pose');
-    expect(prompt.length).toBeLessThanOrEqual(4000);
+    expect(prompt.length).toBeLessThanOrEqual(5000);
   });
 
   it('does not invent or distribute scene dialogue across multiple shots', () => {
@@ -38,16 +38,24 @@ describe('shot video prompt', () => {
     const action = 'Ada moves slowly across the shop. '.repeat(88);
     const prompt = composeShotVideoPrompt({ ...base, shotContent: { motionPrompt: action }, maxLength: videoPromptCharacterLimit('seedance') });
     expect(prompt.length).toBeGreaterThan(2500);
-    expect(prompt.length).toBeLessThanOrEqual(4000);
+    expect(prompt.length).toBeLessThanOrEqual(5000);
     expect(prompt).toContain(action.trim());
   });
 
-  it('keeps the smaller provider cap and rejects prompts above 4000 without truncation', () => {
+  it('keeps the smaller provider cap and rejects prompts above 5000 without truncation', () => {
     const action = 'Open the drawer. '.repeat(170);
     expect(() => composeShotVideoPrompt({ ...base, shotContent: { motionPrompt: action }, maxLength: videoPromptCharacterLimit('kling') }))
       .toThrow(/vượt giới hạn 2500/);
-    expect(() => composeShotVideoPrompt({ ...base, shotContent: { motionPrompt: 'Open the drawer. '.repeat(250) }, maxLength: videoPromptCharacterLimit('seedance') }))
-      .toThrow(/vượt giới hạn 4000/);
+    expect(() => composeShotVideoPrompt({ ...base, shotContent: { motionPrompt: 'Open the drawer. '.repeat(320) }, maxLength: videoPromptCharacterLimit('seedance') }))
+      .toThrow(/vượt giới hạn 5000/);
     expect(videoPromptCharacterLimit('viggle')).toBe(2500);
+  });
+
+  it('accepts a Seedance prompt exactly at the 5000-character boundary', () => {
+    const fixedLength = composeShotVideoPrompt({ ...base, shotContent: { motionPrompt: 'A' } }).length - 1;
+    const action = 'A'.repeat(5000 - fixedLength);
+    const prompt = composeShotVideoPrompt({ ...base, shotContent: { motionPrompt: action } });
+    expect(prompt).toHaveLength(5000);
+    expect(() => composeShotVideoPrompt({ ...base, shotContent: { motionPrompt: `${action}A` } })).toThrow(/vượt giới hạn 5000/);
   });
 });
