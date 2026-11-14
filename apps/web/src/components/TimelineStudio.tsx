@@ -1,9 +1,11 @@
 "use client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from 'react-dom';
 import { TimelineClipInspector } from './TimelineClipInspector';
 import { readStudioJson } from '../lib/studio-json-response';
+import { groupTakesByStoryOrder } from './timeline-take-order';
 
-type Take = { id: string; status: string; durationSec: number; shot: { id: string; stableId: string; scene?: { stableId: string; title: string; episode: { number: number; title: string } }; frames?: { assetVersionId: string }[] } };
+type Take = { id: string; status: string; durationSec: number; createdAt?: string; shot: { id: string; stableId: string; order?: number; scene?: { stableId: string; title: string; order?: number; episode: { number: number; title: string } }; frames?: { assetVersionId: string }[] } };
 type TimelineVersionSummary = { id: string; versionNo: number; createdAt: string; renders: { id: string; status: string }[] };
 type Clip = {
   takeId: string;
@@ -44,7 +46,7 @@ function clipVolumeAt(clip: Clip, atSec: number) {
   }
   return previous.volume;
 }
-function audioVolumeAt(clip: AudioClip, atSec: number) {
+function audioVolumeAt(clip: Pick<Music, 'volume' | 'volumePoints'>, atSec: number) {
   const points = [...(clip.volumePoints || [])].sort((a, b) => a.atSec - b.atSec);
   let previous = { atSec: 0, volume: clip.volume };
   for (const point of points) {
@@ -69,7 +71,9 @@ export function TimelineStudio({ projectId }: { projectId: string }) {
     [timelinePlayhead, setTimelinePlayhead] = useState(0),
     [pixelsPerSecond, setPixelsPerSecond] = useState(48),
     [selectedAudio, setSelectedAudio] = useState<number | null>(null),
-    [inspectorOpen, setInspectorOpen] = useState(false);
+    [inspectorOpen, setInspectorOpen] = useState(false),
+    [isPreviewPlaying, setIsPreviewPlaying] = useState(false),
+    [previewRun, setPreviewRun] = useState(0);
   const [error, setError] = useState(""),
     [takeLoadError, setTakeLoadError] = useState(""),
     [takesLoading, setTakesLoading] = useState(true),
@@ -84,10 +88,12 @@ export function TimelineStudio({ projectId }: { projectId: string }) {
   const [takeVersions, setTakeVersions] = useState<Take[]>([]);
   const [timelineVersions, setTimelineVersions] = useState<TimelineVersionSummary[]>([]);
   const musicFileRef = useRef<HTMLInputElement>(null);
+  const musicRef = useRef<HTMLAudioElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const audioRefs = useRef(new Map<number, HTMLAudioElement>());
   const previewPlaying = useRef(false);
   const changingClip = useRef(false);
+  const pendingPlayElement = useRef<HTMLVideoElement | null>(null);
   const loadApprovedTakes = useCallback(async () => {
     setTakesLoading(true);
     setTakeLoadError('');
@@ -186,15 +192,7 @@ export function TimelineStudio({ projectId }: { projectId: string }) {
   }, [clips, fps]);
   const total = toSec(totalFrames, fps);
   const takeById = useMemo(() => new Map(takes.map(item => [item.id, item])), [takes]);
-  const takeGroups = useMemo(() => {
-    const groups = new Map<number, Take[]>();
-    for (const item of takes) {
-      const episode = item.shot.scene?.episode.number ?? 0;
-      if (!groups.has(episode)) groups.set(episode, []);
-      groups.get(episode)!.push(item);
-    }
-    return [...groups.entries()].sort(([a], [b]) => a - b);
-  }, [takes]);
+  const takeGroups = useMemo(() => groupTakesByStoryOrder(takes), [takes]);
   const current = clips[selected],
     take = takeById.get(current?.takeId || '');
   const versionShotId = selectedVersionShot || take?.shot.id || takeVersions[0]?.shot.id || '';
@@ -303,6 +301,15 @@ export function TimelineStudio({ projectId }: { projectId: string }) {
     setSubtitles(value => [...value, { startSec, endSec: Math.min(total, startSec + 3), text: '' }]);
   }
   function syncAudio(atSec: number, playing: boolean) {
+    const background = musicRef.current;
+    if (background) {
+      if (!music || !playing || atSec >= total || (Number.isFinite(background.duration) && atSec >= background.duration)) background.pause();
+      else {
+        if (Math.abs(background.currentTime - atSec) > 0.25) background.currentTime = atSec;
+        background.volume = Math.max(0, Math.min(1, audioVolumeAt(music, atSec)));
+        if (background.paused) void background.play().catch(() => undefined);
+      }
+    }
     audioClips.forEach((clip, index) => {
       const element = audioRefs.current.get(index);
       if (!element) return;
@@ -314,6 +321,52 @@ export function TimelineStudio({ projectId }: { projectId: string }) {
       if (element.paused) void element.play().catch(() => undefined);
     });
   }
+  function stopPreview() {
+    previewPlaying.current = false;
+    changingClip.current = false;
+    setIsPreviewPlaying(false);
+    videoRef.current?.pause();
+    syncAudio(toSec(timelinePlayhead, fps), false);
+  }
+  function startPreviewFromBeginning() {
+    if (!clips.length) return;
+    previewPlaying.current = true;
+    changingClip.current = true;
+    flushSync(() => {
+      setIsPreviewPlaying(true);
+      setSelected(0);
+      setPlayhead(toFrame(clips[0]!.trimStartSec, fps));
+      setTimelinePlayhead(0);
+      setPreviewRun(value => value + 1);
+    });
+    if (videoRef.current) playLoadedVideo(videoRef.current);
+  }
+  function advancePreview() {
+    if (!previewPlaying.current || changingClip.current) return;
+    if (selected + 1 >= clips.length) {
+      setTimelinePlayhead(totalFrames);
+      stopPreview();
+      return;
+    }
+    const next = selected + 1;
+    changingClip.current = true;
+    setSelected(next);
+    setPlayhead(toFrame(clips[next]!.trimStartSec, fps));
+    setTimelinePlayhead(clipStartFrames[next] || 0);
+  }
+  function playLoadedVideo(element: HTMLVideoElement) {
+    if (!changingClip.current || !previewPlaying.current || pendingPlayElement.current === element) return;
+    pendingPlayElement.current = element;
+    void element.play().then(() => {
+      if (pendingPlayElement.current === element) pendingPlayElement.current = null;
+      if (videoRef.current === element) changingClip.current = false;
+    }).catch(() => {
+      if (pendingPlayElement.current === element) pendingPlayElement.current = null;
+      if (videoRef.current !== element || !previewPlaying.current) return;
+      stopPreview();
+      setError('Không phát được clip xem trước. Kiểm tra tệp take và thử lại.');
+    });
+  }
   function seekTimeline(frame: number) {
     const target = Math.max(0, Math.min(Math.max(0, totalFrames - 1), frame));
     setTimelinePlayhead(target);
@@ -322,6 +375,7 @@ export function TimelineStudio({ projectId }: { projectId: string }) {
       const length = toFrame(clips[index]!.durationSec, fps);
       if (target < start + length || index === clips.length - 1) {
         const source = toFrame(clips[index]!.trimStartSec, fps) + target - start;
+        if (selected !== index && previewPlaying.current) changingClip.current = true;
         setSelected(index); setPlayhead(source);
         if (videoRef.current && selected === index) videoRef.current.currentTime = toSec(source, fps);
         syncAudio(toSec(target, fps), previewPlaying.current);
@@ -356,9 +410,9 @@ export function TimelineStudio({ projectId }: { projectId: string }) {
     syncAudio(toSec((clipStartFrames[selected] || 0) + target - toFrame(current?.trimStartSec || 0, fps), fps), previewPlaying.current);
   }
   useEffect(() => {
-    if (videoRef.current && current) {
+    if (videoRef.current && current && videoRef.current.readyState >= HTMLMediaElement.HAVE_METADATA) {
       videoRef.current.currentTime = Math.max(current.trimStartSec, toSec(playhead, fps));
-      if (previewPlaying.current) void videoRef.current.play().then(() => { changingClip.current = false; }).catch(() => undefined);
+      if (changingClip.current && previewPlaying.current) playLoadedVideo(videoRef.current);
     }
   }, [selected, current?.takeId, current?.trimStartSec, fps]);
   async function save() {
@@ -553,52 +607,39 @@ export function TimelineStudio({ projectId }: { projectId: string }) {
       </div>
       <div className="timeline-workspace">
         <div className="panel timeline-preview-panel">
-          <h3>Preview shot</h3>
+          <h3>Preview timeline</h3>
           {current ? (
             <>
               <div className="timeline-video-frame" style={{ aspectRatio: ratio === '9:16' ? '9 / 16' : '16 / 9', maxWidth: ratio === '9:16' ? 236 : '100%' }}>
                 <video
                   ref={videoRef}
-                  key={current.takeId}
+                  key={previewRun}
                   playsInline
                   style={{ transform: `scale(${previewZoom})` }}
                   src={`/api/studio/takes/${current.takeId}/media`}
-                  onLoadedMetadata={() => { if (videoRef.current) { videoRef.current.currentTime = toSec(playhead || toFrame(current.trimStartSec, fps), fps); videoRef.current.muted = !!current.muted; videoRef.current.volume = Math.max(0, Math.min(1, clipVolumeAt(current, toSec(playhead, fps) - current.trimStartSec))); if (changingClip.current) void videoRef.current.play().then(() => { changingClip.current = false; }).catch(() => undefined); } }}
-                  onPlay={() => { previewPlaying.current = true; syncAudio(toSec(timelinePlayhead, fps), true); }}
-                  onPause={() => { if (previewPlaying.current && !changingClip.current) { previewPlaying.current = false; syncAudio(toSec(timelinePlayhead, fps), false); } }}
+                  onLoadedMetadata={event => { const element = event.currentTarget; if (element !== videoRef.current) return; element.currentTime = Math.max(current.trimStartSec, toSec(playhead, fps)); element.muted = !!current.muted; element.volume = Math.max(0, Math.min(1, clipVolumeAt(current, toSec(playhead, fps) - current.trimStartSec))); playLoadedVideo(element); }}
+                  onPlay={event => { if (event.currentTarget !== videoRef.current) return; if (!previewPlaying.current) { event.currentTarget.pause(); return; } setIsPreviewPlaying(true); syncAudio(toSec(timelinePlayhead, fps), true); }}
+                  onPause={event => { if (event.currentTarget !== videoRef.current || !previewPlaying.current || changingClip.current) return; if (event.currentTarget.ended || event.currentTarget.currentTime >= current.trimStartSec + current.durationSec - 1 / (2 * fps)) advancePreview(); else stopPreview(); }}
                   onTimeUpdate={(event) => {
-                    const frame = toFrame(event.currentTarget.currentTime, fps);
+                    if (event.currentTarget !== videoRef.current) return;
+                    const frame = toFrame(Math.min(event.currentTarget.currentTime, current.trimStartSec + current.durationSec), fps);
                     setPlayhead(frame);
                     event.currentTarget.muted = !!current.muted;
                     event.currentTarget.volume = Math.max(0, Math.min(1, clipVolumeAt(current, event.currentTarget.currentTime - current.trimStartSec)));
                     const globalFrame = (clipStartFrames[selected] || 0) + frame - toFrame(current.trimStartSec, fps);
                     setTimelinePlayhead(globalFrame);
                     syncAudio(toSec(globalFrame, fps), !event.currentTarget.paused);
-                    if (!busy &&
-                      event.currentTarget.currentTime >=
-                      current.trimStartSec + current.durationSec
-                    ) {
-                      if (selected + 1 < clips.length) {
-                        previewPlaying.current = true;
-                        changingClip.current = true;
-                        setSelected(selected + 1);
-                        setPlayhead(toFrame(clips[selected + 1]!.trimStartSec, fps));
-                        setTimelinePlayhead(clipStartFrames[selected + 1] || 0);
-                      } else event.currentTarget.pause();
-                    }
+                    if (previewPlaying.current && event.currentTarget.currentTime >= current.trimStartSec + current.durationSec - 1 / (2 * fps)) advancePreview();
                   }}
+                  onEnded={event => { if (event.currentTarget === videoRef.current) advancePreview(); }}
+                  onError={event => { if (event.currentTarget === videoRef.current) { stopPreview(); setError('Không tải được video take trong timeline. Kiểm tra tệp và thử lại.'); } }}
                 />
                 {subtitles.filter(item => item.startSec <= toSec(timelinePlayhead, fps) && item.endSec > toSec(timelinePlayhead, fps)).map((item, index) => <div key={index} className="timeline-preview-subtitle">{item.text}</div>)}
               </div>
               <div className="frame-controls">
                 <button onClick={() => seek(playhead - 1)}>← Frame</button>
-                <button
-                  onClick={() => {
-                    if (videoRef.current?.paused) void videoRef.current.play();
-                    else videoRef.current?.pause();
-                  }}
-                >
-                  ▶ / ⏸
+                <button type="button" onClick={() => isPreviewPlaying ? stopPreview() : startPreviewFromBeginning()}>
+                  {isPreviewPlaying ? '⏸ Tạm dừng' : '▶ Phát từ đầu'}
                 </button>
                 <span>
                   Frame {timelinePlayhead} · {toSec(timelinePlayhead, fps).toFixed(2)}s · zoom{" "}
@@ -839,6 +880,7 @@ export function TimelineStudio({ projectId }: { projectId: string }) {
           {music && (
             <>
               <audio
+                ref={musicRef}
                 className="timeline-audio-preview"
                 controls
                 src={`/api/studio/projects/${projectId}/timeline/music?key=${encodeURIComponent(music.storageKey)}`}

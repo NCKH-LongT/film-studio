@@ -63,7 +63,7 @@ export class TimelineService {
         status: "APPROVED",
         shot: { scene: { episode: { projectId } } },
       },
-      select: { id: true, status: true, durationSec: true, createdAt: true, shot: { select: { id: true, stableId: true, scene: { select: { stableId: true, title: true, episode: { select: { number: true, title: true } } } }, frames: { where: { role: 'first' }, select: { assetVersionId: true }, take: 1 } } } },
+      select: { id: true, status: true, durationSec: true, createdAt: true, shot: { select: { id: true, stableId: true, order: true, scene: { select: { stableId: true, title: true, order: true, episode: { select: { number: true, title: true } } } }, frames: { where: { role: 'first' }, select: { assetVersionId: true }, take: 1 } } } },
       orderBy: { createdAt: "desc" },
     });
   }

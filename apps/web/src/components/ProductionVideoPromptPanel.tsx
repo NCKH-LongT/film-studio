@@ -65,8 +65,8 @@ export function ProductionVideoPromptPanel({ projectId, sceneId, shots, assets, 
     if (pack) {
       const ratio = 'aspectRatio' in next ? next.aspectRatio : pack.aspectRatio;
       setPromptDraft(previous => previous
-        .replace(/^(SHOT [^\n]+?) · \d+s · [^\n]+?\./, `$1 · ${next.durationSec}s · ${ratio}.`)
-        .replace(/TIMING: 0–1s settle into the pose; 1–\d+s perform one continuous action/, `TIMING: 0–1s settle into the pose; 1–${Math.max(2, next.durationSec - 1)}s perform one continuous action`));
+        .replace(/^(SHOT [^\n]+?) · \d+s · [^\n]+?\./, `$1 · ${next.durationSec}s · ${ratio}.`));
+      if (next.durationSec !== options.durationSec) setStatus('Đã đổi thời lượng video. Kiểm tra và sửa các mốc giây trong ACTION AND CAMERA trước khi gửi job.');
     }
   };
   const loadTakes = useCallback(async (id: string) => { if (!id) return; const response = await fetch(`/api/studio/shots/${id}/takes`); if (response.ok) setTakes(await response.json()); }, []);
@@ -233,7 +233,7 @@ export function ProductionVideoPromptPanel({ projectId, sceneId, shots, assets, 
         </>}
       </div><p className="muted">{options.provider === 'viggle' ? `Ước tính Viggle: $${((options.durationSec * ({ '480p':1,'768p':1,'1080p':2,'2k':3,'4k':5 }[options.resolution]) + Number(options.enhance)) * 0.01).toFixed(2)} · video luôn có âm thanh gốc.` : options.provider === 'kling' ? 'Kling lấy tỷ lệ từ ảnh đầu. Phí tùy độ phân giải và âm thanh trong tài khoản provider.' : 'Seedance dùng ảnh tham chiếu; phí phụ thuộc model, thời lượng và độ phân giải.'}</p></div>}
       {pack.sourceStale && <p className="muted" role="status">Nguồn ảnh hoặc kịch bản của shot đã thay đổi. Gói prompt này dùng ảnh hiện hành; hãy xem lại ảnh và tạo video mới trước khi duyệt take.</p>}
-      {pack.missingPrerequisites.length ? <p className="error" role="status">Còn thiếu: {pack.missingPrerequisites.join(', ')}</p> : <p className="muted">Với shot 5 giây, chỉ nên mô tả một hành động chậm, liên tục. Tắt tùy chọn tối ưu prompt nếu muốn giữ đúng nhịp đã viết.</p>}
+      {pack.missingPrerequisites.length ? <p className="error" role="status">Còn thiếu: {pack.missingPrerequisites.join(', ')}</p> : <p className="muted">Kiểm tra đủ các hành động, lời thoại và điểm nối sang shot tiếp theo. Tắt tùy chọn tối ưu prompt nếu muốn giữ đúng nhịp đã viết.</p>}
       {!pack.providerConfigured && <p className="muted">{pack.provider === 'seedance' ? 'Cấu hình BYTEPLUS_API_KEY trong credential .env của Jenkins và kích hoạt model đã chọn trên BytePlus ModelArk, rồi deploy lại API và media-worker.' : `API key hoặc model của ${pack.provider} chưa được cấu hình trên server.`}</p>}
       {pack.providerConfigured && !pack.paidEnabled && <p className="muted">Cần bật ENABLE_PAID_PROVIDERS=true trên server để gửi job có phí.</p>}
       {pack.automaticSubmissionAvailable && <div className="video-submit"><label><input type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} /> Tôi xác nhận gửi job có thể phát sinh phí tới {pack.provider}.</label><button className="primary" disabled={busy || !confirmed || !selectedImages.length || !promptDraft.trim()} onClick={() => void submit()}>Tạo video từ ảnh và prompt</button></div>}

@@ -46,7 +46,8 @@ export class VideoService {
     const projectId=shot.scene.episode.projectId;
     const model=pack ? pack.providerModel : b.model!;
     const mappedImages = pack ? selectedImages.map((id,index) => { const ref=pack.attachments.find(item=>item.assetVersionId===id);const choice=pack.imageChoices.find(item=>item.id===id);return `[Image ${index+1}] ${ref ? `${ref.role} ${ref.name}, ${ref.variant}, file ${ref.fileName}`.slice(0, 150) : choice ? `${choice.type} ${choice.assetName}, file ${choice.fileName}`.slice(0, 150) : 'approved project image'}`; }).join('\n') : '';
-    const paidPrompt = pack ? `Uploaded images in order:\n${mappedImages}\n\n${b.prompt!.trim()}`.slice(0,b.provider==='kling'?2500:4000) : '';
+    const annotatedPrompt = pack ? `Uploaded images in order:\n${mappedImages}\n\n${b.prompt!.trim()}` : '';
+    const paidPrompt = pack ? annotatedPrompt.length <= (b.provider === 'kling' ? 2500 : 4000) ? annotatedPrompt : b.prompt!.trim() : '';
     const lastFrameVersionId = pack && (options?.provider==='kling'||options?.provider==='viggle'&&options.imageMode==='first_frame') && selectedImages[0]===pack.firstFrameAssetVersionId ? pack.lastFrameAssetVersionId : null;
     const input=pack ? {prompt:paidPrompt,durationSec,aspectRatio:pack.aspectRatio,options,firstFrameVersionId:options?.provider==='seedance'&&bytePlusCapabilities?.imageMode!=='first_frame'||options?.provider==='viggle'&&options.imageMode==='references'?null:selectedImages[0],lastFrameVersionId:options?.provider==='seedance'?null:lastFrameVersionId,imageVersionIds:selectedImages,scriptVersionId:approved.id} : {prompt:b.prompt,durationSec,firstFrameVersionId:first!.assetVersionId,lastFrameVersionId:last?.assetVersionId,scriptVersionId:approved.id};
     const viggleRate=options?.provider==='viggle'?({ '480p':1,'768p':1,'1080p':2,'2k':3,'4k':5 } as const)[options.resolution]:0;

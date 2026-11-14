@@ -70,7 +70,8 @@ export async function generatePaidVideo(input: ProviderInput): Promise<{ url: st
       taskId = String(response.id || '');
     } else if (options.provider === 'kling') {
       if (imageMime(firstImage) === 'image/webp' || input.lastFrame && imageMime(input.lastFrame) === 'image/webp') throw new Error('Kling image-to-video chỉ nhận PNG hoặc JPEG');
-      const contents: Record<string, string>[] = [{ type: 'prompt', text: input.prompt.slice(0, 2500) }, { type: 'first_frame', url: firstImage.toString('base64') }];
+      if (input.prompt.length > 2500) throw new Error('Prompt Kling vượt giới hạn 2500 ký tự; hãy rút gọn trước khi gửi job.');
+      const contents: Record<string, string>[] = [{ type: 'prompt', text: input.prompt }, { type: 'first_frame', url: firstImage.toString('base64') }];
       if (input.lastFrame) contents.push({ type: 'last_frame', url: input.lastFrame.toString('base64') });
       const response = await jsonRequest('https://api-singapore.klingai.com/image-to-video/kling-3.0', key, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ contents, settings: { resolution: options.resolution, duration: options.durationSec, audio: options.audio, multi_shot: options.multiShot }, options: { external_task_id: input.jobId } }) });
       if (response.code !== 0) throw new Error(`Kling: ${String(response.message || response.code).slice(0, 200)}`);
@@ -80,7 +81,8 @@ export async function generatePaidVideo(input: ProviderInput): Promise<{ url: st
       if (!capabilities) throw new Error('BYTEPLUS_MODEL chưa được hỗ trợ trong Film Studio');
       if (input.images.length > capabilities.maxImages) throw new Error(`Tối đa ${capabilities.maxImages} ảnh tham chiếu cho model BytePlus này`);
       if (options.durationSec > capabilities.maxDurationSec || !capabilities.resolutions.some(resolution => resolution === options.resolution) || options.seed !== undefined && !capabilities.supportsSeed) throw new Error('Thông số không được model BytePlus hỗ trợ');
-      const content = [{ type: 'text', text: input.prompt.slice(0, 4000) }, ...input.images.map((image, index) => ({ type: 'image_url', image_url: { url: input.trustedImageUrls?.[index] || `data:${imageMime(image)};base64,${image.toString('base64')}` }, role: capabilities.imageMode === 'first_frame' ? 'first_frame' : 'reference_image' }))];
+      if (input.prompt.length > 4000) throw new Error('Prompt Seedance vượt giới hạn 4000 ký tự; hãy rút gọn trước khi gửi job.');
+      const content = [{ type: 'text', text: input.prompt }, ...input.images.map((image, index) => ({ type: 'image_url', image_url: { url: input.trustedImageUrls?.[index] || `data:${imageMime(image)};base64,${image.toString('base64')}` }, role: capabilities.imageMode === 'first_frame' ? 'first_frame' : 'reference_image' }))];
       const response = await jsonRequest('https://ark.ap-southeast.bytepluses.com/api/v3/contents/generations/tasks', key, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model: input.model, content, duration: options.durationSec, resolution: options.resolution, ratio: options.aspectRatio, ...(capabilities.supportsAudio ? { generate_audio: options.generateAudio } : {}), watermark: options.watermark, ...(capabilities.supportsTaskType ? { omni_reference_task_type: 'reference' } : {}), ...(options.seed !== undefined ? { seed: options.seed } : {}) }) });
       taskId = String(response.id || '');
     }

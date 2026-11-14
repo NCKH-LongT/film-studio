@@ -67,7 +67,8 @@ await call(`imports/items/${draft.item.id}/review`, token, { action: 'approve' }
 map = await call(`${path}/production-map`, token);
 assert.ok(map.episodes[0].scenes[0].references.find(ref => ref.code === 'C01').assetVersionId);
 const viggle = await call(`shots/${shotId}/production-prompt?provider=viggle`, token);
-assert.ok(viggle.prompt.includes('normal human movement'));
+assert.ok(viggle.prompt.includes('natural speed'));
+assert.ok(viggle.prompt.includes('Mira tiến đến đèn lồng'));
 assert.ok(viggle.attachments.find(ref => ref.code === 'C01').assetVersionId);
 const kling = await call(`shots/${shotId}/production-prompt?provider=kling`, token);
 assert.equal(kling.submissionImageIds.length, 1);

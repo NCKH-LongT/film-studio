@@ -4,6 +4,7 @@ import { StudioService } from './studio.service';
 import { bytePlusVideoCapabilities, bytePlusVideoModels } from '@film/schemas';
 import { videoImageProvenance } from './video-image-provenance';
 import { oldImageVersions } from './asset-version-retention';
+import { composeShotVideoPrompt } from './video-prompt-composer';
 
 type Provider = 'viggle' | 'kling' | 'seedance';
 const guides: Record<Provider, { workflow: string; guidance: string; docs: string }> = {
@@ -69,22 +70,20 @@ export class ProductionVideoService {
     const sceneShots = await this.db.shot.findMany({ where: { sceneId: shot.sceneId }, orderBy: [{ order: 'asc' }, { id: 'asc' }], select: { id: true, stableId: true, content: true, order: true } });
     const shotIndex = sceneShots.findIndex(item => item.id === shotId);
     const previous = shotIndex > 0 ? sceneShots[shotIndex - 1] : null;
-    const previousContent = previous?.content && typeof previous.content === 'object' && !Array.isArray(previous.content) ? previous.content as Record<string, unknown> : {};
-    const sceneLines = typeof content.dialogue === 'string' ? content.dialogue.split(/\n+/).map(line => line.trim()).filter(Boolean) : [];
-    const assignedLines = sceneShots.length ? sceneLines.filter((_, index) => index % sceneShots.length === shotIndex) : [];
-    const spoken = String(shotContent.dialogue || shotContent.spokenLines || assignedLines.join(' ') || '').trim();
-    const shotBeat = String(shotContent.videoPrompt || shotContent.motionPrompt || shotContent.description || shotContent.action || content.action || '').trim() || 'A subtle natural movement in the established scene';
-    const priorBeat = String(previousContent.description || previousContent.action || '').trim();
-    const continuity = previous ? `Previous shot ${previous.stableId} ended after: ${priorBeat.slice(0, 180) || 'the established action'}. Start this shot from the same character positions, wardrobe, props, lighting and camera direction; bridge the motion naturally.` : 'Establish the starting positions, wardrobe, props and lighting clearly for the next shot.';
-    const prompt = [
-      `SHOT ${shot.stableId} · ${durationSec}s · ${aspectRatio}. ${project.name}.`,
-      `SETTING: ${String(content.heading || shot.scene.title).slice(0, 180)}. Style: ${String(project.visualStyle || 'natural cinematic').slice(0, 120)}.`,
-      `CONTINUITY: ${continuity} This is an independent generation request; use only the supplied images and this written continuity, never assume the model remembers another clip.${firstFrame ? ' Start exactly from the supplied first frame.' : ''}`,
-      `ACTION AND CAMERA: ${shotBeat.slice(0, 560)}. ${typeof shotContent.camera === 'string' ? `Camera: ${shotContent.camera.slice(0, 180)}.` : ''}`,
-      `TIMING: 0–1s settle into the pose; 1–${Math.max(2, durationSec - 1)}s perform one continuous action at normal human speed; final second hold a stable pose for the next shot. Natural physics. No time-lapse, montage, speed ramp, jump cut or sudden camera cut.`,
-      spoken && bytePlusCapabilities?.supportsAudio !== false ? `DIALOGUE / AUDIO: ${spoken.slice(0, 420)}. Speak only these lines in this shot, with natural timing; preserve the original language and speaker. Do not add extra dialogue.` : 'AUDIO: No spoken line assigned to this shot; do not invent dialogue. Add any narration or subtitles in post-production.',
-      `REFERENCES: Preserve the character identity, wardrobe, props and set layout shown in approved images. Keep a consistent screen direction. Do not add readable text or captions to the video.`,
-    ].filter(Boolean).join('\n\n').slice(0, 2400);
+    const next = shotIndex >= 0 ? sceneShots[shotIndex + 1] : null;
+    let prompt: string;
+    try {
+      prompt = composeShotVideoPrompt({
+        stableId: shot.stableId, durationSec, aspectRatio, projectName: project.name,
+        visualStyle: project.visualStyle || '', sceneTitle: shot.scene.title,
+        sceneContent: content, shotContent,
+        previous: previous ? { stableId: previous.stableId, content: previous.content && typeof previous.content === 'object' && !Array.isArray(previous.content) ? previous.content as Record<string, unknown> : {} } : null,
+        next: next ? { stableId: next.stableId, content: next.content && typeof next.content === 'object' && !Array.isArray(next.content) ? next.content as Record<string, unknown> : {} } : null,
+        hasFirstFrame: !!firstFrame, supportsAudio: bytePlusCapabilities?.supportsAudio !== false,
+      });
+    } catch (error) {
+      throw new BadRequestException(error instanceof Error ? error.message : 'Không thể tạo prompt từ nội dung shot');
+    }
     const userKey = await this.db.userProviderKey.findFirst({ where: { userId, provider: { in: provider === 'seedance' ? ['byteplus', 'bytedance'] : [provider] } }, select: { encryptedValue: true } });
     const configured = provider === 'kling' ? !!(userKey || process.env.KLING_API_KEY) : provider === 'viggle' ? !!(userKey || process.env.VIGGLE_API_KEY) : !!(userKey || process.env.BYTEPLUS_API_KEY || process.env.SEEDANCE_API_KEY) && !!bytePlusCapabilities;
     const paidEnabled = process.env.ENABLE_PAID_PROVIDERS === 'true';

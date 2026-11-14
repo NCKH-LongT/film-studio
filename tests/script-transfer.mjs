@@ -56,8 +56,9 @@ const withShotLink = await ok(`projects/${project.id}/script-transfer`, owner.ac
 assert.equal(withShotLink.episodes[0].scenes[0].shots[1].assets[0].versionId, asset.versions[0].id);
 assert.equal(after[0].scenes[0].shots[0].status, 'STALE');
 const promptPack = await ok(`shots/${after[0].scenes[0].shots[0].id}/production-prompt?provider=seedance&model=dreamina-seedance-2-0-mini-260615`, owner.accessToken);
-assert.match(promptPack.prompt, /CONTINUITY:/);
-assert.match(promptPack.prompt, /DIALOGUE \/ AUDIO: Martin: Chào/);
+assert.match(promptPack.prompt, /CONTINUITY INTO EP01-SC01-SH02/);
+assert.match(promptPack.prompt, /Shot đã sửa/);
+assert.doesNotMatch(promptPack.prompt, /DIALOGUE \/ AUDIO: Martin: Chào/);
 assert.equal((await call(`shots/${after[0].scenes[0].shots[0].id}/production-prompt?provider=seedance&model=seedance-1-5-pro-251215`, owner.accessToken)).status, 400);
 assert.equal(after[0].scenes[0].links[0].assetVersionId, asset.versions[0].id);
 assert.equal(after[0].versions[0].id, approved.id);
