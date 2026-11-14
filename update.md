@@ -1,5 +1,2 @@
-- ở chức năng assets library tôi muốn có chỗ để xuất json hoặc md để mô tả về từng asset một, để đưa qua cho gpt có thể dựa vào đó để dựng kịch bản, tập, shot.
--ở chức năng script studio tôi muốn có chức năng xóa episodes để có thê import lại episodes và shot mới vào.
-- tạo các mcp để có thể làm chức năng xuất hoặc đọc tất cả assets có trong bộ phim đó, và mcp để xóa toàn bộ episodes để có thể tạo lại, và mcp để impỏrt eps và shot mới vào bộ phim đó có sử dụng lại các assets tồn tại.
-- ở chỗ prompt video tôi muốn có thêm lựa chọn seedance 1.5
-- khi tạo prompt AI tôi muốn hệ thống tạo format prompt phù hợp cho seedance, do mỗi video là 1 lần gọi API, không biết là nó có nhớ những video trước đó không, để làm cảnh mượt hơn hoặc có cách nào để seedance hoặc modelark . prompt hiện tại tôi thấy chưa ổn lắm, và ít lời thoại.
+- xóa các asset phiên bản cũ đi, bao gồm nằm trên server, chỉ giữ lại asset phiên bản gần nhất.
+- ở shot và prompt video các ảnh asset có thể đổi ảnh asset ở các phiên bản khác.

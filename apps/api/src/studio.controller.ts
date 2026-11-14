@@ -51,6 +51,8 @@ export class StudioController {
   @Delete('projects/:id') deleteProject(@Headers('authorization') a: string, @Param('id') id: string, @Body() b: { confirmation?: string }) { return this.deletion.deleteProject(this.user(a), id, b?.confirmation || ''); }
   @Put('projects/:id/bible') bible(@Headers('authorization') a: string, @Param('id') id: string, @Body() b: unknown) { return this.studio.updateBible(this.user(a), id, b); }
   @Get('projects/:id/assets') assets(@Headers('authorization') a: string, @Param('id') id: string) { return this.studio.listAssets(this.user(a), id); }
+  @Get('projects/:id/assets/old-versions') oldAssetVersions(@Headers('authorization') a: string, @Param('id') id: string) { return this.studio.oldAssetVersions(this.user(a), id); }
+  @Post('projects/:id/assets/prune') pruneOldAssetVersions(@Headers('authorization') a: string, @Param('id') id: string, @Body() b: { confirmation?: string }) { return this.studio.pruneOldAssetVersions(this.user(a), id, b?.confirmation || ''); }
   @Get('projects/:id/asset-catalog') assetCatalog(@Headers('authorization') a: string, @Param('id') id: string) { return this.studio.assetCatalog(this.user(a), id); }
   @Post('projects/:id/assets') createAsset(@Headers('authorization') a: string, @Param('id') id: string, @Body() b: unknown) { return this.studio.createAsset(this.user(a), id, b); }
   @Get('assets/versions/:id/media') async media(@Headers('authorization') a: string, @Param('id') id: string, @Query('size') size: string, @Res() res: Response) {

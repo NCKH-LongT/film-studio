@@ -94,6 +94,12 @@ export class FirebaseStorageService {
     const bucket = await this.bucket(projectId, undefined, true); if (!bucket) return;
     await bucket.file(`projects/${projectId}/image-prompt-catalog.txt`).save(text, { resumable: false, contentType: 'text/plain; charset=utf-8' });
   }
+  async deleteImage(projectId: string, path: string, itemId?: string | null) {
+    if (!path.startsWith(`projects/${projectId}/`)) throw new Error('Đường dẫn ảnh Firebase không thuộc dự án');
+    const bucket = await this.bucket(projectId); if (!bucket) throw new Error('Firebase credential của dự án không còn khả dụng');
+    const files = [path, ...(itemId ? [`projects/${projectId}/asset-${itemId}.json`, `projects/${projectId}/prompt-${itemId}.md`] : [])];
+    for (const file of files) await bucket.file(file).delete({ ignoreNotFound: true });
+  }
   async deleteProject(projectId: string) {
     const bucket = await this.bucket(projectId); if (!bucket) return;
     await bucket.deleteFiles({ prefix: `projects/${projectId}/`, force: true });

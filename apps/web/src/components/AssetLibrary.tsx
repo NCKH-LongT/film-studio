@@ -41,7 +41,7 @@ export function currentVersions(asset: Asset) {
   return [...slots.values()].sort((a, b) => a.versionNo - b.versionNo);
 }
 
-export function AssetLibrary({ projectId, assets, onAdd, onRegenerate, onOpenAi, onChanged }: { projectId: string; assets: Asset[]; onAdd: () => void; onRegenerate?: (asset: Asset, version: AssetVersion) => void; onOpenAi?: () => void; onChanged?: () => Promise<void> }) {
+export function AssetLibrary({ projectId, projectName, canPrune = false, assets, onAdd, onRegenerate, onOpenAi, onChanged }: { projectId: string; projectName?: string; canPrune?: boolean; assets: Asset[]; onAdd: () => void; onRegenerate?: (asset: Asset, version: AssetVersion) => void; onOpenAi?: () => void; onChanged?: () => Promise<void> }) {
   const currentByAsset = useMemo(() => new Map(assets.map(asset => [asset.id, currentVersions(asset)])), [assets]);
   const versionsFor = (asset: Asset) => currentByAsset.get(asset.id) || [];
   const [selected, setSelected] = useState<{ asset: Asset; version: AssetVersion } | null>(null);
@@ -62,6 +62,27 @@ export function AssetLibrary({ projectId, assets, onAdd, onRegenerate, onOpenAi,
   const [sharedBusy, setSharedBusy] = useState(false);
   const [sharedStatus, setSharedStatus] = useState('');
   const [exportBusy, setExportBusy] = useState(false);
+  const [pruneBusy, setPruneBusy] = useState(false);
+  const [pruneStatus, setPruneStatus] = useState('');
+  const [pruneError, setPruneError] = useState('');
+  const oldImageCount = assets.reduce((sum, asset) => sum + asset.versions.filter(version => version.storageKey).length - versionsFor(asset).length, 0);
+  async function pruneOldImages() {
+    setPruneBusy(true); setPruneError(''); setPruneStatus('');
+    try {
+      const preview = await fetch(`/api/studio/projects/${projectId}/assets/old-versions`);
+      const plan = await preview.json();
+      if (!preview.ok) throw new Error(plan.message || `HTTP ${preview.status}`);
+      if (!plan.oldImages && !plan.pendingCleanup) { setPruneStatus('Không còn bản ảnh cũ cần dọn.'); return; }
+      const confirmation = window.prompt(`Sẽ xóa vĩnh viễn ${plan.oldImages} bản ảnh cũ cùng tên trên MinIO/Firebase, dọn lại ${plan.pendingCleanup} tệp lỗi và chuyển liên kết sang ảnh mới. Giữ ${plan.currentImages} ảnh hiện hành. Nhập chính xác tên dự án để xác nhận: ${projectName}`);
+      if (confirmation === null) return;
+      const response = await fetch(`/api/studio/projects/${projectId}/assets/prune`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ confirmation }) });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.message || `HTTP ${response.status}`);
+      setPruneStatus(`Đã xóa ${result.removed} phiên bản cũ và ${result.mediaDeleted} tệp MinIO.${result.cleanupErrors.length ? ` ${result.cleanupErrors.length} tệp cần kiểm tra trong log server.` : ''}`);
+      await onChanged?.();
+    } catch (cause) { setPruneError(cause instanceof Error ? cause.message : String(cause)); }
+    finally { setPruneBusy(false); }
+  }
   async function exportCatalog(format: 'json' | 'md', assetId?: string) {
     setExportBusy(true); setAlbumError('');
     try {
@@ -149,7 +170,8 @@ export function AssetLibrary({ projectId, assets, onAdd, onRegenerate, onOpenAi,
     return () => window.removeEventListener('keydown', onKey);
   }, [selected, album, selectedAlbum]);
   return <>
-    <div className="section-head"><div><p className="eyebrow">APPROVED REFERENCES</p><h2>Asset Library</h2><p className="muted">{assets.length} bộ asset · {assets.reduce((sum, asset) => sum + versionsFor(asset).length, 0)} ảnh hiện hành</p></div><div className="inline-form"><button className="outline" type="button" disabled={exportBusy || !assets.length} onClick={() => void exportCatalog('json')}>Xuất JSON</button><button className="outline" type="button" disabled={exportBusy || !assets.length} onClick={() => void exportCatalog('md')}>Xuất MD</button><button className="outline" type="button" onClick={() => { setShowShared(value => !value); if (!showShared) void loadShared(''); }}>Tìm bộ ảnh dùng chung</button><button className="primary" onClick={onAdd}>+ Thêm assets</button></div></div>
+    <div className="section-head"><div><p className="eyebrow">APPROVED REFERENCES</p><h2>Asset Library</h2><p className="muted">{assets.length} bộ asset · {assets.reduce((sum, asset) => sum + versionsFor(asset).length, 0)} ảnh hiện hành</p></div><div className="inline-form"><button className="outline" type="button" disabled={exportBusy || !assets.length} onClick={() => void exportCatalog('json')}>Xuất JSON</button><button className="outline" type="button" disabled={exportBusy || !assets.length} onClick={() => void exportCatalog('md')}>Xuất MD</button>{canPrune && <button className="danger-outline" type="button" disabled={pruneBusy} onClick={() => void pruneOldImages()}>{oldImageCount ? `Dọn ${oldImageCount} ảnh cũ` : 'Dọn ảnh cũ'}</button>}<button className="outline" type="button" onClick={() => { setShowShared(value => !value); if (!showShared) void loadShared(''); }}>Tìm bộ ảnh dùng chung</button><button className="primary" onClick={onAdd}>+ Thêm assets</button></div></div>
+    {pruneStatus && <p role="status">{pruneStatus}</p>}{pruneError && <p className="error" role="alert">{pruneError}</p>}
     {showShared && <section className="panel shared-library-panel"><h3>Thư viện ảnh dùng chung</h3><p className="muted">Bộ ảnh chỉ xuất hiện ở đây khi chủ dự án chọn chia sẻ. Khi thêm, hệ thống tạo bản sao cho dự án này để ảnh không mất nếu dự án nguồn bị xóa.</p><form className="inline-form" onSubmit={event => { event.preventDefault(); void loadShared(); }}><input type="search" value={sharedQuery} onChange={event => setSharedQuery(event.target.value)} placeholder="Tìm nhân vật, props, bối cảnh" aria-label="Tìm bộ ảnh" /><button type="submit" className="outline" disabled={sharedBusy}>Tìm</button></form><div className="shared-library-grid">{sharedItems.map(item => <article key={item.id}><img src={`/api/studio/shared-library/${item.id}/files/0/media?size=thumb`} alt={item.name} loading="lazy" /><strong>{item.name}</strong><small>{item.kind} · {item.fileCount} ảnh · {item.owner}</small><button type="button" className="primary" disabled={sharedBusy || !onRegenerate} onClick={() => void importShared(item)}>Thêm vào dự án</button>{item.mine && <button type="button" className="danger-outline" disabled={sharedBusy} onClick={() => void unpublishShared(item)}>Gỡ chia sẻ</button>}</article>)}</div>{!sharedItems.length && !sharedBusy && <p className="muted">Chưa tìm thấy bộ ảnh phù hợp.</p>}{sharedBusy && <p role="status">Đang xử lý…</p>}{sharedStatus && <p role="status">{sharedStatus}</p>}</section>}
     {albumBusy && !album && <p role="status">Đang đọc bộ ảnh...</p>}
     {albumError && !album && <p className="error" role="alert">{albumError}</p>}

@@ -3,6 +3,7 @@ import { Db } from './db';
 import { StudioService } from './studio.service';
 import { bytePlusVideoCapabilities, bytePlusVideoModels } from '@film/schemas';
 import { videoImageProvenance } from './video-image-provenance';
+import { oldImageVersions } from './asset-version-retention';
 
 type Provider = 'viggle' | 'kling' | 'seedance';
 const guides: Record<Provider, { workflow: string; guidance: string; docs: string }> = {
@@ -30,7 +31,11 @@ export class ProductionVideoService {
     const content = shot.scene.content && typeof shot.scene.content === 'object' && !Array.isArray(shot.scene.content) ? shot.scene.content as Record<string, unknown> : {};
     const shotContent = shot.content && typeof shot.content === 'object' && !Array.isArray(shot.content) ? shot.content as Record<string, unknown> : {};
     const shotFiles = Array.isArray(shotContent.referenceFileNames) ? shotContent.referenceFileNames.filter((value): value is string => typeof value === 'string') : null;
-    const effectiveLinks = [...shot.links, ...shot.scene.links];
+    const fileNameOf = (link: { assetVersion: { metadata: unknown }; asset: { name: string } }) => {
+      const metadata = link.assetVersion.metadata && typeof link.assetVersion.metadata === 'object' && !Array.isArray(link.assetVersion.metadata) ? link.assetVersion.metadata as Record<string, unknown> : {};
+      return String(metadata.fileName || metadata.imageName || link.asset.name);
+    };
+    const effectiveLinks = [...shot.links, ...shot.scene.links.filter(sceneLink => !shot.links.some(shotLink => shotLink.role === sceneLink.role && (shotLink.assetId === sceneLink.assetId || fileNameOf(shotLink) === fileNameOf(sceneLink))))];
     const attachments: { code: string; name: string; role: string; fileName: string; variant: string; designPrompt: string; assetVersionId: string | null; mediaPath: string | null }[] = shot.scene.references.filter(reference => reference.role !== 'voice' && (!shotFiles || shotFiles.includes(reference.fileName))).sort((a, b) => a.design.code.localeCompare(b.design.code) || a.fileName.localeCompare(b.fileName)).map(reference => {
       const pinned = effectiveLinks.find(link => link.role === reference.role && link.asset.logicalId === reference.design.code && link.assetVersion.storageKey && (link.assetVersion.metadata as Record<string, unknown>)?.fileName === reference.fileName);
       return { code: reference.design.code, name: reference.design.name, role: reference.role, fileName: reference.fileName, variant: reference.variant, designPrompt: reference.design.prompt, assetVersionId: pinned?.assetVersionId || null, mediaPath: pinned ? `/api/studio/assets/versions/${pinned.assetVersionId}/media` : null };
@@ -51,13 +56,12 @@ export class ProductionVideoService {
     const lastFrame = shot.frames.find(frame => frame.role === 'last' && frame.status === 'READY' && availableFrameIds.has(frame.assetVersionId));
     const bytePlusModel = selectedModel || configuredModel || bytePlusVideoModels[0].id;
     const bytePlusCapabilities = bytePlusVideoCapabilities(bytePlusModel);
-    const missingPrerequisites = provider === 'seedance' && bytePlusCapabilities?.imageMode === 'first_frame' ? [] : [...missingReferences];
+    const missingPrerequisites: string[] = [];
     const approvedScript = shot.scene.episode.versions[0];
     if (!approvedScript) missingPrerequisites.push('phiên bản kịch bản tập đã duyệt');
     else if (shot.scene.updatedAt > approvedScript.createdAt) missingPrerequisites.push('duyệt lại kịch bản sau khi sửa shot hoặc cảnh');
     const imageIds = [...new Set(attachments.map(item => item.assetVersionId).filter((id): id is string => !!id))];
     const primaryImageId = firstFrame?.assetVersionId || imageIds[0] || null;
-    if (!primaryImageId) missingPrerequisites.push('ảnh đầu hoặc first frame đã duyệt cho shot');
     const maxSeedanceImages = bytePlusCapabilities?.maxImages || 9;
     const requestedDuration = typeof shotContent.durationSec === 'number' && Number.isFinite(shotContent.durationSec) ? shotContent.durationSec : 5;
     const durationSec = overrides?.durationSec ?? Math.max(provider === 'viggle' ? 5 : provider === 'seedance' ? 4 : 3, Math.min(provider === 'seedance' ? bytePlusCapabilities?.maxDurationSec || 15 : 15, Math.round(requestedDuration)));
@@ -86,8 +90,15 @@ export class ProductionVideoService {
     const paidEnabled = process.env.ENABLE_PAID_PROVIDERS === 'true';
     const balancedImageIds = [...new Set(['character', 'prop', 'background', 'effect'].flatMap(role => attachments.filter(item => item.role === role && item.assetVersionId).slice(0, 1).map(item => item.assetVersionId!)).concat(imageIds))];
     const submissionImageIds = provider === 'kling' || provider === 'seedance' && bytePlusCapabilities?.imageMode === 'first_frame' ? primaryImageId ? [primaryImageId] : [] : provider === 'viggle' ? balancedImageIds.length ? balancedImageIds.slice(0, 4) : primaryImageId ? [primaryImageId] : [] : balancedImageIds.length ? balancedImageIds.slice(0, maxSeedanceImages) : primaryImageId ? [primaryImageId] : [];
-    const availableImageIds = [...new Set([...imageIds, ...effectiveLinks.filter(link => link.assetVersion.storageKey).map(link => link.assetVersionId), ...(firstFrame ? [firstFrame.assetVersionId] : [])])];
+    const projectImages = await this.db.assetVersion.findMany({ where: { asset: { projectId: project.id }, storageKey: { not: null } }, select: { id: true, assetId: true, versionNo: true, storageKey: true, metadata: true, asset: { select: { name: true, logicalId: true, type: true } } } });
+    const currentImages = oldImageVersions(projectImages).current;
+    if (!primaryImageId && !currentImages.length) missingPrerequisites.push('ảnh đã duyệt trong dự án');
+    const imageChoices = currentImages.map(version => {
+      const metadata = version.metadata && typeof version.metadata === 'object' && !Array.isArray(version.metadata) ? version.metadata as Record<string, unknown> : {};
+      return { id: version.id, assetId: version.assetId, assetName: version.asset.name, logicalId: version.asset.logicalId, type: version.asset.type, versionNo: version.versionNo, fileName: String(metadata.fileName || metadata.imageName || version.asset.name) };
+    });
+    const availableImageIds = [...new Set([...imageIds, ...effectiveLinks.filter(link => link.assetVersion.storageKey).map(link => link.assetVersionId), ...(firstFrame ? [firstFrame.assetVersionId] : []), ...imageChoices.map(choice => choice.id)])];
     const imageProvenance = await videoImageProvenance(this.db, project.id, availableImageIds);
-    return { provider, ...guides[provider], projectId: project.id, sceneId: shot.sceneId, shotId, sourceStale: shot.status === 'STALE', scriptVersionId: approvedScript?.id || null, durationSec, aspectRatio, providerModel: provider === 'seedance' ? bytePlusModel : provider === 'kling' ? 'kling-3.0' : 'viggle-h3', prompt, attachments, firstFrameAssetVersionId: firstFrame?.assetVersionId || null, lastFrameAssetVersionId: lastFrame?.assetVersionId || null, submissionImageIds, availableImageIds, imageProvenance, maxReferenceImages: provider === 'viggle' ? 4 : provider === 'seedance' ? maxSeedanceImages : 1, missingPrerequisites: [...new Set(missingPrerequisites)], readyForManualHandoff: !missingPrerequisites.length, automaticSubmissionAvailable: configured && paidEnabled && !missingPrerequisites.length, providerConfigured: configured, paidEnabled };
+    return { provider, ...guides[provider], projectId: project.id, sceneId: shot.sceneId, shotId, sourceStale: shot.status === 'STALE', scriptVersionId: approvedScript?.id || null, durationSec, aspectRatio, providerModel: provider === 'seedance' ? bytePlusModel : provider === 'kling' ? 'kling-3.0' : 'viggle-h3', prompt, attachments, unresolvedReferences: missingReferences, firstFrameAssetVersionId: firstFrame?.assetVersionId || null, lastFrameAssetVersionId: lastFrame?.assetVersionId || null, submissionImageIds, availableImageIds, imageChoices, imageProvenance, maxReferenceImages: provider === 'viggle' ? 4 : provider === 'seedance' ? maxSeedanceImages : 1, missingPrerequisites: [...new Set(missingPrerequisites)], readyForManualHandoff: !missingPrerequisites.length, automaticSubmissionAvailable: configured && paidEnabled && !missingPrerequisites.length, providerConfigured: configured, paidEnabled };
   }
 }

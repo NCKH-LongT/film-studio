@@ -31,6 +31,7 @@ export class ProductionController {
   @Post('projects/:id/episodes/approve') approveEpisodes(@Headers('authorization') a: string, @Param('id') id: string, @Body() b: { episodeIds: string[] }) { return this.production.approveEpisodes(this.user(a), id, b); }
   @Delete('scenes/:id') deleteScene(@Headers('authorization') a: string, @Param('id') id: string) { return this.production.deleteScene(this.user(a), id); }
   @Delete('shots/:id') deleteShot(@Headers('authorization') a: string, @Param('id') id: string) { return this.production.deleteShot(this.user(a), id); }
+  @Put('shots/:id/assets/:linkId') replaceShotImage(@Headers('authorization') a: string, @Param('id') id: string, @Param('linkId') linkId: string, @Body() b: { assetVersionId?: string }) { return this.studio.replaceShotImage(this.user(a), id, linkId, b?.assetVersionId || ''); }
   @Get('projects/:id/state') projectState(@Headers('authorization') a: string, @Param('id') id: string) { return this.production.projectState(this.user(a), id); }
   @Get('projects/:id/work-packet') workPacket(@Headers('authorization') a: string, @Param('id') id: string, @Query('sceneId') sceneId: string) { return this.production.workPacket(this.user(a), id, sceneId); }
   @Post('projects/:id/work-sessions') startSession(@Headers('authorization') a: string, @Param('id') id: string, @Body() b: { sceneId: string }) { return this.production.startSession(this.user(a), id, b.sceneId); }
