@@ -1,8 +1,9 @@
 "use client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { TimelineClipInspector } from './TimelineClipInspector';
+import { readStudioJson } from '../lib/studio-json-response';
 
-type Take = { id: string; status: string; durationSec: number; shot: { id: string; stableId: string; frames?: { assetVersionId: string }[] } };
+type Take = { id: string; status: string; durationSec: number; shot: { id: string; stableId: string; scene?: { stableId: string; title: string; episode: { number: number; title: string } }; frames?: { assetVersionId: string }[] } };
 type TimelineVersionSummary = { id: string; versionNo: number; createdAt: string; renders: { id: string; status: string }[] };
 type Clip = {
   takeId: string;
@@ -70,6 +71,8 @@ export function TimelineStudio({ projectId }: { projectId: string }) {
     [selectedAudio, setSelectedAudio] = useState<number | null>(null),
     [inspectorOpen, setInspectorOpen] = useState(false);
   const [error, setError] = useState(""),
+    [takeLoadError, setTakeLoadError] = useState(""),
+    [takesLoading, setTakesLoading] = useState(true),
     [busy, setBusy] = useState(false),
     [savedState, setSavedState] = useState("");
   const [checkedTakes, setCheckedTakes] = useState<string[]>([]);
@@ -85,23 +88,37 @@ export function TimelineStudio({ projectId }: { projectId: string }) {
   const audioRefs = useRef(new Map<number, HTMLAudioElement>());
   const previewPlaying = useRef(false);
   const changingClip = useRef(false);
+  const loadApprovedTakes = useCallback(async () => {
+    setTakesLoading(true);
+    setTakeLoadError('');
+    try {
+      const response = await fetch(`/api/studio/projects/${projectId}/approved-takes`);
+      const available = await readStudioJson<Take[]>(response);
+      if (!Array.isArray(available)) throw new Error('Danh sách take đã duyệt không hợp lệ.');
+      setTakes(available);
+      return available;
+    } catch (cause) {
+      setTakeLoadError(cause instanceof Error ? cause.message : String(cause));
+      throw cause;
+    } finally { setTakesLoading(false); }
+  }, [projectId]);
   const load = useCallback(async () => {
-    const responses = await Promise.all(
-      ["approved-takes", "timeline", "renders", "take-versions", "timeline/versions"].map((path) =>
-        fetch(`/api/studio/projects/${projectId}/${path}`),
-      ),
-    );
-    if (responses.some((response) => !response.ok))
-      throw Error(
-        "Không tải được timeline. Kiểm tra đăng nhập hoặc quyền dự án.",
-      );
-    const [available, version, jobs, allTakes, allTimelines] = (await Promise.all(
-      responses.map((response) => response.json()),
-    )) as [Take[], Timeline | null, Render[], Take[], TimelineVersionSummary[]];
-    setTakes(available);
-    setTakeVersions(allTakes);
-    setTimelineVersions(allTimelines);
-    setRenders(jobs);
+    const read = async <T,>(path: string, optional = false) => readStudioJson<T>(await fetch(`/api/studio/projects/${projectId}/${path}`), optional);
+    const approvedRequest = loadApprovedTakes().catch(() => undefined);
+    const [versionResult, rendersResult, takesResult, versionsResult] = await Promise.allSettled([
+      read<Timeline>('timeline', true),
+      read<Render[]>('renders'),
+      read<Take[]>('take-versions'),
+      read<TimelineVersionSummary[]>('timeline/versions'),
+    ]);
+    await approvedRequest;
+    if (rendersResult.status === 'fulfilled' && rendersResult.value) setRenders(rendersResult.value);
+    if (takesResult.status === 'fulfilled' && takesResult.value) setTakeVersions(takesResult.value);
+    if (versionsResult.status === 'fulfilled' && versionsResult.value) setTimelineVersions(versionsResult.value);
+    const failures = [versionResult, rendersResult, takesResult, versionsResult].flatMap((result, index) => result.status === 'rejected' ? [`${['timeline', 'renders', 'take-versions', 'timeline/versions'][index]}: ${result.reason instanceof Error ? result.reason.message : String(result.reason)}`] : []);
+    setError(failures.length ? `Một số dữ liệu timeline chưa tải được: ${failures.join('; ')}` : '');
+    if (versionResult.status !== 'fulfilled') return;
+    const version = versionResult.value;
     if (version) {
       setTimeline(version);
       setClips(version.tracks.clips || []);
@@ -123,15 +140,16 @@ export function TimelineStudio({ projectId }: { projectId: string }) {
     } else {
       setTimeline(null); setClips([]); setSubtitles([]); setMusic(null); setAudioClips([]); setSavedState('');
     }
-  }, [projectId]);
+  }, [projectId, loadApprovedTakes]);
   const refreshTakes = useCallback(async () => {
-    const [response, versionsResponse] = await Promise.all([fetch(`/api/studio/projects/${projectId}/approved-takes`), fetch(`/api/studio/projects/${projectId}/take-versions`)]);
-    if (!response.ok || !versionsResponse.ok) throw new Error('Không tải được các bản video');
-    const list = await response.json() as Take[];
-    setTakes(list);
-    setTakeVersions(await versionsResponse.json());
+    const list = await loadApprovedTakes();
+    try {
+      const response = await fetch(`/api/studio/projects/${projectId}/take-versions`);
+      const versions = await readStudioJson<Take[]>(response);
+      if (versions) setTakeVersions(versions);
+    } catch (cause) { setError(`Không tải được lịch sử phiên bản take: ${cause instanceof Error ? cause.message : String(cause)}`); }
     return list;
-  }, [projectId]);
+  }, [projectId, loadApprovedTakes]);
   async function deleteTimelineVersion(versionId: string) {
     if (!window.confirm('Xóa phiên bản timeline này? Bạn có thể xóa take cũ sau khi mọi timeline tham chiếu đến nó được gỡ.')) return;
     setBusy(true); setError('');
@@ -168,6 +186,15 @@ export function TimelineStudio({ projectId }: { projectId: string }) {
   }, [clips, fps]);
   const total = toSec(totalFrames, fps);
   const takeById = useMemo(() => new Map(takes.map(item => [item.id, item])), [takes]);
+  const takeGroups = useMemo(() => {
+    const groups = new Map<number, Take[]>();
+    for (const item of takes) {
+      const episode = item.shot.scene?.episode.number ?? 0;
+      if (!groups.has(episode)) groups.set(episode, []);
+      groups.get(episode)!.push(item);
+    }
+    return [...groups.entries()].sort(([a], [b]) => a - b);
+  }, [takes]);
   const current = clips[selected],
     take = takeById.get(current?.takeId || '');
   const versionShotId = selectedVersionShot || take?.shot.id || takeVersions[0]?.shot.id || '';
@@ -728,21 +755,22 @@ export function TimelineStudio({ projectId }: { projectId: string }) {
         <div className="section-head">
           <h3>Tracks</h3>
           <div className="inline-form"><button type="button" className="outline" disabled={total <= 0.1} onClick={() => musicFileRef.current?.click()}>＋ Nhạc nền</button><button type="button" className="outline" disabled={total <= 0.1} onClick={addSubtitle}>＋ Phụ đề</button><select
+            className="timeline-take-select"
             aria-label="Thêm take đã duyệt"
             defaultValue=""
+            disabled={takesLoading || !takes.length}
             onChange={(event) => {
               add(event.target.value);
               event.target.value = "";
             }}
           >
-            <option value="">＋ Take đã duyệt…</option>
-            {takes.map((item) => (
-              <option key={item.id} value={item.id}>
-                {item.shot.stableId} · {item.durationSec?.toFixed(1)}s
-              </option>
-            ))}
-          </select></div>
+            <option value="">＋ Take đã duyệt ({takes.length})…</option>
+            {takeGroups.map(([episode, items]) => <optgroup key={episode} label={episode ? `Tập ${episode} · ${items.length} take` : `Chưa rõ tập · ${items.length} take`}>
+              {items.map(item => <option key={item.id} value={item.id}>{item.shot.scene?.stableId || 'Cảnh'} · {item.shot.stableId} · {item.durationSec?.toFixed(1)}s · {item.id.slice(-6)}</option>)}
+            </optgroup>)}
+          </select><button type="button" className="outline" disabled={takesLoading} onClick={() => void refreshTakes().catch(() => undefined)}>{takesLoading ? 'Đang tải…' : 'Tải lại take'}</button></div>
         </div>
+        {takeLoadError ? <p className="error" role="alert">Không tải được take đã duyệt: {takeLoadError}</p> : !takesLoading && !takes.length ? <p className="muted" role="status">Dự án này chưa có take trạng thái APPROVED. Kiểm tra take đã duyệt trong Script Studio hoặc bấm “Tải lại take”.</p> : null}
         <label className="timeline-zoom-control">Tỷ lệ thời gian <input type="range" min={12} max={160} step={4} value={pixelsPerSecond} onChange={event => setPixelsPerSecond(Number(event.target.value))} />{pixelsPerSecond} px/giây</label>
         <div className="timeline-scroll" aria-label="Các track dựng phim">
           <div className="timeline-ruler timeline-track-row" style={{ width: Math.max(600, total * pixelsPerSecond + 68) }}><span className="lane-label">GIÂY</span><div className="timeline-track-content" style={{ width: Math.max(532, total * pixelsPerSecond) }} onClick={event => seekTimeline(toFrame((event.clientX - event.currentTarget.getBoundingClientRect().left) / pixelsPerSecond, fps))}>{Array.from({ length: Math.floor(total / (pixelsPerSecond >= 80 ? 1 : pixelsPerSecond >= 32 ? 5 : 10)) + 1 }, (_, i) => { const second = i * (pixelsPerSecond >= 80 ? 1 : pixelsPerSecond >= 32 ? 5 : 10); return <span key={second} style={{ left: second * pixelsPerSecond }}>{second}s</span>; })}<i className="timeline-playhead" style={{ left: toSec(timelinePlayhead, fps) * pixelsPerSecond }} /></div></div>

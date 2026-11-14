@@ -211,6 +211,7 @@
 .timeline-page>header{display:flex;justify-content:space-between;gap:12px;align-items:center;border-bottom:1px solid #34393d;padding-bottom:20px;margin-bottom:28px;font-size:13px;color:#aeb4b6}
 .timeline-page>header a{color:#d7a966;text-decoration:none}
 .timeline-studio{max-width:1800px;margin:auto}
+.timeline-take-select{min-width:0;flex:1 1 260px;max-width:100%}
 .timeline-workspace,.overview-columns{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(290px,.7fr);gap:20px}
 .timeline-preview-panel video{width:100%;max-height:420px;background:#080a0b;border-radius:8px}
 .frame-controls{display:flex;justify-content:space-between;align-items:center;gap:8px;margin:12px 0;font-size:12px}
