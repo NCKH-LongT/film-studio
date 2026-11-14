@@ -2,6 +2,7 @@ import './test-account-fixture.mjs';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { PrismaClient } from '@prisma/client';
 
 const base = process.env.API_URL || 'http://localhost:43181';
 const imagePromptText = readFileSync('examples/image-prompt-sample.txt', 'utf8');
@@ -59,6 +60,15 @@ const seedanceMini = await call(`shots/${shotId}/production-prompt?provider=seed
 assert.equal(seedanceMini.providerModel, 'dreamina-seedance-2-0-mini-260615');
 assert.equal(seedanceMini.maxReferenceImages, 9);
 await call(`shots/${shotId}/production-prompt?provider=seedance&model=unknown-model`, token, undefined, 'GET', 400);
+const preflight = await call(`shots/${shotId}/production-prompt?provider=seedance&model=unknown-model`, token, undefined, 'POST', 400);
+assert.match(preflight.message, /Đã ghi lỗi vào tab Tác vụ/);
+assert.ok(preflight.jobId);
+const failedPromptJob = await call(`${path}/monitor/jobs/generation/${preflight.jobId}`, token);
+assert.equal(failedPromptJob.status, 'FAILED');
+assert.equal(failedPromptJob.title, 'Kiểm tra prompt video');
+assert.equal(failedPromptJob.work.shotId, shotId);
+assert.match(failedPromptJob.events.at(-1).message, /Model BytePlus không được hỗ trợ/);
+assert.equal(Number(failedPromptJob.work.estimatedCost), 0);
 const draft = await call(`${path}/image-prompts/drafts`, token, { code: 'C01', variant: 'B' }, 'POST', 201);
 const upload = new FormData();
 upload.append('file', new Blob([png], { type: 'image/png' }), 'Mira Vale__B.png');
@@ -73,6 +83,22 @@ assert.ok(viggle.attachments.find(ref => ref.code === 'C01').assetVersionId);
 const kling = await call(`shots/${shotId}/production-prompt?provider=kling`, token);
 assert.equal(kling.submissionImageIds.length, 1);
 await call(`shots/${shotId}/production-prompt?provider=other`, token, undefined, 'GET', 400);
+const db = new PrismaClient();
+const originalShot = await db.shot.findUniqueOrThrow({ where: { id: shotId }, select: { content: true } });
+try {
+  await db.shot.update({ where: { id: shotId }, data: { content: { ...originalShot.content, motionPrompt: 'Martin moves at a natural pace. '.repeat(180) } } });
+  const longPrompt = await call(`shots/${shotId}/production-prompt?provider=seedance`, token, undefined, 'POST', 400);
+  assert.match(longPrompt.message, /vượt giới hạn 4000 của Film Studio/);
+  const detail = await call(`${path}/monitor/jobs/generation/${longPrompt.jobId}`, token);
+  assert.equal(detail.work.shot, map.episodes[0].scenes[0].shots[0].stableId);
+  assert.match(detail.events.at(-1).message, /vượt giới hạn 4000/);
+} finally {
+  await db.shot.update({ where: { id: shotId }, data: { content: originalShot.content } });
+  await db.$disconnect();
+}
 const other = await call('auth/register', null, { email: `production-other-${randomUUID()}@example.test`, password: 'safe-test-password', workspaceName: 'Other Workspace' }, 'POST', 201);
 await call(`${path}/production-map`, other.accessToken, undefined, 'GET', 403);
-console.log(JSON.stringify({ ok: true, projectId: project.id, checks: ['preview', 'validation', 'idempotency', 'scene and shot map', 'approved image pinning', 'provider packages', 'workspace isolation'] }));
+const jobsBeforeDeniedRequest = await call(`${path}/monitor/jobs`, token);
+await call(`shots/${shotId}/production-prompt?provider=seedance`, other.accessToken, undefined, 'POST', 403);
+assert.equal((await call(`${path}/monitor/jobs`, token)).length, jobsBeforeDeniedRequest.length);
+console.log(JSON.stringify({ ok: true, projectId: project.id, checks: ['preview', 'validation', 'idempotency', 'scene and shot map', 'approved image pinning', 'provider packages', 'preflight job log', 'workspace isolation'] }));

@@ -2,6 +2,10 @@ import Redis from 'ioredis';
 
 export type JobKind = 'drive' | 'generation' | 'render' | 'extract';
 export type JobEvent = { at: string; level: 'info' | 'warn' | 'error'; stage: string; message: string; progress?: number };
+export function safeJobErrorMessage(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  return message.replace(/https?:\/\/\S+/gi, '[URL]').replace(/(key|token|password|secret)\s*[:=]\s*\S+/gi, '$1=[REDACTED]').slice(0, 300);
+}
 const prefix = 'film:job-events:v1';
 const ttl = Math.min(604800, Math.max(300, Number(process.env.JOB_LOG_TTL_SECONDS) || 86400));
 const maxLines = 200;

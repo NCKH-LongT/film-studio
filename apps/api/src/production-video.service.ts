@@ -1,6 +1,8 @@
 import { BadRequestException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
 import { Db } from './db';
 import { StudioService } from './studio.service';
+import { jobTelemetry, safeJobErrorMessage } from '@film/job-telemetry';
 import { bytePlusVideoCapabilities, bytePlusVideoModels, videoPromptCharacterLimit } from '@film/schemas';
 import { videoImageProvenance } from './video-image-provenance';
 import { oldImageVersions } from './asset-version-retention';
@@ -16,6 +18,25 @@ const guides: Record<Provider, { workflow: string; guidance: string; docs: strin
 @Injectable()
 export class ProductionVideoService {
   constructor(@Inject(Db) private db: Db, @Inject(StudioService) private studio: StudioService) {}
+  async composeTracked(userId: string, shotId: string, provider: string, model?: string) {
+    const shot = await this.db.shot.findUnique({ where: { id: shotId }, select: { stableId: true, scene: { select: { episode: { select: { projectId: true } } } } } });
+    if (!shot) throw new NotFoundException();
+    const projectId = shot.scene.episode.projectId;
+    await this.studio.project(userId, projectId);
+    try {
+      return await this.compose(userId, shotId, provider, undefined, model);
+    } catch (error) {
+      if (!(error instanceof BadRequestException)) throw error;
+      const message = safeJobErrorMessage(error);
+      const job = await this.db.generationJob.create({ data: {
+        projectId, targetType: 'project', targetId: projectId, provider: provider.slice(0, 40), model: (model || 'default').slice(0, 160),
+        workflow: 'video_prompt_preflight', input: { shotId, shotStableId: shot.stableId, maxPromptChars: videoPromptCharacterLimit(provider) },
+        status: 'FAILED', error: message, estimatedCost: 0, idempotencyKey: randomUUID(), actorUserId: userId,
+      } });
+      await jobTelemetry.append(projectId, 'generation', job.id, 'FAILED', message, 0, 'error');
+      throw new BadRequestException({ message: `${message} Đã ghi lỗi vào tab Tác vụ (${job.id}).`, jobId: job.id });
+    }
+  }
   async compose(userId: string, shotId: string, selected: string, overrides?: { durationSec: number; aspectRatio?: string }, selectedModel?: string) {
     if (!['viggle','kling','seedance'].includes(selected)) throw new BadRequestException('Provider phải là viggle, kling hoặc seedance');
     const provider = selected as Provider;

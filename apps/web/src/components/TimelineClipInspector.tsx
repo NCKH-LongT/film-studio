@@ -44,7 +44,7 @@ export function TimelineClipInspector({ projectId, takeId, onApproved }: { proje
     try {
       const query = new URLSearchParams({ provider });
       if (provider === 'seedance' && model) query.set('model', model);
-      const next = await read<Pack>(`shots/${context.shotId}/production-prompt?${query}`);
+      const next = await read<Pack>(`shots/${context.shotId}/production-prompt?${query}`, { method: 'POST' });
       setPack(next); setOptions(defaults(provider, next)); setPrompt(next.prompt); setImages(next.submissionImageIds); setConfirmed(false);
     } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
     finally { setBusy(false); }

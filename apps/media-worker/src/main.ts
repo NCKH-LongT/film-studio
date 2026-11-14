@@ -8,7 +8,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
-import { jobTelemetry } from '@film/job-telemetry';
+import { jobTelemetry, safeJobErrorMessage } from '@film/job-telemetry';
 import { downloadProviderVideo, generatePaidVideo, type PaidProvider } from './video-providers';
 import type { PaidVideoOptions } from '@film/schemas';
 import { seedreamImageSource, decryptProviderCredential } from '@film/schemas';
@@ -73,7 +73,7 @@ async function generate(jobId: string) {
     await db.generationJob.update({where:{id:jobId},data:{status:'READY',result:{takeId:take.id,durationSec:duration,sha256:checksum} as Prisma.InputJsonValue,...(actualCost!==undefined?{actualCost}:{})}});
     await db.projectStatsSnapshot.updateMany({ where: { projectId: job.projectId }, data: { updatedAt: new Date(0) } });
     await log('READY','Clip đã sẵn sàng để duyệt',100);
-  } catch(error) { const changed=await db.generationJob.updateMany({where:{id:jobId,status:'PROCESSING'},data:{status:'FAILED',error:error instanceof Error?error.message:String(error)}});if(changed.count&&job.actorUserId&&job.provider!=='mock')await db.userQuota.updateMany({where:{userId:job.actorUserId,usedVideoSeconds:{gte:input.durationSec}},data:{usedVideoSeconds:{decrement:input.durationSec}}});await log('FAILED','Tạo video thất bại; xem lỗi trong chi tiết job',undefined,'error');throw error; }
+  } catch(error) { const changed=await db.generationJob.updateMany({where:{id:jobId,status:'PROCESSING'},data:{status:'FAILED',error:error instanceof Error?error.message:String(error)}});if(changed.count&&job.actorUserId&&job.provider!=='mock')await db.userQuota.updateMany({where:{userId:job.actorUserId,usedVideoSeconds:{gte:input.durationSec}},data:{usedVideoSeconds:{decrement:input.durationSec}}});await log('FAILED',safeJobErrorMessage(error),undefined,'error');throw error; }
   finally { await rm(dir,{recursive:true,force:true}); }
 }
 const pendingTakeTtlMs = 24 * 60 * 60 * 1000;

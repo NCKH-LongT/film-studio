@@ -93,7 +93,7 @@ export function ProductionVideoPromptPanel({ projectId, sceneId, shots, assets, 
     try {
       const query = new URLSearchParams({ provider });
       if (provider === 'seedance' && model) query.set('model', model);
-      const response = await fetch(`/api/studio/shots/${shotId}/production-prompt?${query}`);
+      const response = await fetch(`/api/studio/shots/${shotId}/production-prompt?${query}`, { method: 'POST' });
       const result = await readStudioJson<Package>(response);
       if (!result) throw new Error('Máy chủ chưa tạo được gói prompt video.');
       setPack(result);
