@@ -3,12 +3,13 @@ import { useCallback, useEffect, useState } from 'react';
 import { bytePlusVideoCapabilities, bytePlusVideoModels, seedanceRejectedImageIndexes, type PaidVideoOptions } from '@film/schemas';
 import { readStudioJson } from '../lib/studio-json-response';
 import { sourceLabel, type ImageProvenance } from './video-image-source';
+import { VideoAssetPicker, type VideoImageChoice } from './VideoAssetPicker';
 
 type Reference = { id: string; code: string; name: string; fileName: string; role: string; assetVersionId: string | null };
-type Asset = { id: string; logicalId: string; name: string; versions: { id: string; versionNo: number; storageKey?: string | null; metadata?: Record<string, unknown> | null }[] };
+type Asset = { id: string; logicalId: string; name: string; type: string; versions: { id: string; versionNo: number; storageKey?: string | null; metadata?: Record<string, unknown> | null }[] };
 type MapScene = { id: string; number: string; references: Reference[] };
 type ProductionMap = { episodes: { scenes: MapScene[] }[] } | null;
-type Package = { provider: string; workflow: string; prompt: string; docs: string; guidance: string; attachments: Reference[]; unresolvedReferences: string[]; firstFrameAssetVersionId: string | null; submissionImageIds: string[]; availableImageIds: string[]; imageChoices: { id: string; assetName: string; logicalId: string; type: string; versionNo: number; fileName: string }[]; imageProvenance: ImageProvenance[]; maxReferenceImages: number; durationSec: number; aspectRatio: string; providerModel: string; sourceStale: boolean; missingPrerequisites: string[]; readyForManualHandoff: boolean; automaticSubmissionAvailable: boolean; providerConfigured: boolean; paidEnabled: boolean };
+type Package = { provider: string; workflow: string; prompt: string; docs: string; guidance: string; attachments: Reference[]; unresolvedReferences: string[]; firstFrameAssetVersionId: string | null; submissionImageIds: string[]; availableImageIds: string[]; imageChoices: VideoImageChoice[]; imageProvenance: ImageProvenance[]; maxReferenceImages: number; durationSec: number; aspectRatio: string; providerModel: string; sourceStale: boolean; missingPrerequisites: string[]; readyForManualHandoff: boolean; automaticSubmissionAvailable: boolean; providerConfigured: boolean; paidEnabled: boolean };
 type Take = { id: string; status: string; createdAt: string; durationSec?: number | null };
 type Job = { id: string; status: string; stage: string | null; progress: number; error?: string | null; work?: { canResume?: boolean; provider?: string; estimatedCost?: string | null; referenceImages?: (ImageProvenance & { contentIndex: number; transferRecorded?: boolean })[] } };
 
@@ -37,19 +38,29 @@ export function ProductionVideoPromptPanel({ projectId, sceneId, shots, assets, 
   const [job, setJob] = useState<Job | null>(null);
   const [confirmed, setConfirmed] = useState(false);
   const [selectedImages, setSelectedImages] = useState<string[]>([]);
+  const [picker, setPicker] = useState<{ currentId: string | null; initialType: string } | null>(null);
   const [promptDraft, setPromptDraft] = useState('');
   const maxImages = options.provider === 'viggle' ? options.imageMode === 'references' ? 4 : 1 : pack?.maxReferenceImages || 1;
-  const addImageChoice = (id: string) => {
-    if (!id) return;
-    if (maxImages > 1 && selectedImages.length >= maxImages && !selectedImages.includes(id)) { setError(`Provider chỉ nhận tối đa ${maxImages} ảnh; bỏ chọn một ảnh trước.`); return; }
+  const chooseImage = (image: VideoImageChoice) => {
+    if (!pack?.availableImageIds.includes(image.id)) return;
+    if (picker?.currentId === null && maxImages > 1 && selectedImages.length >= maxImages) { setError(`Provider chỉ nhận tối đa ${maxImages} ảnh; đổi một ảnh đang chọn trước.`); return; }
     setError('');
     setConfirmed(false);
-    setSelectedImages(previous => maxImages === 1 ? [id] : previous.includes(id) ? previous : previous.length < maxImages ? [...previous, id] : previous);
+    setSelectedImages(previous => {
+      if (maxImages === 1) return [image.id];
+      if (previous.includes(image.id) && image.id !== picker?.currentId) return previous;
+      const index = picker?.currentId ? previous.indexOf(picker.currentId) : -1;
+      if (index >= 0) return previous.map((id, position) => position === index ? image.id : id);
+      return previous.length < maxImages ? [...previous, image.id] : previous;
+    });
+    setPicker(null);
   };
   const changeOptions = (next: PaidVideoOptions) => {
     setOptions(next); setConfirmed(false);
     if (next.provider === 'viggle' && options.provider === 'viggle' && next.imageMode !== options.imageMode && pack) {
-      setSelectedImages(next.imageMode === 'first_frame' ? [pack.firstFrameAssetVersionId || pack.availableImageIds[0]].filter((id): id is string => !!id) : pack.attachments.map(ref => ref.assetVersionId).filter((id): id is string => !!id).filter((id, index, all) => all.indexOf(id) === index).slice(0, 4));
+      setSelectedImages(next.imageMode === 'first_frame'
+        ? [selectedImages[0] || pack.firstFrameAssetVersionId || pack.availableImageIds[0]].filter((id): id is string => !!id)
+        : selectedImages.length ? selectedImages.slice(0, 4) : pack.attachments.map(ref => ref.assetVersionId).filter((id): id is string => !!id).filter((id, index, all) => all.indexOf(id) === index).slice(0, 4));
     }
     if (pack) {
       const ratio = 'aspectRatio' in next ? next.aspectRatio : pack.aspectRatio;
@@ -60,7 +71,7 @@ export function ProductionVideoPromptPanel({ projectId, sceneId, shots, assets, 
   };
   const loadTakes = useCallback(async (id: string) => { if (!id) return; const response = await fetch(`/api/studio/shots/${id}/takes`); if (response.ok) setTakes(await response.json()); }, []);
   useEffect(() => { let active = true; setPack(null); setMap(null); setMapLoaded(false); setError(''); setShotId(shots[0]?.id || ''); void fetch(`/api/studio/projects/${projectId}/production-map`).then(async response => { const data = await readStudioJson<NonNullable<ProductionMap>>(response, true); if (active) setMap(data); }).catch(cause => { if (active) setError(cause instanceof Error ? cause.message : String(cause)); }).finally(() => { if (active) setMapLoaded(true); }); return () => { active = false; }; }, [projectId, sceneId, shots[0]?.id]);
-  useEffect(() => { setTakes([]); setJob(null); setConfirmed(false); void loadTakes(shotId); }, [shotId, loadTakes]);
+  useEffect(() => { setTakes([]); setJob(null); setConfirmed(false); setPicker(null); void loadTakes(shotId); }, [shotId, loadTakes]);
   useEffect(() => { if (!shotId) return; const timer = setInterval(() => { void loadTakes(shotId); if (job && ['QUEUED','PROCESSING'].includes(job.status)) void fetch(`/api/studio/projects/${projectId}/monitor/jobs/generation/${job.id}`).then(response => response.ok ? response.json() : null).then(value => { if (value) { setJob(value); if (['FAILED','READY'].includes(value.status)) setStatus(''); } }).catch(() => {}); }, 4000); return () => clearInterval(timer); }, [shotId, projectId, job?.id, job?.status, loadTakes]);
   const scene = map?.episodes.flatMap(episode => episode.scenes).find(item => item.id === sceneId);
   const rejectedIndexes = job?.work?.provider === 'seedance' && job.error ? seedanceRejectedImageIndexes(job.error) : [];
@@ -85,6 +96,7 @@ export function ProductionVideoPromptPanel({ projectId, sceneId, shots, assets, 
       const result = await readStudioJson<Package>(response);
       if (!result) throw new Error('Máy chủ chưa tạo được gói prompt video.');
       setPack(result);
+      setPicker(null);
       setPromptDraft(result.prompt);
       setSelectedImages(result.submissionImageIds);
       setOptions(initialOptions(provider as PaidVideoOptions['provider'], result.durationSec, result.aspectRatio, result.providerModel, result.attachments.some((ref: Reference) => !!ref.assetVersionId)));
@@ -168,7 +180,32 @@ export function ProductionVideoPromptPanel({ projectId, sceneId, shots, assets, 
     {provider === 'seedance' && <p className="muted">Chỉ chọn model đã Activate trong cùng project ModelArk của API key. Seedance 1.0 Pro/Fast nhận một ảnh đầu; Seedance 2.0/2.5 nhận nhiều ảnh tham chiếu. Mọi model đều có thể kiểm duyệt nội dung.</p>}
     {pack && <div className="catalog-composed"><strong>{pack.provider === 'seedance' ? 'BYTEPLUS · SEEDANCE' : pack.provider.toUpperCase()} · {pack.workflow}</strong><p className="muted">Model đang cấu hình: {pack.providerModel || 'Chưa cấu hình'}</p><p>{pack.guidance}</p><label>Prompt chuyển động (có thể sửa trước khi gửi)<textarea rows={10} maxLength={2500} value={promptDraft} onChange={event => { setPromptDraft(event.target.value); setConfirmed(false); }} aria-label="Prompt video theo shot" /></label><div className="inline-form"><button className="outline" onClick={() => void navigator.clipboard.writeText(promptDraft).then(() => setStatus('Đã sao chép prompt.')).catch(() => setError('Không sao chép được prompt.'))}>Sao chép prompt</button><a href={pack.docs} target="_blank" rel="noopener noreferrer">Tài liệu provider ↗</a></div>
       {!!pack.unresolvedReferences.length && <p className="muted">Chưa ghim đủ ảnh theo kịch bản: {pack.unresolvedReferences.join(', ')}. Có thể chọn ảnh hiện hành khác trong thư viện; kiểm tra lại nhân vật, đạo cụ và bối cảnh trước khi gửi.</p>}
-      <div className="video-options"><h5>Ảnh gửi thật tới provider</h5><p className="muted">{options.provider === 'kling' ? 'Kling image-to-video nhận 1 ảnh làm first frame; các ảnh khác chỉ là ngữ cảnh chữ. Muốn giữ nhân vật, đạo cụ và bối cảnh cùng lúc, hãy dùng ảnh first frame đã ghép đủ các thành phần.' : options.provider === 'viggle' ? options.imageMode === 'references' ? 'Viggle nhận tối đa 4 ảnh tham chiếu, không nhận first/last frame cùng lúc.' : 'Viggle chỉ nhận first frame và last frame nếu shot đã có; ảnh khác không được tải lên.' : bytePlusVideoCapabilities(pack.providerModel)?.imageMode === 'first_frame' ? 'Seedance 1.0 chỉ nhận một ảnh đầu. Chọn ảnh có nhân vật, đạo cụ và bối cảnh cần xuất hiện trong shot.' : `Seedance nhận tối đa ${pack.maxReferenceImages} ảnh tham chiếu theo đúng thứ tự dưới đây.`}</p><label>Chọn ảnh hiện còn từ Asset Library<select aria-label="Thêm hoặc đổi ảnh cho prompt video" value="" onChange={event => addImageChoice(event.target.value)}><option value="">Chọn ảnh nhân vật, props hoặc bối cảnh</option>{pack.imageChoices.map(image => <option key={image.id} value={image.id}>{image.assetName} · {image.fileName} · v{image.versionNo}</option>)}</select></label><div className="catalog-ref-grid">{pack.availableImageIds.filter(id => selectedImages.includes(id) || pack.submissionImageIds.includes(id)).map(id => { const ref = pack.attachments.find(item => item.assetVersionId === id); const selectedIndex = selectedImages.indexOf(id); const max = options.provider === 'viggle' ? options.imageMode === 'references' ? 4 : 1 : pack.maxReferenceImages; return <label key={id}><input type={max === 1 ? 'radio' : 'checkbox'} name={max === 1 ? 'video-image' : undefined} checked={selectedIndex >= 0} onChange={event => { setConfirmed(false); setSelectedImages(previous => max === 1 ? [id] : event.target.checked ? previous.length < max ? [...previous, id] : previous : previous.filter(value => value !== id)); }} /><a href={`/api/studio/assets/versions/${id}/media`} target="_blank" rel="noopener noreferrer"><img src={`/api/studio/assets/versions/${id}/media`} alt={ref?.fileName || 'First frame'} /></a><small>{selectedIndex >= 0 ? `#${selectedIndex + 1} · ` : ''}{ref ? `${ref.role} · ${ref.fileName}` : pack.imageChoices.find(image => image.id === id) ? `${pack.imageChoices.find(image => image.id === id)!.assetName} · ${pack.imageChoices.find(image => image.id === id)!.fileName}` : 'Ảnh đã ghim trong cảnh / first frame'}</small><small className="video-image-source">{sourceLabel(pack.imageProvenance?.find(image => image.assetVersionId === id))}</small>{pack.imageProvenance?.find(image => image.assetVersionId === id && !image.isCurrent) && <small className="video-image-outdated">Phiên bản cũ; đã có ảnh mới hơn cùng tên</small>}</label>; })}</div><p role="status">Sẽ tải lên {selectedImages.length} ảnh. Có thể chọn ảnh hiện hành khác trong thư viện trước khi gửi job.</p>{provider === 'seedance' && selectedImages.some(id => pack.imageProvenance?.some(image => image.assetVersionId === id && !image.isCurrent)) && <p className="error" role="alert">Ảnh mới cùng tên đã được duyệt, nhưng cảnh/shot đang ghim phiên bản cũ. Bấm “Đồng bộ ảnh mới đã duyệt”, sau đó “Tạo gói prompt” để kiểm tra lại trước khi gửi job có phí. <button className="outline" type="button" disabled={busy} onClick={() => void resolve()}>Đồng bộ ảnh mới đã duyệt</button></p>}{provider === 'seedance' && <p className="muted">URL gốc chỉ áp dụng cho ảnh Seedream text-to-image còn hạn và có checksum khớp; ModelArk vẫn có thể từ chối khuôn mặt trong ảnh.</p>}</div>
+      <div className="video-options">
+        <div className="section-head"><div><h5>Ảnh gửi thật tới provider</h5><p className="muted">Bấm vào từng ảnh để chọn ảnh khác trong Nhân vật, Bối cảnh hoặc Props. Lựa chọn áp dụng cho job video này.</p></div><button type="button" className="outline" disabled={busy || (maxImages > 1 && selectedImages.length >= maxImages)} onClick={() => setPicker({ currentId: maxImages === 1 ? selectedImages[0] || null : null, initialType: 'CHARACTER' })}>{maxImages === 1 && selectedImages.length ? 'Chọn ảnh khác' : '＋ Thêm ảnh'}</button></div>
+        <p className="muted">{options.provider === 'kling' ? 'Kling image-to-video nhận 1 ảnh làm first frame; các ảnh khác chỉ là ngữ cảnh chữ. Muốn giữ nhân vật, đạo cụ và bối cảnh cùng lúc, hãy dùng ảnh first frame đã ghép đủ các thành phần.' : options.provider === 'viggle' ? options.imageMode === 'references' ? 'Viggle nhận tối đa 4 ảnh tham chiếu, không nhận first/last frame cùng lúc.' : 'Viggle chỉ nhận first frame và last frame nếu shot đã có; ảnh khác không được tải lên.' : bytePlusVideoCapabilities(pack.providerModel)?.imageMode === 'first_frame' ? 'Seedance 1.0 chỉ nhận một ảnh đầu. Chọn ảnh có nhân vật, đạo cụ và bối cảnh cần xuất hiện trong shot.' : 'Seedance nhận tối đa ' + pack.maxReferenceImages + ' ảnh tham chiếu theo đúng thứ tự dưới đây.'}</p>
+        <div className="video-selected-image-grid">{selectedImages.map((id, index) => {
+          const ref = pack.attachments.find(item => item.assetVersionId === id);
+          const choice = pack.imageChoices.find(item => item.id === id);
+          const asset = assets.find(item => item.versions.some(version => version.id === id));
+          const type = choice?.type || asset?.type || (ref?.role === 'background' ? 'LOCATION' : ref?.role === 'prop' ? 'PROP' : 'CHARACTER');
+          const name = choice?.fileName || ref?.fileName || String(asset?.versions.find(version => version.id === id)?.metadata?.fileName || asset?.name || 'Ảnh đã ghim');
+          const label = choice?.assetName || ref?.name || asset?.name || 'Ảnh đã duyệt';
+          const outdated = pack.imageProvenance?.find(image => image.assetVersionId === id && !image.isCurrent);
+          return <article key={id} className="video-selected-image">
+            <button type="button" className="video-selected-image-preview" disabled={busy} onClick={() => setPicker({ currentId: id, initialType: type })} aria-label={'Đổi ảnh ' + name}>
+              <img src={'/api/studio/assets/versions/' + id + '/media?size=thumb'} alt={name} loading="lazy" />
+              <strong>#{index + 1} · {label}</strong><small>{name}</small>
+            </button>
+            <small className="video-image-source">{sourceLabel(pack.imageProvenance?.find(image => image.assetVersionId === id))}</small>
+            {outdated && <small className="video-image-outdated">Phiên bản cũ; đã có ảnh mới hơn cùng tên</small>}
+            <div className="video-selected-image-actions"><button type="button" className="outline" disabled={busy} onClick={() => setPicker({ currentId: id, initialType: type })}>Đổi ảnh</button><button type="button" className="outline" disabled={busy} onClick={() => { setConfirmed(false); setSelectedImages(previous => previous.filter(value => value !== id)); }}>Gỡ</button></div>
+          </article>;
+        })}</div>
+        {!selectedImages.length && <p className="muted">Chưa chọn ảnh. Bấm Thêm ảnh để chọn ảnh đã duyệt.</p>}
+        <p role="status">Sẽ tải lên {selectedImages.length} ảnh theo thứ tự trên. Ảnh được chọn sẽ được ghi vào job cùng prompt video.</p>
+        {provider === 'seedance' && selectedImages.some(id => pack.imageProvenance?.some(image => image.assetVersionId === id && !image.isCurrent)) && <p className="error" role="alert">Ảnh mới cùng tên đã được duyệt, nhưng cảnh/shot đang ghim phiên bản cũ. Bấm “Đồng bộ ảnh mới đã duyệt”, sau đó “Tạo gói prompt” để kiểm tra lại trước khi gửi job có phí. <button className="outline" type="button" disabled={busy} onClick={() => void resolve()}>Đồng bộ ảnh mới đã duyệt</button></p>}
+        {provider === 'seedance' && <p className="muted">URL gốc chỉ áp dụng cho ảnh Seedream text-to-image còn hạn và có checksum khớp; ModelArk vẫn có thể từ chối khuôn mặt trong ảnh.</p>}
+      </div>
       {options.provider === pack.provider && <div className="video-options"><h5>Tùy chọn tạo video</h5><div className="video-option-grid">
         <label>Thời lượng (giây)<select value={options.durationSec} onChange={event => changeOptions({ ...options, durationSec: Number(event.target.value) })}>{Array.from({ length: (options.provider === 'seedance' ? bytePlusVideoCapabilities(pack.providerModel)?.maxDurationSec || 15 : 15) + 1 - (options.provider === 'viggle' ? 5 : options.provider === 'seedance' ? 4 : 3) }, (_, index) => index + (options.provider === 'viggle' ? 5 : options.provider === 'seedance' ? 4 : 3)).map(seconds => <option key={seconds} value={seconds}>{seconds} giây</option>)}</select></label>
         {options.provider === 'viggle' && <>
@@ -210,5 +247,6 @@ export function ProductionVideoPromptPanel({ projectId, sceneId, shots, assets, 
     </div>}
     {!!takes.length && <div className="video-panel"><h4>Video đã tạo cho shot</h4><p className="muted">Clip chờ duyệt chỉ lưu tạm 24 giờ. Từ chối sẽ xóa video; có thể xóa tiếp bản ghi take khỏi danh sách.</p>{takes.map(take => <div className={`take-card${take.status === 'REJECTED' ? ' no-media' : ''}`} key={take.id}>{take.status !== 'REJECTED' && <video controls preload="metadata" src={`/api/studio/takes/${take.id}/media`} />}<div><span className={`badge ${take.status.toLowerCase()}`}>{take.status}</span><small>{new Date(take.createdAt).toLocaleString()}{take.durationSec ? ` · ${take.durationSec.toFixed(1)} giây thực tế` : ''}</small>{canReview && take.status === 'PENDING' && <div className="review-actions"><button disabled={busy} onClick={() => void review(take.id, 'reject')}>Từ chối</button><button className="primary" disabled={busy} onClick={() => void review(take.id, 'approve')}>Duyệt take</button></div>}{canReview && take.status === 'REJECTED' && <button className="danger-outline" disabled={busy} onClick={() => void deleteRejected(take.id)}>Xóa take</button>}</div></div>)}</div>}
     {status && <p role="status">{status}</p>}{error && <p className="error" role="alert">{error}</p>}
+    {pack && picker && <VideoAssetPicker key={picker.currentId || 'add'} images={pack.imageChoices} currentId={picker.currentId} selectedIds={selectedImages} initialType={picker.initialType} onPick={chooseImage} onClose={() => setPicker(null)} />}
   </div>;
 }
