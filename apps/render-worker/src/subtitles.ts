@@ -1,6 +1,9 @@
 /** Keep subtitle lines inside the safe area of either video aspect ratio. */
 export function wrapSubtitle(input: string, limit: number): string {
-  const words = input.replace(/\r/g, '').trim().split(/\s+/u).filter(Boolean);
+  return input.replace(/\r/g, '').trim().split('\n').map(line => wrapLine(line, limit)).join('\n');
+}
+function wrapLine(input: string, limit: number): string {
+  const words = input.trim().split(/\s+/u).filter(Boolean);
   const lines: string[] = [];
   let line = '';
   for (const word of words) {

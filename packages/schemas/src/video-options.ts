@@ -2,6 +2,11 @@ import { z } from 'zod';
 
 const aspectRatio = z.enum(['16:9', '9:16', '1:1', '4:3', '3:4', '21:9']);
 
+/** Film Studio's editable prompt cap; provider adapters may impose a smaller cap. */
+export function videoPromptCharacterLimit(provider: string): number {
+  return provider === 'seedance' ? 4000 : 2500;
+}
+
 /** ModelArk video models with a verified image-to-video workflow in Film Studio. */
 export const bytePlusVideoModels = [
   { id: 'dreamina-seedance-2-5-260628', label: 'Seedance 2.5' },

@@ -1,2 +1,2 @@
-- xóa các asset phiên bản cũ đi, bao gồm nằm trên server, chỉ giữ lại asset phiên bản gần nhất.
-- ở shot và prompt video các ảnh asset có thể đổi ảnh asset ở các phiên bản khác.
+- chức năng dọn ảnh cũ, tôi muốn nó chỉ dọn ảnh nhân vật còn bối cảnh, props vẫn giữ vì nó không bị lỗi giống nhân vật thật.
+- chức năng tạo ảnh seedream ở các nhóm nhân vật, props, bối cảnh sẽ có thể colapse để thu gọn giao diện lại

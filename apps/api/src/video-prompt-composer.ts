@@ -24,6 +24,7 @@ export function composeShotVideoPrompt(input: {
   next?: { stableId: string; content: StoryContent } | null;
   hasFirstFrame: boolean;
   supportsAudio: boolean;
+  maxLength?: number;
 }) {
   const { shotContent, sceneContent } = input;
   const action = text(shotContent.videoPrompt) || text(shotContent.motionPrompt) || text(shotContent.description) || text(shotContent.action) || text(sceneContent.action);
@@ -48,6 +49,7 @@ export function composeShotVideoPrompt(input: {
     'REFERENCES: Keep the approved character identity, wardrobe, props, setting and screen direction consistent with the supplied images. No captions or readable text.',
   ].filter(Boolean);
   const prompt = sections.join('\n\n');
-  if (prompt.length > 2500) throw new Error(`Prompt của ${input.stableId} dài ${prompt.length} ký tự, vượt giới hạn 2500. Hãy rút gọn nội dung shot hoặc chia thành hai shot; hệ thống không cắt giữa câu hành động.`);
+  const maxLength = input.maxLength ?? 4000;
+  if (prompt.length > maxLength) throw new Error(`Prompt của ${input.stableId} dài ${prompt.length} ký tự, vượt giới hạn ${maxLength} của Film Studio. Hãy rút gọn nội dung shot hoặc chia thành hai shot; hệ thống không cắt giữa câu hành động.`);
   return prompt;
 }

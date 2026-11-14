@@ -12,4 +12,7 @@ describe('subtitle wrapping for rendered video', () => {
     const wrapped = wrapSubtitle('A'.repeat(55), 24);
     expect(wrapped.split('\n').map(line => line.length)).toEqual([24, 24, 7]);
   });
+  it('keeps intentional two-line subtitle breaks in the rendered SRT', () => {
+    expect(wrapSubtitle('Một hai ba bốn năm\nSáu bảy tám chín mười', 40)).toBe('Một hai ba bốn năm\nSáu bảy tám chín mười');
+  });
 });

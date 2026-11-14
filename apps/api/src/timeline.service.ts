@@ -67,6 +67,16 @@ export class TimelineService {
       orderBy: { createdAt: "desc" },
     });
   }
+  async scriptSubtitles(userId: string, projectId: string) {
+    await this.studio.project(userId, projectId);
+    return this.db.shot.findMany({
+      where: { scene: { episode: { projectId } }, takes: { some: { status: 'APPROVED' } } },
+      select: {
+        id: true, stableId: true, content: true,
+        scene: { select: { content: true, _count: { select: { shots: true } } } },
+      },
+    });
+  }
   async takeVersions(userId: string, projectId: string) {
     await this.studio.project(userId, projectId);
     return this.db.videoTake.findMany({ where: { shot: { scene: { episode: { projectId } } } }, include: { shot: { select: { id: true, stableId: true } } }, orderBy: { createdAt: 'desc' } });

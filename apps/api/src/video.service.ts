@@ -6,7 +6,7 @@ import { Db } from './db';
 import { StudioService } from './studio.service';
 import { ProductionVideoService } from './production-video.service';
 import { jobTelemetry } from '@film/job-telemetry';
-import { bytePlusVideoCapabilities, bytePlusVideoModels, paidVideoOptionsSchema } from '@film/schemas';
+import { bytePlusVideoCapabilities, bytePlusVideoModels, paidVideoOptionsSchema, videoPromptCharacterLimit } from '@film/schemas';
 
 @Injectable()
 export class VideoService {
@@ -35,7 +35,8 @@ export class VideoService {
       const allowed = pack.availableImageIds;
       const maximum = options?.provider === 'viggle' ? mode === 'references' ? 4 : 1 : pack.maxReferenceImages;
       if(!Array.isArray(selectedImages)||!selectedImages.length||selectedImages.length>maximum||new Set(selectedImages).size!==selectedImages.length||selectedImages.some(id=>typeof id!=='string'||!allowed.includes(id)))throw new BadRequestException(`Chọn 1–${maximum} ảnh đã ghim cho shot và đúng chế độ provider`);
-      if(typeof b.prompt!=='string'||!b.prompt.trim()||b.prompt.length>2500)throw new BadRequestException('Prompt video phải có 1–2500 ký tự');
+      const maxPromptChars = videoPromptCharacterLimit(b.provider);
+      if(typeof b.prompt!=='string'||!b.prompt.trim()||b.prompt.length>maxPromptChars)throw new BadRequestException(`Prompt video ${b.provider} phải có 1–${maxPromptChars} ký tự`);
     }
     const durationSec = options?.durationSec ?? b.durationSec!;
     const approved=await this.db.scriptVersion.findFirst({where:{episodeId:shot.scene.episodeId,status:'APPROVED'},orderBy:{versionNo:'desc'}});if(!approved)throw new BadRequestException('Approve script before video generation');
@@ -47,7 +48,7 @@ export class VideoService {
     const model=pack ? pack.providerModel : b.model!;
     const mappedImages = pack ? selectedImages.map((id,index) => { const ref=pack.attachments.find(item=>item.assetVersionId===id);const choice=pack.imageChoices.find(item=>item.id===id);return `[Image ${index+1}] ${ref ? `${ref.role} ${ref.name}, ${ref.variant}, file ${ref.fileName}`.slice(0, 150) : choice ? `${choice.type} ${choice.assetName}, file ${choice.fileName}`.slice(0, 150) : 'approved project image'}`; }).join('\n') : '';
     const annotatedPrompt = pack ? `Uploaded images in order:\n${mappedImages}\n\n${b.prompt!.trim()}` : '';
-    const paidPrompt = pack ? annotatedPrompt.length <= (b.provider === 'kling' ? 2500 : 4000) ? annotatedPrompt : b.prompt!.trim() : '';
+    const paidPrompt = pack ? annotatedPrompt.length <= videoPromptCharacterLimit(b.provider) ? annotatedPrompt : b.prompt!.trim() : '';
     const lastFrameVersionId = pack && (options?.provider==='kling'||options?.provider==='viggle'&&options.imageMode==='first_frame') && selectedImages[0]===pack.firstFrameAssetVersionId ? pack.lastFrameAssetVersionId : null;
     const input=pack ? {prompt:paidPrompt,durationSec,aspectRatio:pack.aspectRatio,options,firstFrameVersionId:options?.provider==='seedance'&&bytePlusCapabilities?.imageMode!=='first_frame'||options?.provider==='viggle'&&options.imageMode==='references'?null:selectedImages[0],lastFrameVersionId:options?.provider==='seedance'?null:lastFrameVersionId,imageVersionIds:selectedImages,scriptVersionId:approved.id} : {prompt:b.prompt,durationSec,firstFrameVersionId:first!.assetVersionId,lastFrameVersionId:last?.assetVersionId,scriptVersionId:approved.id};
     const viggleRate=options?.provider==='viggle'?({ '480p':1,'768p':1,'1080p':2,'2k':3,'4k':5 } as const)[options.resolution]:0;

@@ -4,6 +4,7 @@ import { flushSync } from 'react-dom';
 import { TimelineClipInspector } from './TimelineClipInspector';
 import { readStudioJson } from '../lib/studio-json-response';
 import { groupTakesByStoryOrder } from './timeline-take-order';
+import { buildScriptSubtitles, type ScriptSubtitleSource } from './timeline-script-subtitles';
 
 type Take = { id: string; status: string; durationSec: number; createdAt?: string; shot: { id: string; stableId: string; order?: number; scene?: { stableId: string; title: string; order?: number; episode: { number: number; title: string } }; frames?: { assetVersionId: string }[] } };
 type TimelineVersionSummary = { id: string; versionNo: number; createdAt: string; renders: { id: string; status: string }[] };
@@ -84,6 +85,7 @@ export function TimelineStudio({ projectId }: { projectId: string }) {
   const [showSharedAudio, setShowSharedAudio] = useState(false);
   const [sharedAudioQuery, setSharedAudioQuery] = useState('');
   const [audioNotice, setAudioNotice] = useState('');
+  const [subtitleNotice, setSubtitleNotice] = useState('');
   const [selectedVersionShot, setSelectedVersionShot] = useState('');
   const [takeVersions, setTakeVersions] = useState<Take[]>([]);
   const [timelineVersions, setTimelineVersions] = useState<TimelineVersionSummary[]>([]);
@@ -299,6 +301,22 @@ export function TimelineStudio({ projectId }: { projectId: string }) {
     if (total <= 0.1) return;
     const startSec = Math.max(0, Math.min(total - 0.1, toSec(timelinePlayhead, fps)));
     setSubtitles(value => [...value, { startSec, endSec: Math.min(total, startSec + 3), text: '' }]);
+  }
+  async function generateScriptSubtitles() {
+    if (!clips.length || busy) return;
+    if (subtitles.length && !window.confirm('Thay các phụ đề hiện có bằng phụ đề tạo từ kịch bản? Hãy lưu timeline trước nếu muốn giữ bản cũ.')) return;
+    setBusy(true); setError(''); setSubtitleNotice('');
+    try {
+      const response = await fetch(`/api/studio/projects/${projectId}/timeline/script-subtitles`);
+      const sources = await readStudioJson<ScriptSubtitleSource[]>(response);
+      if (!Array.isArray(sources)) throw new Error('Không đọc được lời thoại kịch bản.');
+      const result = buildScriptSubtitles(clips, takes, sources, fps);
+      if (!result.subtitles.length) throw new Error('Chưa tìm thấy lời thoại gắn rõ vào shot. Hãy thêm content.dialogue cho shot, hoặc dùng scene.dialogue nếu cảnh chỉ có một shot.');
+      if (result.subtitles.length > 200) throw new Error('Phụ đề vượt giới hạn 200 đoạn của timeline. Hãy chia timeline thành nhiều bản ngắn hơn.');
+      setSubtitles(result.subtitles);
+      setSubtitleNotice(`Đã tạo ${result.subtitles.length} đoạn phụ đề. ${result.skipped.length ? `${result.skipped.length} clip không có lời thoại gắn rõ; kiểm tra và bổ sung thủ công.` : ''} Thời điểm chưa có mốc thoại trong kịch bản là ước tính; hãy rà lại trước khi lưu và render.`);
+    } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
+    finally { setBusy(false); }
   }
   function syncAudio(atSec: number, playing: boolean) {
     const background = musicRef.current;
@@ -634,7 +652,7 @@ export function TimelineStudio({ projectId }: { projectId: string }) {
                   onEnded={event => { if (event.currentTarget === videoRef.current) advancePreview(); }}
                   onError={event => { if (event.currentTarget === videoRef.current) { stopPreview(); setError('Không tải được video take trong timeline. Kiểm tra tệp và thử lại.'); } }}
                 />
-                {subtitles.filter(item => item.startSec <= toSec(timelinePlayhead, fps) && item.endSec > toSec(timelinePlayhead, fps)).map((item, index) => <div key={index} className="timeline-preview-subtitle">{item.text}</div>)}
+                {subtitles.filter(item => item.startSec <= toSec(timelinePlayhead, fps) && item.endSec > toSec(timelinePlayhead, fps)).slice(-1).map((item, index) => <div key={index} className="timeline-preview-subtitle">{item.text}</div>)}
               </div>
               <div className="frame-controls">
                 <button onClick={() => seek(playhead - 1)}>← Frame</button>
@@ -913,6 +931,8 @@ export function TimelineStudio({ projectId }: { projectId: string }) {
         <div className="panel">
           <h3>Phụ đề</h3>
           <p className="muted">Phụ đề hiển thị trong preview và được gắn trực tiếp vào MP4; tệp SRT vẫn có thể tải riêng.</p>
+          <div className="inline-form"><button type="button" className="outline" disabled={!clips.length || busy} onClick={() => void generateScriptSubtitles()}>Tạo phụ đề từ kịch bản</button><span className="muted">Mỗi đoạn tối đa 2 dòng, mỗi dòng 4–5 từ; giữ thêm 0,2 giây sau lời thoại hoặc đến câu tiếp theo.</span></div>
+          {subtitleNotice && <p role="status" className="muted">{subtitleNotice}</p>}
           {subtitles.map((item, index) => (
             <div className="subtitle-row" key={index}>
               <input

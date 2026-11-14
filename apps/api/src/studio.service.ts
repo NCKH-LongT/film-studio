@@ -173,9 +173,9 @@ export class StudioService {
   }
   async oldAssetVersions(userId: string, projectId: string) {
     await this.project(userId, projectId, 'OWNER');
-    const versions = await this.db.assetVersion.findMany({ where: { asset: { projectId }, storageKey: { not: null } }, select: { id: true, assetId: true, versionNo: true, storageKey: true, metadata: true } });
+    const versions = await this.db.assetVersion.findMany({ where: { asset: { projectId, type: 'CHARACTER' }, storageKey: { not: null } }, select: { id: true, assetId: true, versionNo: true, storageKey: true, metadata: true } });
     const plan = oldImageVersions(versions);
-    const pendingCleanup = await this.db.auditLog.count({ where: { action: 'ASSET_MEDIA_CLEANUP_FAILED', details: { path: ['projectId'], equals: projectId } } });
+    const pendingCleanup = await this.db.auditLog.count({ where: { action: 'ASSET_MEDIA_CLEANUP_FAILED', AND: [{ details: { path: ['projectId'], equals: projectId } }, { details: { path: ['assetType'], equals: 'CHARACTER' } }] } });
     return { currentImages: plan.current.length, oldImages: plan.old.length, pendingCleanup };
   }
   private async characterSeedreamPlan(projectId: string) {
@@ -237,7 +237,7 @@ export class StudioService {
     if (confirmation !== project.name) throw new BadRequestException('Nhập đúng tên dự án để xác nhận xóa vĩnh viễn ảnh cũ');
     if (await this.db.generationJob.count({ where: { projectId, status: { in: ['QUEUED', 'PROCESSING'] } } })) throw new ConflictException('Dự án còn job tạo nội dung đang chạy; thử lại khi job kết thúc');
     if (await this.db.importBatch.count({ where: { projectId, sourceType: 'drive', status: { in: ['QUEUED', 'PROCESSING'] } } })) throw new ConflictException('Dự án còn batch Drive đang tải ảnh; thử lại khi nhập xong');
-    const versions = await this.db.assetVersion.findMany({ where: { asset: { projectId }, storageKey: { not: null } }, select: { id: true, assetId: true, versionNo: true, storageKey: true, metadata: true, sourceItemId: true } });
+    const versions = await this.db.assetVersion.findMany({ where: { asset: { projectId, type: 'CHARACTER' }, storageKey: { not: null } }, select: { id: true, assetId: true, versionNo: true, storageKey: true, metadata: true, sourceItemId: true } });
     const characterPlan = mode === 'characters' ? await this.characterSeedreamPlan(projectId) : null;
     const oldPlan = mode === 'old' ? oldImageVersions(versions) : null;
     const targets = mode === 'characters' ? characterPlan!.remove.slice(0, 20) : oldPlan!.old;
@@ -248,9 +248,9 @@ export class StudioService {
       const changed = await this.db.$transaction(async tx => {
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${projectId + ':asset-prune'}))`;
         if (await tx.generationJob.count({ where: { projectId, status: { in: ['QUEUED', 'PROCESSING'] } } }) || await tx.importBatch.count({ where: { projectId, sourceType: 'drive', status: { in: ['QUEUED', 'PROCESSING'] } } })) throw new ConflictException('Dự án có tác vụ mới đang chạy; tải lại trước khi dọn ảnh');
-        const current = await tx.assetVersion.findUnique({ where: { id: version.id }, select: { id: true, assetId: true, storageKey: true } });
+        const current = await tx.assetVersion.findUnique({ where: { id: version.id }, select: { id: true, assetId: true, storageKey: true, asset: { select: { type: true } } } });
         const target = replacement ? await tx.assetVersion.findUnique({ where: { id: replacement.id }, select: { id: true, assetId: true, storageKey: true } }) : null;
-        if (!current?.storageKey || replacement && (!target?.storageKey || current.assetId !== target.assetId)) return false;
+        if (!current?.storageKey || current.asset.type !== 'CHARACTER' || replacement && (!target?.storageKey || current.assetId !== target.assetId)) return false;
         if (mode === 'old') {
           const activeVersions = await tx.assetVersion.findMany({ where: { assetId: version.assetId, storageKey: { not: null } }, select: { id: true, assetId: true, versionNo: true, storageKey: true, metadata: true } });
           const stillOld = oldImageVersions(activeVersions).old.find(item => item.version.id === version.id);
@@ -300,10 +300,10 @@ export class StudioService {
         }
       } catch (error) {
         cleanupErrors.push(version.id);
-        await this.db.auditLog.create({ data: { workspaceId: project.workspaceId, actorId: userId, action: 'ASSET_MEDIA_CLEANUP_FAILED', targetId: version.id, details: { projectId, storageKey: version.storageKey, firebasePath, sourceItemId: version.sourceItemId, bytes, error: error instanceof Error ? error.message : String(error) } } });
+        await this.db.auditLog.create({ data: { workspaceId: project.workspaceId, actorId: userId, action: 'ASSET_MEDIA_CLEANUP_FAILED', targetId: version.id, details: { projectId, assetType: 'CHARACTER', storageKey: version.storageKey, firebasePath, sourceItemId: version.sourceItemId, bytes, error: error instanceof Error ? error.message : String(error) } } });
       }
     }
-    const pending = await this.db.auditLog.findMany({ where: { action: 'ASSET_MEDIA_CLEANUP_FAILED', details: { path: ['projectId'], equals: projectId } } });
+    const pending = await this.db.auditLog.findMany({ where: { action: 'ASSET_MEDIA_CLEANUP_FAILED', AND: [{ details: { path: ['projectId'], equals: projectId } }, { details: { path: ['assetType'], equals: 'CHARACTER' } }] } });
     for (const audit of pending) {
       const details = audit.details && typeof audit.details === 'object' && !Array.isArray(audit.details) ? audit.details as Record<string, unknown> : {};
       const key = typeof details.storageKey === 'string' ? details.storageKey : null;

@@ -1,7 +1,7 @@
 import { BadRequestException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { Db } from './db';
 import { StudioService } from './studio.service';
-import { bytePlusVideoCapabilities, bytePlusVideoModels } from '@film/schemas';
+import { bytePlusVideoCapabilities, bytePlusVideoModels, videoPromptCharacterLimit } from '@film/schemas';
 import { videoImageProvenance } from './video-image-provenance';
 import { oldImageVersions } from './asset-version-retention';
 import { composeShotVideoPrompt } from './video-prompt-composer';
@@ -80,6 +80,7 @@ export class ProductionVideoService {
         previous: previous ? { stableId: previous.stableId, content: previous.content && typeof previous.content === 'object' && !Array.isArray(previous.content) ? previous.content as Record<string, unknown> : {} } : null,
         next: next ? { stableId: next.stableId, content: next.content && typeof next.content === 'object' && !Array.isArray(next.content) ? next.content as Record<string, unknown> : {} } : null,
         hasFirstFrame: !!firstFrame, supportsAudio: bytePlusCapabilities?.supportsAudio !== false,
+        maxLength: videoPromptCharacterLimit(provider),
       });
     } catch (error) {
       throw new BadRequestException(error instanceof Error ? error.message : 'Không thể tạo prompt từ nội dung shot');
@@ -98,6 +99,6 @@ export class ProductionVideoService {
     });
     const availableImageIds = [...new Set([...imageIds, ...effectiveLinks.filter(link => link.assetVersion.storageKey).map(link => link.assetVersionId), ...(firstFrame ? [firstFrame.assetVersionId] : []), ...imageChoices.map(choice => choice.id)])];
     const imageProvenance = await videoImageProvenance(this.db, project.id, availableImageIds);
-    return { provider, ...guides[provider], projectId: project.id, sceneId: shot.sceneId, shotId, sourceStale: shot.status === 'STALE', scriptVersionId: approvedScript?.id || null, durationSec, aspectRatio, providerModel: provider === 'seedance' ? bytePlusModel : provider === 'kling' ? 'kling-3.0' : 'viggle-h3', prompt, attachments, unresolvedReferences: missingReferences, firstFrameAssetVersionId: firstFrame?.assetVersionId || null, lastFrameAssetVersionId: lastFrame?.assetVersionId || null, submissionImageIds, availableImageIds, imageChoices, imageProvenance, maxReferenceImages: provider === 'viggle' ? 4 : provider === 'seedance' ? maxSeedanceImages : 1, missingPrerequisites: [...new Set(missingPrerequisites)], readyForManualHandoff: !missingPrerequisites.length, automaticSubmissionAvailable: configured && paidEnabled && !missingPrerequisites.length, providerConfigured: configured, paidEnabled };
+    return { provider, ...guides[provider], projectId: project.id, sceneId: shot.sceneId, shotId, sourceStale: shot.status === 'STALE', scriptVersionId: approvedScript?.id || null, durationSec, aspectRatio, providerModel: provider === 'seedance' ? bytePlusModel : provider === 'kling' ? 'kling-3.0' : 'viggle-h3', prompt, maxPromptChars: videoPromptCharacterLimit(provider), attachments, unresolvedReferences: missingReferences, firstFrameAssetVersionId: firstFrame?.assetVersionId || null, lastFrameAssetVersionId: lastFrame?.assetVersionId || null, submissionImageIds, availableImageIds, imageChoices, imageProvenance, maxReferenceImages: provider === 'viggle' ? 4 : provider === 'seedance' ? maxSeedanceImages : 1, missingPrerequisites: [...new Set(missingPrerequisites)], readyForManualHandoff: !missingPrerequisites.length, automaticSubmissionAvailable: configured && paidEnabled && !missingPrerequisites.length, providerConfigured: configured, paidEnabled };
   }
 }

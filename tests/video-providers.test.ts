@@ -60,17 +60,26 @@ describe('paid video provider adapters', () => {
     vi.useFakeTimers();
     process.env.ENABLE_PAID_PROVIDERS = 'true'; process.env.BYTEPLUS_API_KEY = 'byteplus-test-key'; process.env.SEEDANCE_API_KEY = '';
     const second = Buffer.concat([image, Buffer.from('second')]);
+    const longPrompt = 'A slow continuous camera move. '.repeat(100);
     const fetchMock = vi.fn().mockResolvedValueOnce({ ok: true, json: async () => ({ id: 'bp-task' }) }).mockResolvedValueOnce({ ok: true, json: async () => ({ status: 'succeeded', content: { video_url: 'https://example.com/byteplus.mp4' } }) });
     vi.stubGlobal('fetch', fetchMock);
-    const result = generatePaidVideo({ provider: 'seedance', model: 'dreamina-seedance-2-5-260628', prompt: '[Image 1] character, [Image 2] background', durationSec: 8, aspectRatio: '9:16', options: { provider: 'seedance', durationSec: 8, resolution: '1080p', aspectRatio: '9:16', generateAudio: false, watermark: false, seed: 23 }, jobId: 'bp-job', images: [image, second], onSubmitted: async () => {}, onProgress: async () => {} });
+    const result = generatePaidVideo({ provider: 'seedance', model: 'dreamina-seedance-2-5-260628', prompt: longPrompt, durationSec: 8, aspectRatio: '9:16', options: { provider: 'seedance', durationSec: 8, resolution: '1080p', aspectRatio: '9:16', generateAudio: false, watermark: false, seed: 23 }, jobId: 'bp-job', images: [image, second], onSubmitted: async () => {}, onProgress: async () => {} });
     await vi.advanceTimersByTimeAsync(5000);
     await expect(result).resolves.toMatchObject({ providerJobId: 'bp-task', url: 'https://example.com/byteplus.mp4' });
     expect(fetchMock.mock.calls[0][1].headers.Authorization).toBe('Bearer byteplus-test-key');
     const request = JSON.parse(fetchMock.mock.calls[0][1].body);
+    expect(request.content[0].text).toBe(longPrompt);
     expect(request).toMatchObject({ model: 'dreamina-seedance-2-5-260628', duration: 8, resolution: '1080p', ratio: '9:16', generate_audio: false, omni_reference_task_type: 'reference', seed: 23 });
     expect(request.content.slice(1)).toHaveLength(2);
     expect(request.content[1].role).toBe('reference_image');
     expect(request.content[2].image_url.url).toContain(second.toString('base64'));
+  });
+
+  it('rejects Seedance prompts above Film Studio 4000 characters before a paid request', async () => {
+    process.env.ENABLE_PAID_PROVIDERS = 'true'; process.env.BYTEPLUS_API_KEY = 'test-key';
+    const fetchMock = vi.fn(); vi.stubGlobal('fetch', fetchMock);
+    await expect(generatePaidVideo({ provider: 'seedance', model: 'dreamina-seedance-2-5-260628', prompt: 'A'.repeat(4001), durationSec: 5, aspectRatio: '9:16', options: { provider: 'seedance', durationSec: 5, resolution: '720p', aspectRatio: '9:16', generateAudio: false, watermark: false }, jobId: 'long-prompt', images: [image], onSubmitted: async () => {}, onProgress: async () => {} })).rejects.toThrow(/4000/);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('keeps BytePlus fast and mini resolution limits', () => {

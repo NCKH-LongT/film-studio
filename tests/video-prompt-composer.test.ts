@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { composeShotVideoPrompt } from '../apps/api/src/video-prompt-composer';
+import { videoPromptCharacterLimit } from '../packages/schemas/src/video-options';
 
 const base = {
   stableId: 'EP01-SC02-SH01', durationSec: 9, aspectRatio: '9:16',
@@ -17,11 +18,11 @@ describe('shot video prompt', () => {
       next: { stableId: 'EP01-SC02-SH02', content: { motionPrompt: 'A tabletop close-up shows Martin’s right hand continuing from screen left to grasp the same Zippo.' } },
     });
     expect(action.length).toBeGreaterThan(560);
-    expect(prompt).toContain(action);
+    expect(prompt).toContain(action.trim());
     expect(prompt).toContain('EP01-SC02-SH02');
     expect(prompt).toContain('Martin’s right hand continuing');
     expect(prompt).not.toContain('hold a stable pose');
-    expect(prompt.length).toBeLessThanOrEqual(2500);
+    expect(prompt.length).toBeLessThanOrEqual(4000);
   });
 
   it('does not invent or distribute scene dialogue across multiple shots', () => {
@@ -33,8 +34,20 @@ describe('shot video prompt', () => {
     expect(prompt).not.toContain('This line belongs to a different shot');
   });
 
-  it('rejects an overlong prompt instead of silently cutting the shot action', () => {
-    expect(() => composeShotVideoPrompt({ ...base, shotContent: { motionPrompt: 'Open the drawer. '.repeat(170) } }))
+  it('accepts a 3000-character Film Studio prompt for Seedance without truncation', () => {
+    const action = 'Ada moves slowly across the shop. '.repeat(88);
+    const prompt = composeShotVideoPrompt({ ...base, shotContent: { motionPrompt: action }, maxLength: videoPromptCharacterLimit('seedance') });
+    expect(prompt.length).toBeGreaterThan(2500);
+    expect(prompt.length).toBeLessThanOrEqual(4000);
+    expect(prompt).toContain(action.trim());
+  });
+
+  it('keeps the smaller provider cap and rejects prompts above 4000 without truncation', () => {
+    const action = 'Open the drawer. '.repeat(170);
+    expect(() => composeShotVideoPrompt({ ...base, shotContent: { motionPrompt: action }, maxLength: videoPromptCharacterLimit('kling') }))
       .toThrow(/vượt giới hạn 2500/);
+    expect(() => composeShotVideoPrompt({ ...base, shotContent: { motionPrompt: 'Open the drawer. '.repeat(250) }, maxLength: videoPromptCharacterLimit('seedance') }))
+      .toThrow(/vượt giới hạn 4000/);
+    expect(videoPromptCharacterLimit('viggle')).toBe(2500);
   });
 });
