@@ -37,6 +37,7 @@ type Timeline = {
 @Injectable()
 export class TimelineService {
   private queue: Queue;
+  private transcriptionQueue: Queue;
   private s3 = new S3Client({
     region: "us-east-1",
     endpoint: process.env.S3_ENDPOINT || "http://localhost:43190",
@@ -55,6 +56,9 @@ export class TimelineService {
     this.queue = new Queue("film-renders", {
       connection: { host: u.hostname, port: Number(u.port || 6379) },
     });
+    this.transcriptionQueue = new Queue("film-transcriptions", {
+      connection: { host: u.hostname, port: Number(u.port || 6379) },
+    });
   }
   async takes(userId: string, projectId: string) {
     await this.studio.project(userId, projectId);
@@ -67,15 +71,37 @@ export class TimelineService {
       orderBy: { createdAt: "desc" },
     });
   }
-  async scriptSubtitles(userId: string, projectId: string) {
+  async transcribeAudio(userId: string, projectId: string, body: { clips?: Clip[] }) {
+    await this.studio.project(userId, projectId, 'EDITOR');
+    const clips = body?.clips;
+    if (!Array.isArray(clips) || !clips.length || clips.length > 100) throw new BadRequestException('Timeline cần có 1–100 clip');
+    const takeIds = [...new Set(clips.map(clip => clip?.takeId))];
+    if (takeIds.some(id => typeof id !== 'string')) throw new BadRequestException('Take không hợp lệ');
+    const takes = await this.db.videoTake.findMany({ where: { id: { in: takeIds }, status: 'APPROVED', shot: { scene: { episode: { projectId } } } }, select: { id: true, durationSec: true } });
+    const byId = new Map(takes.map(take => [take.id, take]));
+    let total = 0;
+    for (const clip of clips) {
+      const duration = byId.get(clip.takeId)?.durationSec;
+      if (duration == null || !Number.isFinite(clip.trimStartSec) || clip.trimStartSec < 0 || !Number.isFinite(clip.durationSec) || clip.durationSec <= 0 || clip.trimStartSec + clip.durationSec > duration + 0.05 || clip.muted !== undefined && typeof clip.muted !== 'boolean' || clip.volume !== undefined && (!Number.isFinite(clip.volume) || clip.volume < 0 || clip.volume > 2)) throw new BadRequestException('Clip phải dùng take đã duyệt và nằm trong thời lượng video');
+      total += clip.durationSec;
+    }
+    if (total > 300) throw new BadRequestException('Timeline tối đa 300 giây');
+    const input = { clips: clips.map(({ takeId, trimStartSec, durationSec, volume, muted }) => ({ takeId, trimStartSec, durationSec, volume, muted })) };
+    const job = await this.db.generationJob.create({ data: { projectId, targetType: 'timeline', targetId: projectId, provider: 'whisper-local', model: process.env.WHISPER_MODEL || 'small', workflow: 'timeline_transcription', input, idempotencyKey: randomUUID(), actorUserId: userId, estimatedCost: 0 } });
+    try {
+      await this.transcriptionQueue.add('transcribe', { jobId: job.id }, { jobId: job.id, attempts: 2, backoff: { type: 'exponential', delay: 5000 }, removeOnComplete: 100, removeOnFail: 100 });
+      await jobTelemetry.append(projectId, 'generation', job.id, 'QUEUED', 'Đã xếp hàng nhận dạng lời thoại từ âm thanh clip', 0);
+    } catch (error) {
+      await this.db.generationJob.update({ where: { id: job.id }, data: { status: 'FAILED', error: 'Không thể xếp hàng nhận dạng âm thanh' } });
+      throw error;
+    }
+    return { id: job.id, status: job.status };
+  }
+  async transcription(userId: string, projectId: string, jobId: string) {
     await this.studio.project(userId, projectId);
-    return this.db.shot.findMany({
-      where: { scene: { episode: { projectId } }, takes: { some: { status: 'APPROVED' } } },
-      select: {
-        id: true, stableId: true, content: true,
-        scene: { select: { content: true, _count: { select: { shots: true } } } },
-      },
-    });
+    const job = await this.db.generationJob.findFirst({ where: { id: jobId, projectId, workflow: 'timeline_transcription' }, select: { id: true, status: true, error: true, result: true, input: true } });
+    if (!job) throw new NotFoundException('Không tìm thấy tác vụ phụ đề');
+    return job;
   }
   async takeVersions(userId: string, projectId: string) {
     await this.studio.project(userId, projectId);

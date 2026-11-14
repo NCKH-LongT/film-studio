@@ -205,7 +205,7 @@ rollback() {
     echo "Restored release $old_tag"
   else
     if [[ -f "$root/.pending-started" ]]; then
-      compose "$failed_tag" "$root" stop api web mcp ai-worker media-worker render-worker
+      compose "$failed_tag" "$root" stop api web mcp ai-worker media-worker render-worker whisper
     fi
     echo 'First release failed; application containers stopped'
   fi
@@ -224,6 +224,8 @@ case "$mode" in
     image="film-studio:filmstudio-ci-${BUILD_NUMBER}"
     docker image inspect "$image" >/dev/null
     docker tag "$image" "film-studio:$tag"
+    docker image inspect "film-studio-whisper:filmstudio-ci-${BUILD_NUMBER}" >/dev/null
+    docker tag "film-studio-whisper:filmstudio-ci-${BUILD_NUMBER}" "film-studio-whisper:$tag"
     trap 'rm -rf "$stage"' EXIT
     prepare_stage "$tag"
     rm -rf "$previous"
@@ -247,6 +249,7 @@ case "$mode" in
     validate_env "$root/.env"
     compose "$tag" "$root" config --quiet
     docker image inspect "film-studio:$tag" >/dev/null
+    docker image inspect "film-studio-whisper:$tag" >/dev/null
     echo "Validated release $tag"
     ;;
   start-data)
@@ -263,7 +266,7 @@ case "$mode" in
     ;;
   start-app)
     tag="$(pending_tag)"
-    compose "$tag" "$root" up -d --no-build --pull missing api web mcp ai-worker media-worker render-worker
+    compose "$tag" "$root" up -d --no-build --pull missing api web mcp ai-worker media-worker render-worker whisper
     ;;
   health-api)
     check_endpoint "$(pending_tag)" api 'http://127.0.0.1:43181/v1/health'
@@ -279,7 +282,7 @@ case "$mode" in
     tag="$(pending_tag)"
     check_endpoint "$tag" mcp 'http://127.0.0.1:43184/health'
     running="$(compose "$tag" "$root" ps --status running --services)"
-    for service in postgres redis minio api web mcp ai-worker media-worker render-worker; do
+    for service in postgres redis minio whisper api web mcp ai-worker media-worker render-worker; do
       grep -Fxq "$service" <<< "$running" || { echo "Service is not running: $service" >&2; exit 1; }
     done
     echo 'All production services are running'

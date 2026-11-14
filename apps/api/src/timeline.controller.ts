@@ -10,7 +10,8 @@ export class TimelineController {
   constructor(@Inject(StudioService) private studio:StudioService,@Inject(TimelineService) private timeline:TimelineService){}
   private user(a:string){return this.studio.actor(a).sub;}
   @Get('projects/:id/approved-takes') takes(@Headers('authorization') a:string,@Param('id') id:string){return this.timeline.takes(this.user(a),id);}
-  @Get('projects/:id/timeline/script-subtitles') scriptSubtitles(@Headers('authorization') a:string,@Param('id') id:string){return this.timeline.scriptSubtitles(this.user(a),id);}
+  @Post('projects/:id/timeline/audio-subtitles') transcribeAudio(@Headers('authorization') a:string,@Param('id') id:string,@Body() b:any){return this.timeline.transcribeAudio(this.user(a),id,b);}
+  @Get('projects/:id/timeline/audio-subtitles/:jobId') transcription(@Headers('authorization') a:string,@Param('id') id:string,@Param('jobId') jobId:string){return this.timeline.transcription(this.user(a),id,jobId);}
   @Get('projects/:id/take-versions') takeVersions(@Headers('authorization') a:string,@Param('id') id:string){return this.timeline.takeVersions(this.user(a),id);}
   @Get('projects/:id/timeline/versions') versions(@Headers('authorization') a:string,@Param('id') id:string){return this.timeline.versions(this.user(a),id);}
   @Delete('projects/:id/timeline/versions/:versionId') deleteVersion(@Headers('authorization') a:string,@Param('id') id:string,@Param('versionId') versionId:string){return this.timeline.deleteVersion(this.user(a),id,versionId);}

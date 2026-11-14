@@ -304,9 +304,8 @@ async function render(renderJobId: string) {
         { timeout: 180000 },
       );
     if (subtitleKey) {
-      const fontSize = ratio === '9:16' ? 48 : 54;
-      const margin = ratio === '9:16' ? 60 : 80;
-      await exec(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-i', audioOutput, '-vf', `subtitles=${join(dir, 'subtitles.srt')}:force_style='FontName=DejaVu Sans,FontSize=${fontSize},Outline=3,Shadow=1,Alignment=2,MarginL=${margin},MarginR=${margin},MarginV=${margin}'`, '-c:v', 'libx264', '-preset', 'fast', '-crf', '18', '-pix_fmt', 'yuv420p', '-c:a', 'copy', '-movflags', '+faststart', '-y', output], { timeout: 300000 });
+      const fontSize = ratio === '9:16' ? 10 : 12;
+      await exec(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-i', audioOutput, '-vf', `subtitles=${join(dir, 'subtitles.srt')}:force_style='FontName=DejaVu Sans,FontSize=${fontSize},Outline=1,Shadow=0,Alignment=2,MarginL=20,MarginR=20,MarginV=15'`, '-c:v', 'libx264', '-preset', 'fast', '-crf', '18', '-pix_fmt', 'yuv420p', '-c:a', 'copy', '-movflags', '+faststart', '-y', output], { timeout: 300000 });
     }
     const probe = await exec(
       ffprobe,

@@ -4,7 +4,6 @@ import { flushSync } from 'react-dom';
 import { TimelineClipInspector } from './TimelineClipInspector';
 import { readStudioJson } from '../lib/studio-json-response';
 import { groupTakesByStoryOrder } from './timeline-take-order';
-import { buildScriptSubtitles, type ScriptSubtitleSource } from './timeline-script-subtitles';
 
 type Take = { id: string; status: string; durationSec: number; createdAt?: string; shot: { id: string; stableId: string; order?: number; scene?: { stableId: string; title: string; order?: number; episode: { number: number; title: string } }; frames?: { assetVersionId: string }[] } };
 type TimelineVersionSummary = { id: string; versionNo: number; createdAt: string; renders: { id: string; status: string }[] };
@@ -86,6 +85,9 @@ export function TimelineStudio({ projectId }: { projectId: string }) {
   const [sharedAudioQuery, setSharedAudioQuery] = useState('');
   const [audioNotice, setAudioNotice] = useState('');
   const [subtitleNotice, setSubtitleNotice] = useState('');
+  const [subtitleJobId, setSubtitleJobId] = useState<string | null>(null);
+  const clipsForTranscription = useRef<Clip[]>([]);
+  clipsForTranscription.current = clips;
   const [selectedVersionShot, setSelectedVersionShot] = useState('');
   const [takeVersions, setTakeVersions] = useState<Take[]>([]);
   const [timelineVersions, setTimelineVersions] = useState<TimelineVersionSummary[]>([]);
@@ -148,6 +150,8 @@ export function TimelineStudio({ projectId }: { projectId: string }) {
     } else {
       setTimeline(null); setClips([]); setSubtitles([]); setMusic(null); setAudioClips([]); setSavedState('');
     }
+    const stored = window.localStorage.getItem(`film-transcription:${projectId}`);
+    if (stored) { setSubtitleJobId(stored); setBusy(true); setSubtitleNotice(`Đang theo dõi tác vụ nhận dạng âm thanh ${stored}.`); }
   }, [projectId, loadApprovedTakes]);
   const refreshTakes = useCallback(async () => {
     const list = await loadApprovedTakes();
@@ -302,22 +306,46 @@ export function TimelineStudio({ projectId }: { projectId: string }) {
     const startSec = Math.max(0, Math.min(total - 0.1, toSec(timelinePlayhead, fps)));
     setSubtitles(value => [...value, { startSec, endSec: Math.min(total, startSec + 3), text: '' }]);
   }
-  async function generateScriptSubtitles() {
+  async function generateAudioSubtitles() {
     if (!clips.length || busy) return;
-    if (subtitles.length && !window.confirm('Thay các phụ đề hiện có bằng phụ đề tạo từ kịch bản? Hãy lưu timeline trước nếu muốn giữ bản cũ.')) return;
+    if (subtitles.length && !window.confirm('Thay các phụ đề hiện có bằng kết quả nhận dạng từ âm thanh? Hãy lưu timeline trước nếu muốn giữ bản cũ.')) return;
     setBusy(true); setError(''); setSubtitleNotice('');
     try {
-      const response = await fetch(`/api/studio/projects/${projectId}/timeline/script-subtitles`);
-      const sources = await readStudioJson<ScriptSubtitleSource[]>(response);
-      if (!Array.isArray(sources)) throw new Error('Không đọc được lời thoại kịch bản.');
-      const result = buildScriptSubtitles(clips, takes, sources, fps);
-      if (!result.subtitles.length) throw new Error('Chưa tìm thấy lời thoại gắn rõ vào shot. Hãy thêm content.dialogue cho shot, hoặc dùng scene.dialogue nếu cảnh chỉ có một shot.');
-      if (result.subtitles.length > 200) throw new Error('Phụ đề vượt giới hạn 200 đoạn của timeline. Hãy chia timeline thành nhiều bản ngắn hơn.');
-      setSubtitles(result.subtitles);
-      setSubtitleNotice(`Đã tạo ${result.subtitles.length} đoạn phụ đề. ${result.skipped.length ? `${result.skipped.length} clip không có lời thoại gắn rõ; kiểm tra và bổ sung thủ công.` : ''} Thời điểm chưa có mốc thoại trong kịch bản là ước tính; hãy rà lại trước khi lưu và render.`);
-    } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
-    finally { setBusy(false); }
+      const response = await fetch(`/api/studio/projects/${projectId}/timeline/audio-subtitles`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ clips }) });
+      const job = await readStudioJson<{ id: string }>(response);
+      if (!job?.id) throw new Error('Không tạo được tác vụ nhận dạng âm thanh.');
+      window.localStorage.setItem(`film-transcription:${projectId}`, job.id);
+      setSubtitleJobId(job.id);
+      setSubtitleNotice(`Đang nhận dạng lời thoại từ âm thanh các take đã duyệt. Tác vụ ${job.id} có trong tab Tác vụ.`);
+    } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); setBusy(false); }
   }
+  useEffect(() => {
+    if (!subtitleJobId) return;
+    let cancelled = false, polling = false;
+    const poll = async () => {
+      if (polling || cancelled) return;
+      polling = true;
+      try {
+        const response = await fetch(`/api/studio/projects/${projectId}/timeline/audio-subtitles/${subtitleJobId}`);
+        const job = await readStudioJson<{ status: string; error?: string; result?: { subtitles?: Subtitle[]; silentClips?: number }; input?: { clips?: Clip[] } }>(response);
+        if (cancelled || !job) return;
+        if (job.status === 'READY') {
+          const compare = (items: Clip[]) => JSON.stringify(items.map(({ takeId, trimStartSec, durationSec, muted, volume }) => ({ takeId, trimStartSec, durationSec, muted, volume })));
+          if (compare(job.input?.clips || []) !== compare(clipsForTranscription.current)) throw new Error('Timeline đã thay đổi trong lúc nhận dạng. Kết quả chưa được áp dụng; hãy chạy lại để khớp vị trí clip.');
+          const result = job.result?.subtitles || [];
+          if (!result.length) throw new Error('Không tìm thấy lời thoại trong âm thanh các clip. Có thể clip không có tiếng, bị tắt tiếng hoặc Whisper chưa nhận ra lời nói.');
+          setSubtitles(result);
+          setSubtitleNotice(`Đã tạo ${result.length} đoạn phụ đề theo thời điểm lời nói trong âm thanh. ${job.result?.silentClips ? `${job.result.silentClips} clip không có lời thoại. ` : ''}Hãy xem trước, sửa nếu cần rồi lưu timeline.`);
+          window.localStorage.removeItem(`film-transcription:${projectId}`);
+          setSubtitleJobId(null); setBusy(false);
+        } else if (job.status === 'FAILED') { window.localStorage.removeItem(`film-transcription:${projectId}`); throw new Error(job.error || 'Nhận dạng âm thanh thất bại. Xem chi tiết trong tab Tác vụ.'); }
+      } catch (cause) { if (!cancelled) { setError(cause instanceof Error ? cause.message : String(cause)); window.localStorage.removeItem(`film-transcription:${projectId}`); setSubtitleJobId(null); setBusy(false); } }
+      finally { polling = false; }
+    };
+    void poll();
+    const timer = window.setInterval(() => void poll(), 3000);
+    return () => { cancelled = true; window.clearInterval(timer); };
+  }, [subtitleJobId, projectId]);
   function syncAudio(atSec: number, playing: boolean) {
     const background = musicRef.current;
     if (background) {
@@ -931,7 +959,7 @@ export function TimelineStudio({ projectId }: { projectId: string }) {
         <div className="panel">
           <h3>Phụ đề</h3>
           <p className="muted">Phụ đề hiển thị trong preview và được gắn trực tiếp vào MP4; tệp SRT vẫn có thể tải riêng.</p>
-          <div className="inline-form"><button type="button" className="outline" disabled={!clips.length || busy} onClick={() => void generateScriptSubtitles()}>Tạo phụ đề từ kịch bản</button><span className="muted">Mỗi đoạn tối đa 2 dòng, mỗi dòng 4–5 từ; giữ thêm 0,2 giây sau lời thoại hoặc đến câu tiếp theo.</span></div>
+          <div className="inline-form"><button type="button" className="outline" disabled={!clips.length || busy} onClick={() => void generateAudioSubtitles()}>{subtitleJobId ? 'Đang nhận dạng âm thanh…' : 'Tạo phụ đề từ âm thanh (Whisper)'}</button><span className="muted">Lấy lời nói và thời điểm từ âm thanh clip đã duyệt. Mỗi đoạn tối đa 2 dòng, mỗi dòng 4–5 từ; kết thúc sau lời thoại 0,2 giây hoặc khi đoạn tiếp theo bắt đầu.</span></div>
           {subtitleNotice && <p role="status" className="muted">{subtitleNotice}</p>}
           {subtitles.map((item, index) => (
             <div className="subtitle-row" key={index}>

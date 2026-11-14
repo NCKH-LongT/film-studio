@@ -23,6 +23,21 @@ services:
       MINIO_ROOT_PASSWORD: filmdevpassword
     ports: ["43190:9000", "43191:9001"]
     volumes: ["minio_data:/data"]
+  whisper:
+    profiles: ["app"]
+    image: film-studio-whisper:local
+    build:
+      context: .
+      dockerfile: apps/whisper/Dockerfile
+    environment:
+      WHISPER_MODEL: small
+    volumes: ["whisper_cache:/models"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9000/health', timeout=5).close()"]
+      interval: 15s
+      timeout: 8s
+      start_period: 10m
+      retries: 4
   api:
     profiles: ["app"]
     image: film-studio:local
@@ -82,7 +97,11 @@ services:
       DATABASE_URL: postgresql://film:film_dev_only@postgres:5432/filmstudio?schema=public
       REDIS_URL: redis://redis:6379
       S3_ENDPOINT: http://minio:9000
-    depends_on: [api]
+      WHISPER_URL: http://whisper:9000
+      WHISPER_MODEL: small
+    depends_on:
+      api: { condition: service_started }
+      whisper: { condition: service_healthy }
   render-worker:
     profiles: ["app"]
     image: film-studio:local
@@ -98,3 +117,4 @@ volumes:
   postgres_data:
   redis_data:
   minio_data:
+  whisper_cache:

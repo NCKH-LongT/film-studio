@@ -13,6 +13,7 @@ import { downloadProviderVideo, generatePaidVideo, type PaidProvider } from './v
 import type { PaidVideoOptions } from '@film/schemas';
 import { seedreamImageSource, decryptProviderCredential } from '@film/schemas';
 import { releaseProjectBytes, reserveProjectBytes } from '@film/storage-quota';
+import { subtitlesFromWords, type SpeechWord } from './audio-subtitles';
 const ffmpeg = require('ffmpeg-static') as string; const ffprobe = require('ffprobe-static').path as string;
 const exec = promisify(execFile); const db = new PrismaClient();
 const u = new URL(process.env.REDIS_URL || 'redis://localhost:43183');
@@ -130,7 +131,63 @@ async function extractLast(takeId: string) {
   } catch(error) { await log('FAILED','Không trích được frame cuối',undefined,'error');throw error; }
   finally { await rm(dir,{recursive:true,force:true}); }
 }
+type TranscriptionClip = { takeId: string; trimStartSec: number; durationSec: number; volume?: number; muted?: boolean };
+async function transcribeTimeline(jobId: string) {
+  const job = await db.generationJob.findUnique({ where: { id: jobId } });
+  if (!job || job.workflow !== 'timeline_transcription' || job.status === 'READY') return;
+  const clips = (job.input as { clips: TranscriptionClip[] }).clips;
+  const log = (stage: string, message: string, progress?: number, level: 'info' | 'error' = 'info') => jobTelemetry.append(job.projectId, 'generation', jobId, stage, message, progress, level);
+  await db.generationJob.update({ where: { id: jobId }, data: { status: 'PROCESSING', error: null } });
+  await log('PROCESSING', `Đang nhận dạng âm thanh của ${clips.length} clip`, 2);
+  const takes = await db.videoTake.findMany({ where: { id: { in: [...new Set(clips.map(clip => clip.takeId))] }, status: 'APPROVED', shot: { scene: { episode: { projectId: job.projectId } } } }, select: { id: true, storageKey: true } });
+  const byId = new Map(takes.map(take => [take.id, take.storageKey]));
+  const dir = await mkdtemp(join(tmpdir(), 'film-transcribe-'));
+  const subtitles: ReturnType<typeof subtitlesFromWords> = [];
+  let offset = 0, silentClips = 0;
+  try {
+    for (let index = 0; index < clips.length; index++) {
+      const clip = clips[index]!;
+      const storageKey = byId.get(clip.takeId);
+      if (!storageKey) throw new Error('Take đã duyệt không còn trong dự án');
+      if (clip.muted || clip.volume === 0) { offset += clip.durationSec; silentClips++; continue; }
+      const video = join(dir, `clip-${index}.mp4`), audio = join(dir, `clip-${index}.wav`);
+      await writeFile(video, await download(storageKey));
+      const audioStreams = JSON.parse((await exec(ffprobe, ['-v', 'error', '-select_streams', 'a', '-show_entries', 'stream=index', '-of', 'json', video], { timeout: 30000 })).stdout) as { streams?: unknown[] };
+      if (!audioStreams.streams?.length) { silentClips++; offset += clip.durationSec; await rm(video, { force: true }); continue; }
+      await exec(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-ss', String(clip.trimStartSec), '-i', video, '-t', String(clip.durationSec), '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', '-y', audio], { timeout: 120000 });
+      await log('TRANSCRIBING', `Clip ${index + 1}/${clips.length}: nhận dạng lời thoại`, 5 + Math.round(85 * index / clips.length));
+      const endpoint = new URL('/transcribe', process.env.WHISPER_URL || 'http://localhost:9000');
+      const response = await fetch(endpoint, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ audioBase64: (await readFile(audio)).toString('base64') }), signal: AbortSignal.timeout(10 * 60 * 1000) });
+      if (!response.ok) throw new Error(`Whisper HTTP ${response.status}`);
+      const transcript = await response.json() as { words?: SpeechWord[] };
+      if (!Array.isArray(transcript.words)) throw new Error('Whisper trả về dữ liệu không hợp lệ');
+      const words = transcript.words;
+      if (words.length) subtitles.push(...subtitlesFromWords(words, offset, clip.durationSec)); else silentClips++;
+      if (subtitles.length > 200) throw new Error('Phụ đề vượt giới hạn 200 đoạn; hãy chia timeline thành nhiều bản ngắn hơn');
+      offset += clip.durationSec;
+      await Promise.all([rm(video, { force: true }), rm(audio, { force: true })]);
+    }
+    await db.generationJob.update({ where: { id: jobId }, data: { status: 'READY', result: { subtitles, silentClips } } });
+    await log('READY', `Đã nhận dạng ${subtitles.length} đoạn phụ đề; ${silentClips} clip không có lời thoại hoặc bị tắt tiếng`, 100);
+  } catch (error) {
+    const message = safeJobErrorMessage(error);
+    await db.generationJob.update({ where: { id: jobId }, data: { status: 'FAILED', error: message } });
+    await log('FAILED', message, undefined, 'error');
+    throw error;
+  } finally { await rm(dir, { recursive: true, force: true }); }
+}
 const worker=new Worker('film-video',async job=>{if(job.name==='generate')return generate(job.data.jobId);if(job.name==='extract-last')return extractLast(job.data.takeId);},{connection:{host:u.hostname,port:Number(u.port||6379)},concurrency:2});
+const transcriptionWorker = new Worker('film-transcriptions', async job => transcribeTimeline(job.data.jobId), { connection: { host: u.hostname, port: Number(u.port || 6379) }, concurrency: 1 });
+transcriptionWorker.on('failed', (job, error) => {
+  console.error(`Transcription ${job?.id} failed: ${error.message}`);
+  if (job && job.attemptsMade < (job.opts.attempts || 1)) void (async () => {
+    const row = await db.generationJob.findUnique({ where: { id: job.data.jobId }, select: { projectId: true } });
+    if (row) {
+      await db.generationJob.update({ where: { id: job.data.jobId }, data: { status: 'QUEUED' } });
+      await jobTelemetry.append(row.projectId, 'generation', job.data.jobId, 'RETRY', `Thử nhận dạng lại lần ${job.attemptsMade + 1}/${job.opts.attempts}`, 0, 'warn');
+    }
+  })().catch(console.error);
+});
 worker.on('failed',(job,error)=>{
   console.error(`Media ${job?.id} failed: ${error.message}`);
   if(job && job.attemptsMade<(job.opts.attempts||1)) void (async()=>{
@@ -145,4 +202,4 @@ worker.on('failed',(job,error)=>{
 });console.log('Media worker ready');
 void cleanPendingTakes().catch(error => console.error('Pending take cleanup failed:', error));
 const cleanupTimer = setInterval(() => { void cleanPendingTakes().catch(error => console.error('Pending take cleanup failed:', error)); }, 60 * 60 * 1000);
-process.on('SIGINT',async()=>{clearInterval(cleanupTimer);await worker.close();await db.$disconnect();process.exit(0);});
+process.on('SIGINT',async()=>{clearInterval(cleanupTimer);await Promise.all([worker.close(), transcriptionWorker.close()]);await db.$disconnect();process.exit(0);});
