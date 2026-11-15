@@ -14,6 +14,7 @@ function service(actorRole: 'ADMIN' | 'USER') {
       update: vi.fn(async ({ where, data }: { where: { id: string }; data: { role: string } }) => ({ id: where.id, role: data.role })),
     },
     workspaceMember: { findUnique: vi.fn(async () => ({ role: 'OWNER' })) },
+    project: { findMany: vi.fn(async () => [{ id: 'film-1', name: 'Film 1' }]) },
   };
   return { db, studio: new StudioService(db as unknown as Db, {} as FirebaseStorageService, {} as StorageQuotaService, { queueAdmin: vi.fn(async () => undefined) } as unknown as NotificationService) };
 }
@@ -58,5 +59,14 @@ describe('system account roles', () => {
     const ordinary = service('USER');
     ordinary.db.workspaceMember.findUnique.mockResolvedValue(null as never);
     await expect(ordinary.studio.member('ordinary', 'another-workspace', 'VIEWER')).rejects.toMatchObject({ status: 403 });
+  });
+
+  it('limits student project details to admins and the selected user', async () => {
+    const ordinary = service('USER');
+    await expect(ordinary.studio.listUserProjects('ordinary', 'student')).rejects.toMatchObject({ status: 403 });
+    expect(ordinary.db.project.findMany).not.toHaveBeenCalled();
+    const { studio, db } = service('ADMIN');
+    await expect(studio.listUserProjects('admin', 'student')).resolves.toMatchObject([{ id: 'film-1' }]);
+    expect(db.project.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { OR: [{ createdByUserId: 'student' }, { workspace: { members: { some: { userId: 'student' } } } }] } }));
   });
 });

@@ -41,6 +41,7 @@ export class StudioController {
   @Post('bridge/devices/:id/revoke') revokeBridge(@Headers('authorization') a: string, @Param('id') id: string) { return this.studio.revokeBridge(this.user(a), id); }
   @Get('auth/me') me(@Headers('authorization') a?: string) { return this.studio.me(this.user(a)); }
   @Get('admin/users') users(@Headers('authorization') a?: string) { return this.studio.listUsers(this.user(a)); }
+  @Get('admin/users/:id/projects') userProjects(@Headers('authorization') a: string, @Param('id') id: string) { return this.studio.listUserProjects(this.user(a), id); }
   @Post('admin/users') createUser(@Headers('authorization') a: string, @Body() b: { email: string; password: string; role?: 'ADMIN' | 'USER'; workspaceId?: string; workspaceName?: string }) { return this.studio.createUser(this.user(a), b); }
   @Patch('admin/users/:id/role') setUserRole(@Headers('authorization') a: string, @Param('id') id: string, @Body() b: { role: 'ADMIN' | 'USER' }) { return this.studio.setUserRole(this.user(a), id, b?.role); }
 

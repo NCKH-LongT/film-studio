@@ -33,6 +33,16 @@ export class StudioService {
     await this.requireAdmin(userId);
     return this.db.user.findMany({ select: { id: true, email: true, role: true, createdAt: true, memberships: { select: { workspaceId: true, role: true, workspace: { select: { name: true } } } } }, orderBy: { createdAt: 'desc' } });
   }
+  async listUserProjects(actorId: string, targetId: string) {
+    await this.requireAdmin(actorId);
+    const target = await this.db.user.findUnique({ where: { id: targetId }, select: { id: true } });
+    if (!target) throw new NotFoundException('Không tìm thấy tài khoản');
+    return this.db.project.findMany({
+      where: { OR: [{ createdByUserId: targetId }, { workspace: { members: { some: { userId: targetId } } } }] },
+      orderBy: { createdAt: 'desc' },
+      select: { id: true, name: true, synopsis: true, genre: true, targetDurationMin: true, language: true, aspectRatio: true, createdAt: true, updatedAt: true, deletingAt: true, createdByUserId: true, workspace: { select: { name: true } }, _count: { select: { episodes: true, assets: true, jobs: true } } }
+    });
+  }
   async createUser(userId: string, raw: { email?: string; password?: string; role?: SystemRole; workspaceId?: string; workspaceName?: string }) {
     await this.requireAdmin(userId);
     const email = typeof raw?.email === 'string' ? raw.email.trim().toLowerCase() : '';
@@ -47,7 +57,6 @@ export class StudioService {
     else if (!workspaceName || workspaceName.length > 120) throw new BadRequestException('Cần tên workspace mới');
     try {
       const created = await this.db.user.create({ data: { email, role, passwordHash: await hash(password, 12), memberships: { create: workspaceId ? { workspaceId, role: 'EDITOR' } : { role: 'OWNER', workspace: { create: { name: workspaceName! } } } } }, select: { id: true, email: true, role: true, createdAt: true, memberships: { select: { workspaceId: true, role: true, workspace: { select: { name: true } } } } } });
-      await this.notifications.queueAdmin(`new-user:${created.id}`, `Film Studio · tài khoản mới: ${created.email} (${created.role})`).catch(console.error);
       return created;
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') throw new ConflictException('Email đã tồn tại');

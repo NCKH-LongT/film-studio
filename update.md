@@ -1,11 +1,11 @@
-- design lại giao diện hồ sơ và token để cho nó đẹp lại, nó nhảy dòng tùm lum
-- có thêm tính năng test discord
-- tại sao thanh toán thành công rồi, mà web không cập nhật giao dịch, công token lên.
-- hiện tại thanh toán thành công nó không gửi về discord có hook trong .env của tôi. kiểm tra lại
+- token còn lại sẽ nằm thêm ở trên thanh header cho user dễ xem, và có nút mua thêm token.
+- thông báo noti qua discord, discord chính chỉ thông báo cho admin biết về user nạp tiền thôi, và nên cho thêm tên user và email user, còn thông báo khác của riêng user thì nếu user có điền noti thì nó sẽ gửi sang đó.
+- ở danh sách sinh viên tôi muốn có chức năng xem chi tiết các dự án của 1 user.
+- admin có quyền cấp thêm token, hoặc thu hồi token 1 user nếu muốn.
 
 ## Trạng thái triển khai
 
-- [x] Thiết kế lại Hồ sơ & token thành các tab và bố cục responsive.
-- [x] Thêm nút thử Discord cá nhân và Discord quản trị.
-- [x] Đối soát đơn PayOS sau khi quay về web hoặc khi người dùng bấm Kiểm tra lại; cập nhật số dư và lịch sử.
-- [x] Xếp hàng thông báo Discord khi đơn được xác nhận qua webhook hoặc đối soát.
+- [x] Hiển thị số dư token và nút mua thêm trên header.
+- [x] Discord quản trị chỉ nhận thông báo nạp tiền, kèm tên và email người nạp; thông báo tác vụ gửi tới webhook cá nhân nếu người dùng cấu hình.
+- [x] Admin xem và mở chi tiết các dự án do người dùng tạo hoặc thuộc workspace của họ.
+- [x] Admin cấp hoặc thu hồi token có ghi lịch sử và kiểm tra số dư.

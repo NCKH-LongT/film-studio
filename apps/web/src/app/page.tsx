@@ -35,6 +35,8 @@ export default function Home() {
   const [imageSeed, setImageSeed] = useState<{ projectId: string; logicalId: string; name: string; type: string; prompt: string; sourceVersionId: string } | null>(null);
   const [tab, setTab] = useState<MainTab>('overview');
   const [utility, setUtility] = useState<'keys' | 'resources' | 'profile' | null>(null);
+  const [walletBalance, setWalletBalance] = useState<string | null>(null);
+  const [paymentOpenSignal, setPaymentOpenSignal] = useState(0);
   const [deleteTarget, setDeleteTarget] = useState<Project | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -53,6 +55,25 @@ export default function Home() {
     } catch { setUser(null); }
   }, []);
   useEffect(() => { void reload(); }, [reload]);
+  useEffect(() => {
+    if (!user) { setWalletBalance(null); return; }
+    if (user.role === 'ADMIN') { setWalletBalance(null); return; }
+    let active = true;
+    let version = 0;
+    const refreshWallet = async () => {
+      const requestVersion = ++version;
+      try { const data = await api<{ balance: string | null }>('me/token-balance'); if (active && requestVersion === version) setWalletBalance(data.balance); }
+      catch { /* The next focus or profile refresh can retry. */ }
+    };
+    const onWalletUpdated = (event: Event) => { version += 1; setWalletBalance((event as CustomEvent<string | null>).detail); };
+    const onVisible = () => { if (!document.hidden) void refreshWallet(); };
+    window.addEventListener('film-wallet-updated', onWalletUpdated);
+    window.addEventListener('focus', refreshWallet);
+    document.addEventListener('visibilitychange', onVisible);
+    const timer = window.setInterval(onVisible, 30000);
+    void refreshWallet();
+    return () => { active = false; window.clearInterval(timer); window.removeEventListener('film-wallet-updated', onWalletUpdated); window.removeEventListener('focus', refreshWallet); document.removeEventListener('visibilitychange', onVisible); };
+  }, [user?.id, user?.role]);
   useEffect(() => {
     const id = new URLSearchParams(window.location.search).get('project');
     if (id && projects.length && selected?.id !== id) {
@@ -140,14 +161,14 @@ export default function Home() {
       <div className="nav-label">CÀI ĐẶT</div><button className={`nav ${utility === 'profile' ? 'active' : ''}`} onClick={() => setUtility('profile')}>◉ &nbsp; Hồ sơ & token</button><button className={`nav ${utility === 'keys' ? 'active' : ''}`} onClick={() => setUtility('keys')}>⌁ &nbsp; API keys của tôi</button>{user.role === 'ADMIN' && <button className={`nav ${utility === 'resources' ? 'active' : ''}`} onClick={() => setUtility('resources')}>▤ &nbsp; Tài nguyên hệ thống</button>}
       <div className="sidebar-bottom"><span>{user.email}</span><button onClick={() => void logout()}>Sign out</button></div>
     </aside>
-    <main className="main"><header className="topbar"><div className="crumb">Workspace <span>/</span> {utility === 'profile' ? 'Hồ sơ & token' : utility === 'keys' ? 'API keys' : utility === 'resources' ? 'Tài nguyên' : selected?.name || 'Dashboard'}</div><div className="top-actions"><span className="status-dot" /> Local pilot</div></header>
+    <main className="main"><header className="topbar"><div className="crumb">Workspace <span>/</span> {utility === 'profile' ? 'Hồ sơ & token' : utility === 'keys' ? 'API keys' : utility === 'resources' ? 'Tài nguyên' : selected?.name || 'Dashboard'}</div><div className="top-actions"><span className="header-wallet" aria-live="polite">Token: <strong>{user.role === 'ADMIN' ? 'Không giới hạn' : walletBalance === null ? '…' : BigInt(walletBalance).toLocaleString('vi-VN')}</strong></span>{user.role === 'USER' && <button type="button" className="header-buy" onClick={() => { setUtility('profile'); setPaymentOpenSignal(value => value + 1); }}>Mua thêm token</button>}</div></header>
       <div className="content">
         {error && <div className="error-banner" role="alert">{error}<button onClick={() => setError('')}>Đóng</button></div>}
-        {utility === 'profile' ? <ProfilePanel /> : utility === 'keys' ? <ProviderKeysPanel /> : utility === 'resources' && user.role === 'ADMIN' ? <AdminResourcesPanel /> : !selected ? <>
+        {utility === 'profile' ? <ProfilePanel paymentOpenSignal={paymentOpenSignal} /> : utility === 'keys' ? <ProviderKeysPanel /> : utility === 'resources' && user.role === 'ADMIN' ? <AdminResourcesPanel /> : !selected ? <>
           <div className="hero"><p className="eyebrow">YOUR STUDIO</p><h1>Bring your story to life.</h1><p>Keep scripts, visual assets and approvals in one place.</p></div>
           <div className="section-head"><div><p className="eyebrow">OVERVIEW</p><h2>Projects</h2></div><span>{projects.length} dự án</span></div>
           <div className="project-grid">{projects.map(project => <div className="project-card" key={project.id}><button className="project-card-open" disabled={!!project.deletingAt} onClick={() => { setSelected(project); setTab('overview'); }}><div className="project-art">✦</div><strong>{project.name}</strong><span>{project.language.toUpperCase()} · {project.aspectRatio}</span><span className="card-link">{project.deletingAt ? 'Đang dọn dữ liệu' : 'Mở dự án →'}</span></button>{project.deletingAt && user.memberships.find(member => member.workspaceId === project.workspaceId)?.role === 'OWNER' && <button className="outline" onClick={() => setDeleteTarget(project)}>Hoàn tất xóa</button>}</div>)}<div className="new-card project-create"><span className="plus">＋</span><strong>Tạo phim mới</strong><ProjectBriefForm initial={emptyBrief} submitLabel="Tạo phim" onSubmit={createProject} /></div></div>
-          {user.role === 'ADMIN' && <AdminUsersPanel currentUserId={user.id} workspaces={user.memberships} />}
+          {user.role === 'ADMIN' && <AdminUsersPanel currentUserId={user.id} workspaces={user.memberships} onOpenProject={projectId => void run(async () => { await loadProject(projectId); setTab('overview'); setUtility(null); })} />}
         </> : <>
           <div className="project-heading"><div><p className="eyebrow">FILM PROJECT</p><h1>{selected.name}</h1><p className="muted">{selected.genre || 'Chưa chọn thể loại'} · {selected.targetDurationMin} phút · {selected.language.toUpperCase()} · {selected.aspectRatio} · {selected.episodes?.length || 0} tập</p></div><div className="heading-actions"><button className="outline" onClick={() => void loadProject(selected.id)}>Tải lại</button>{role === 'OWNER' && <button className="danger-outline" onClick={() => setDeleteTarget(selected)}>Xóa dự án</button>}</div></div>
           <div className="tabs" role="group" aria-label="Chức năng dự án">

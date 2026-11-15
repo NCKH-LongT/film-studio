@@ -39,6 +39,10 @@ export class TokenBillingService {
     ]);
     return { user: { id: user.id, email: user.email, role: user.role, displayName: user.displayName, createdAt: user.createdAt, discordConfigured: !!user.discordWebhookEncrypted }, wallet: { balance: user.role === 'ADMIN' ? null : String(wallet?.balance || 0), spent: String(wallet?.spent || 0), unlimited: user.role === 'ADMIN' }, entries: entries.map(entry => ({ ...entry, delta: String(entry.delta) })), purchases: purchases.map(purchase => ({ ...purchase, orderCode: String(purchase.orderCode) })), pricing, usage, usageSummary };
   }
+  async balance(userId: string) {
+    const user = await this.db.user.findUniqueOrThrow({ where: { id: userId }, select: { role: true, wallet: { select: { balance: true } } } });
+    return { balance: user.role === 'ADMIN' ? null : String(user.wallet?.balance || 0) };
+  }
   async updateProfile(userId: string, body: { displayName?: string; discordWebhookUrl?: string | null }) {
     const data: { displayName?: string; discordWebhookEncrypted?: string | null } = {};
     if (body.displayName !== undefined) {
@@ -61,14 +65,14 @@ export class TokenBillingService {
   async adminSummary(actorId: string) {
     const actor = await this.db.user.findUnique({ where: { id: actorId }, select: { role: true } });
     if (actor?.role !== 'ADMIN') throw new ForbiddenException();
-    const [users, purchases, usage, grants] = await Promise.all([
+    const [users, purchases, usage, adjustments] = await Promise.all([
       this.db.user.findMany({ select: { id: true, email: true, role: true, wallet: { select: { balance: true, spent: true } } }, orderBy: { createdAt: 'desc' } }),
       this.db.tokenPurchase.findMany({ orderBy: { createdAt: 'desc' }, take: 50, include: { user: { select: { email: true } } } }),
       this.db.generationJob.groupBy({ by: ['actorUserId'], where: { actorUserId: { not: null }, provider: { in: ['byteplus', 'seedance'] }, workflow: { in: ['asset_image', 'provider_image_to_video'] }, status: { in: ['READY', 'REVIEW', 'APPROVED'] } }, _sum: { meteredTokens: true, billedTokens: true } }),
-      this.db.tokenLedger.findMany({ where: { kind: 'ADMIN_GRANT' }, orderBy: { createdAt: 'desc' }, take: 50, select: { id: true, delta: true, note: true, createdAt: true, user: { select: { email: true } } } })
+      this.db.tokenLedger.findMany({ where: { kind: { in: ['ADMIN_GRANT', 'ADMIN_REVOKE'] } }, orderBy: { createdAt: 'desc' }, take: 50, select: { id: true, kind: true, delta: true, note: true, createdAt: true, user: { select: { email: true } } } })
     ]);
     const usageByUser = new Map(usage.map(row => [row.actorUserId, row._sum]));
-    return { users: users.map(user => ({ ...user, wallet: { balance: String(user.wallet?.balance || 0), spent: String(user.wallet?.spent || 0) }, usage: usageByUser.get(user.id) || { meteredTokens: 0, billedTokens: 0 } })), purchases: purchases.map(p => ({ id: p.id, orderCode: String(p.orderCode), email: p.user.email, tokens: p.tokens, amountVnd: p.amountVnd, status: p.status, createdAt: p.createdAt })), grants: grants.map(grant => ({ id: grant.id, email: grant.user.email, tokens: String(grant.delta), note: grant.note, createdAt: grant.createdAt })) };
+    return { users: users.map(user => ({ ...user, wallet: { balance: String(user.wallet?.balance || 0), spent: String(user.wallet?.spent || 0) }, usage: usageByUser.get(user.id) || { meteredTokens: 0, billedTokens: 0 } })), purchases: purchases.map(p => ({ id: p.id, orderCode: String(p.orderCode), email: p.user.email, tokens: p.tokens, amountVnd: p.amountVnd, status: p.status, createdAt: p.createdAt })), adjustments: adjustments.map(entry => ({ id: entry.id, kind: entry.kind, email: entry.user.email, tokens: String(entry.delta), note: entry.note, createdAt: entry.createdAt })) };
   }
   async grant(actorId: string, userId: string, body: { tokens?: number; reason?: string; requestId?: string }) {
     const actor = await this.db.user.findUnique({ where: { id: actorId }, select: { role: true, email: true } });
@@ -93,6 +97,34 @@ export class TokenBillingService {
       if ((error as { code?: string }).code !== 'P2002') throw error;
       const entry = await this.db.tokenLedger.findUnique({ where: { reference } });
       if (!entry || entry.userId !== userId || entry.delta !== BigInt(tokens) || entry.note !== note) throw new ConflictException('Mã yêu cầu đã được dùng cho lần cấp token khác');
+      const wallet = await this.db.tokenWallet.findUnique({ where: { userId } });
+      return { id: entry.id, balance: String(wallet?.balance || 0), tokens, alreadyApplied: true };
+    }
+  }
+  async revoke(actorId: string, userId: string, body: { tokens?: number; reason?: string; requestId?: string }) {
+    const actor = await this.db.user.findUnique({ where: { id: actorId }, select: { role: true, email: true } });
+    if (actor?.role !== 'ADMIN') throw new ForbiddenException('Chỉ admin được thu hồi token');
+    const tokens = body?.tokens;
+    if (!Number.isSafeInteger(tokens) || !tokens || tokens < 1 || tokens > 10000000) throw new BadRequestException('Số token thu hồi phải là số nguyên từ 1 đến 10 triệu');
+    if (typeof body?.requestId !== 'string' || !/^[a-f\d]{8}-[a-f\d]{4}-[1-8][a-f\d]{3}-[89ab][a-f\d]{3}-[a-f\d]{12}$/i.test(body.requestId)) throw new BadRequestException('Mã yêu cầu thu hồi token không hợp lệ');
+    if (body?.reason !== undefined && (typeof body.reason !== 'string' || body.reason.trim().length > 200)) throw new BadRequestException('Ghi chú tối đa 200 ký tự');
+    const target = await this.db.user.findUnique({ where: { id: userId }, select: { role: true } });
+    if (!target) throw new BadRequestException('Không tìm thấy người dùng');
+    if (target.role !== 'USER') throw new BadRequestException('Không thể thu hồi token của admin');
+    const reference = `admin-revoke:${actorId}:${body.requestId}`;
+    const note = `Admin ${actor.email} thu hồi token${body?.reason?.trim() ? `: ${body.reason.trim()}` : ''}`;
+    try {
+      return await this.db.$transaction(async tx => {
+        const entry = await tx.tokenLedger.create({ data: { userId, reference, kind: 'ADMIN_REVOKE', delta: -BigInt(tokens), note } });
+        const claimed = await tx.tokenWallet.updateMany({ where: { userId, balance: { gte: BigInt(tokens) } }, data: { balance: { decrement: tokens } } });
+        if (!claimed.count) throw new ConflictException('Số dư token không đủ để thu hồi');
+        const wallet = await tx.tokenWallet.findUniqueOrThrow({ where: { userId }, select: { balance: true } });
+        return { id: entry.id, balance: String(wallet.balance), tokens, alreadyApplied: false };
+      });
+    } catch (error) {
+      if ((error as { code?: string }).code !== 'P2002') throw error;
+      const entry = await this.db.tokenLedger.findUnique({ where: { reference } });
+      if (!entry || entry.userId !== userId || entry.delta !== -BigInt(tokens) || entry.note !== note) throw new ConflictException('Mã yêu cầu đã được dùng cho lần thu hồi token khác');
       const wallet = await this.db.tokenWallet.findUnique({ where: { userId } });
       return { id: entry.id, balance: String(wallet?.balance || 0), tokens, alreadyApplied: true };
     }
@@ -147,16 +179,16 @@ export class TokenBillingService {
   private async creditPurchase(orderCode: bigint, amountVnd: number, expectedUserId?: string) {
     const result = await this.db.$transaction(async tx => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${String(orderCode) + ':payos'}))`;
-      const purchase = await tx.tokenPurchase.findUnique({ where: { orderCode } });
+      const purchase = await tx.tokenPurchase.findUnique({ where: { orderCode }, include: { user: { select: { displayName: true, email: true } } } });
       if (!purchase || purchase.amountVnd !== amountVnd || (expectedUserId && purchase.userId !== expectedUserId)) throw new ForbiddenException('Đơn hàng hoặc số tiền không khớp');
-      if (purchase.status === 'PAID') return { userId: purchase.userId, tokens: purchase.tokens, amountVnd, credited: false };
+      if (purchase.status === 'PAID') return { userId: purchase.userId, buyer: purchase.user, tokens: purchase.tokens, amountVnd, credited: false };
       if (!['PENDING', 'LINK_ERROR'].includes(purchase.status)) throw new ConflictException('Đơn hàng không còn chờ thanh toán');
       await tx.tokenPurchase.update({ where: { id: purchase.id }, data: { status: 'PAID', paidAt: new Date() } });
       await tx.tokenWallet.upsert({ where: { userId: purchase.userId }, create: { userId: purchase.userId, balance: purchase.tokens }, update: { balance: { increment: purchase.tokens } } });
       await tx.tokenLedger.create({ data: { userId: purchase.userId, reference: `payos:${orderCode}`, kind: 'PURCHASE', delta: BigInt(purchase.tokens), note: `PayOS ${orderCode}` } });
-      return { userId: purchase.userId, tokens: purchase.tokens, amountVnd, credited: true };
+      return { userId: purchase.userId, buyer: purchase.user, tokens: purchase.tokens, amountVnd, credited: true };
     });
-    await this.notifications.queueAdmin(`purchase:${orderCode}`, `Film Studio · PayOS nhận ${result.amountVnd.toLocaleString('vi-VN')} VND, cộng ${result.tokens.toLocaleString('vi-VN')} token cho user ${result.userId}.`).catch(console.error);
+    await this.notifications.queueAdmin(`purchase:${orderCode}`, `Film Studio · PayOS nhận ${result.amountVnd.toLocaleString('vi-VN')} VND, cộng ${result.tokens.toLocaleString('vi-VN')} token.\nNgười nạp: ${result.buyer.displayName.trim() || 'Chưa đặt tên'}\nEmail: ${result.buyer.email}`).catch(console.error);
     return result;
   }
   async syncPurchase(userId: string, orderCodeText: string) {

@@ -19,6 +19,7 @@ export class NotificationService implements OnModuleInit, OnModuleDestroy {
   }
   onModuleDestroy() { if (this.timer) clearInterval(this.timer); }
   async queueAdmin(eventKey: string, content: string) {
+    if (!eventKey.startsWith('purchase:')) return;
     if (!validDiscordUrl(process.env.DISCORD_ADMIN_WEBHOOK_URL)) return;
     await this.db.notificationDelivery.upsert({ where: { eventKey: `admin:${eventKey}` }, create: { eventKey: `admin:${eventKey}`, content: content.slice(0, 1800) }, update: {} });
   }
@@ -61,12 +62,10 @@ export class NotificationService implements OnModuleInit, OnModuleDestroy {
       if ((job.input as { albumJobId?: string } | null)?.albumJobId) continue;
       const content = `Film Studio · ${job.status === 'READY' ? 'đã xong' : 'thất bại'}: ${job.workflow} (${job.provider})\nPhim: ${job.project.name}\nTác vụ: ${job.id}`;
       if (job.actorUserId) await this.queueUser(job.actorUserId, `job:${job.id}:${job.status}`, content);
-      await this.queueAdmin(`job:${job.id}:${job.status}`, content);
     }
     for (const render of renders) {
       const content = `Film Studio · render ${render.status === 'READY' ? 'đã xong' : 'thất bại'}\nPhim: ${render.project.name}\nTác vụ: ${render.id}`;
       if (render.actorUserId) await this.queueUser(render.actorUserId, `render:${render.id}:${render.status}`, content);
-      await this.queueAdmin(`render:${render.id}:${render.status}`, content);
     }
     await this.db.systemResourceScan.update({ where: { id: 'discord-notifications-cursor' }, data: { data: { last: scanUntil.toISOString() } } });
   }
@@ -75,6 +74,10 @@ export class NotificationService implements OnModuleInit, OnModuleDestroy {
     for (const item of pending) {
       const claimed = await this.db.notificationDelivery.updateMany({ where: { id: item.id, status: item.status, updatedAt: item.updatedAt }, data: { status: 'SENDING', attempts: { increment: 1 } } });
       if (!claimed.count) continue;
+      if (!item.recipientUserId && !item.eventKey.startsWith('admin:purchase:')) {
+        await this.db.notificationDelivery.update({ where: { id: item.id }, data: { status: 'CANCELLED' } });
+        continue;
+      }
       let target = validDiscordUrl(process.env.DISCORD_ADMIN_WEBHOOK_URL);
       if (item.recipientUserId) {
         const user = await this.db.user.findUnique({ where: { id: item.recipientUserId }, select: { discordWebhookEncrypted: true } });
