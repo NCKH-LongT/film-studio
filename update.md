@@ -1,14 +1,11 @@
-- tôi muốn ở chức năng timeline có thể chọn 1 hoặc nhiều video, audio, phụ đề để có thể bấm nút delete xóa hết toàn bộ những cái đã chọn, hoặc bấm nút delete.
-- những video đã render có nút delete để xóa db và file vật lý.
-- timeline mỗi lần bấm nút xóa clip, hoặc chọn clip nó load lại giựt màn hình nhiều quá có cách nào hạn chế load lại hoặc render lại không, tôi muốn các chức năng giao diện timeline khi sử dụng không reload hoặc render lại tranh giựt giựt
-- phần lấy take đã duyệt đưa vào timeline, tôi muốn có checkbox chọn hàng loạt, và có nút chọn tất cả để đưa vô 1 lần.
-- phần whisper, tôi thấy nó dịch vẫn chưa tốt lắm, nên tôi muốn whisper sẽ đối chiếu lời thoại trong kịch bản để sửa lại, chỉ cần whisper biết vị trí người nói là đc.
-- chỉnh subtitle nhỏ lại hơn 1 tí, để chứa nhiều hơn 3 chữ nữa.
-- tôi muốn có thông kê số token đã dùng cho seedream, seedance cho từng ảnh, video mà user làm, ngoài ra thống kê số lượng token cho user và admin thấy.
-- tích hợp chức năng thanh toán payos để mua token, admin có thể cấu hình số tiền mua trên 1k token là bao nhiêu tiền.
-- admin được dùng frêe không giới hạn token.
-- admin có thể xem được các video mà user đã làm như user bình thường.
-- có trang quản lý profile cho user, lưu thông tin, giao dịch, số lượng token.
-- ở tác vụ, phần chi tiết job nêú là tạo video nên đưa thông tin bộ nào, phim nào, tập nào, shot nào để user dễ quản lý theo dõi.
-- có chức năng thông báo cho admin, user khi job làm xong qua discord , thông báo có user mới giao dịch mới cho admin nắm.
-- gắn captcha cloudflare vào
+- design lại giao diện hồ sơ và token để cho nó đẹp lại, nó nhảy dòng tùm lum
+- có thêm tính năng test discord
+- tại sao thanh toán thành công rồi, mà web không cập nhật giao dịch, công token lên.
+- hiện tại thanh toán thành công nó không gửi về discord có hook trong .env của tôi. kiểm tra lại
+
+## Trạng thái triển khai
+
+- [x] Thiết kế lại Hồ sơ & token thành các tab và bố cục responsive.
+- [x] Thêm nút thử Discord cá nhân và Discord quản trị.
+- [x] Đối soát đơn PayOS sau khi quay về web hoặc khi người dùng bấm Kiểm tra lại; cập nhật số dư và lịch sử.
+- [x] Xếp hàng thông báo Discord khi đơn được xác nhận qua webhook hoặc đối soát.

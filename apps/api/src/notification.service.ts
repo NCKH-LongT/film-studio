@@ -1,4 +1,4 @@
-import { Inject, Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Inject, Injectable, OnModuleDestroy, OnModuleInit, ServiceUnavailableException } from '@nestjs/common';
 import { decryptProviderCredential } from '@film/schemas';
 import { Db } from './db';
 
@@ -21,6 +21,23 @@ export class NotificationService implements OnModuleInit, OnModuleDestroy {
   async queueAdmin(eventKey: string, content: string) {
     if (!validDiscordUrl(process.env.DISCORD_ADMIN_WEBHOOK_URL)) return;
     await this.db.notificationDelivery.upsert({ where: { eventKey: `admin:${eventKey}` }, create: { eventKey: `admin:${eventKey}`, content: content.slice(0, 1800) }, update: {} });
+  }
+  async testWebhook(userId: string, target: 'admin' | 'personal') {
+    const user = await this.db.user.findUnique({ where: { id: userId }, select: { role: true, email: true, discordWebhookEncrypted: true } });
+    if (!user) throw new ForbiddenException('Tài khoản không tồn tại');
+    if (target === 'admin' && user.role !== 'ADMIN') throw new ForbiddenException('Chỉ admin được kiểm tra webhook quản trị');
+    let url: string | null = null;
+    if (target === 'admin') url = validDiscordUrl(process.env.DISCORD_ADMIN_WEBHOOK_URL);
+    else if (user.discordWebhookEncrypted) {
+      try { url = validDiscordUrl(decryptProviderCredential(user.discordWebhookEncrypted)); }
+      catch { /* The saved credential is invalid or cannot be decrypted. */ }
+    }
+    if (!url) throw new BadRequestException(target === 'admin' ? 'DISCORD_ADMIN_WEBHOOK_URL chưa được cấu hình hợp lệ trên API server' : 'Webhook Discord cá nhân chưa được cấu hình hợp lệ');
+    try {
+      const response = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ content: `Film Studio · kiểm tra thông báo ${target === 'admin' ? 'quản trị' : 'cá nhân'} cho ${user.email}.`, allowed_mentions: { parse: [] } }), signal: AbortSignal.timeout(10000) });
+      if (!response.ok) throw new Error(`Discord HTTP ${response.status}`);
+      return { ok: true };
+    } catch (error) { throw new ServiceUnavailableException(error instanceof Error ? error.message : 'Không gửi được Discord'); }
   }
   private async queueUser(userId: string, eventKey: string, content: string) {
     const user = await this.db.user.findUnique({ where: { id: userId }, select: { discordWebhookEncrypted: true } });

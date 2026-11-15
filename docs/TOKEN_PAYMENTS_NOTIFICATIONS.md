@@ -18,15 +18,21 @@ TURNSTILE_SITE_KEY=
 TURNSTILE_SECRET_KEY=
 ```
 
-Trong PayOS, cấu hình webhook URL `https://ai-film.tiemnet.fun/api/payments/payos/webhook`. URL thanh toán trả về và URL hủy dùng `FRONTEND_URL`; trên production phải đặt `FRONTEND_URL=https://ai-film.tiemnet.fun`. Webhook xác thực chữ ký HMAC, so khớp đơn hàng và số tiền, rồi cộng token một lần duy nhất. PayOS có thể gửi một giao dịch mẫu `orderCode=123`, `amount=3000` khi xác nhận webhook; hệ thống trả thành công nhưng không cộng token cho giao dịch mẫu đó. Không dùng redirect trình duyệt làm bằng chứng thanh toán. PayOS không cung cấp sandbox riêng; kiểm thử tự động dùng response giả lập và chữ ký thử nghiệm, không gọi API có phí.
+Trong PayOS, cấu hình webhook URL `https://ai-film.tiemnet.fun/api/payments/payos/webhook`. URL thanh toán trả về và URL hủy dùng `FRONTEND_URL`; trên production phải đặt `FRONTEND_URL=https://ai-film.tiemnet.fun`. Webhook xác thực chữ ký HMAC, so khớp đơn hàng và số tiền, rồi cộng token một lần duy nhất. PayOS có thể gửi một giao dịch mẫu `orderCode=123`, `amount=3000` khi xác nhận webhook; hệ thống trả thành công nhưng không cộng token cho giao dịch mẫu đó. Không dùng redirect trình duyệt làm bằng chứng thanh toán. Kiểm thử tự động dùng response giả lập và chữ ký thử nghiệm, không gọi API có phí.
+
+Sau khi PayOS chuyển về web, tab **Thanh toán** tự đối soát mã đơn trên server với API PayOS, tải lại số dư và lịch sử. Nếu webhook đến chậm, web thử lại trong khoảng 30 giây. Với đơn cũ còn `PENDING`, người dùng bấm **Kiểm tra lại**; server chỉ cộng token khi PayOS trả `PAID`, đúng mã đơn, đúng số tiền và đã nhận đủ tiền. Webhook và bước đối soát dùng cùng một giao dịch idempotent nên không cộng hai lần. Nếu trạng thái vẫn chờ, kiểm tra webhook URL đã lưu trong kênh PayOS, log của container `web`/`api` và khả năng truy cập `https://ai-film.tiemnet.fun/api/payments/payos/webhook` từ bên ngoài.
 
 Trong Cloudflare Turnstile, tạo site key và secret key cho hostname `ai-film.tiemnet.fun`. Khi đã đặt đủ khóa ở cả API, Web và MCP container, đổi `CAPTCHA_ENABLED=true` và deploy lại. Form web và form OAuth MCP đều yêu cầu Turnstile; API kiểm tra token bằng Siteverify và kiểm tra hostname. Nếu mới có một phần khóa, giữ `CAPTCHA_ENABLED=false` đến khi cấu hình đủ, nếu không đăng nhập sẽ bị chặn.
 
 `DISCORD_ADMIN_WEBHOOK_URL` là webhook kênh quản trị. Người dùng có thể đặt webhook riêng ở **Hồ sơ & token**; URL được mã hóa trong database và không trả lại qua API. Hệ thống gửi thông báo cho admin khi có tài khoản mới hoặc PayOS cộng token, và gửi cho admin cùng người dùng khi job tạo nội dung hoặc render hoàn tất/thất bại. Thông báo nằm trong database để thử lại tối đa 5 lần. Không gửi URL webhook hoặc khóa vào nội dung thông báo.
 
+Trong **Hồ sơ & token → Quản trị**, admin bấm **Gửi tin nhắn thử** để kiểm tra webhook từ container API tới Discord. Trong **Tổng quan**, người dùng đã lưu webhook cá nhân có nút **Thử Discord**. API trả lỗi cụ thể nếu chưa có URL hợp lệ hoặc Discord từ chối request. Thông báo thanh toán chỉ được xếp hàng sau khi đơn được ghi nhận `PAID`; bước đối soát cũng xếp hàng thông báo nếu webhook PayOS bị lỡ.
+
 ## Giá và cách trừ token
 
 Admin mở **Hồ sơ & token → Quản trị token**, đặt VND cho 1.000 token, token cho mỗi ảnh Seedream, token cho mỗi giây Seedance. Giá 0 nghĩa là chưa thu token cho loại đó. User mua bội số 1.000 token qua PayOS. Token Film Studio là đơn vị ví nội bộ; `providerUsage` trong chi tiết job là số liệu provider trả về nếu có, không phải số token ví.
+
+Admin có thể mở **Hồ sơ & token → Cấp token cho người dùng**, chọn tài khoản USER, nhập 1 đến 10 triệu token và ghi chú rồi bấm **Cấp token**. Số dư tăng ngay, người nhận thấy dòng `ADMIN_GRANT` trong lịch sử giao dịch, còn admin thấy danh sách các lần cấp gần đây. API `POST /v1/admin/users/:id/tokens` chỉ cho ADMIN gọi; mỗi lần gửi có `requestId` UUID để thử lại sau lỗi mạng mà không cộng hai lần. Chức năng này cấp token nội bộ, không tạo đơn PayOS.
 
 - Ảnh Seedream đơn lẻ: trừ khi nhận job, hoàn nếu job lỗi trước khi tạo ảnh thành công.
 - Bộ ảnh Seedream: mỗi ảnh con được trừ ngay trước khi gọi provider; ảnh lỗi được hoàn, ảnh đã tạo thành công giữ nguyên phí. Chạy lại album chỉ tạo và tính phí các ảnh chưa thành công.
@@ -51,6 +57,6 @@ corepack pnpm typecheck
 corepack pnpm build
 ```
 
-`test:billing` tạo user/đơn tạm trong PostgreSQL local rồi tự xóa, giả lập PayOS và kiểm tra trừ/hoàn, admin miễn phí, chữ ký, số tiền, webhook lặp. Nó không gọi PayOS thật.
+`test:billing` tạo user/đơn tạm trong PostgreSQL local rồi tự xóa, giả lập PayOS và kiểm tra trừ/hoàn, admin miễn phí, cấp token và thử lại không cộng trùng, chữ ký, số tiền, webhook lặp, đối soát đơn và gửi thử Discord. Nó không gọi PayOS hoặc Discord thật.
 
 Tài liệu đối chiếu: [PayOS API](https://payos.vn/docs/api/), [chữ ký webhook PayOS](https://payos.vn/docs/tich-hop-webhook/kiem-tra-du-lieu-voi-signature/), [Cloudflare Siteverify](https://developers.cloudflare.com/turnstile/get-started/server-side-validation/), [Discord webhooks](https://discord.com/safety/using-webhooks-and-embeds).

@@ -61,13 +61,41 @@ export class TokenBillingService {
   async adminSummary(actorId: string) {
     const actor = await this.db.user.findUnique({ where: { id: actorId }, select: { role: true } });
     if (actor?.role !== 'ADMIN') throw new ForbiddenException();
-    const [users, purchases, usage] = await Promise.all([
+    const [users, purchases, usage, grants] = await Promise.all([
       this.db.user.findMany({ select: { id: true, email: true, role: true, wallet: { select: { balance: true, spent: true } } }, orderBy: { createdAt: 'desc' } }),
       this.db.tokenPurchase.findMany({ orderBy: { createdAt: 'desc' }, take: 50, include: { user: { select: { email: true } } } }),
-      this.db.generationJob.groupBy({ by: ['actorUserId'], where: { actorUserId: { not: null }, provider: { in: ['byteplus', 'seedance'] }, workflow: { in: ['asset_image', 'provider_image_to_video'] }, status: { in: ['READY', 'REVIEW', 'APPROVED'] } }, _sum: { meteredTokens: true, billedTokens: true } })
+      this.db.generationJob.groupBy({ by: ['actorUserId'], where: { actorUserId: { not: null }, provider: { in: ['byteplus', 'seedance'] }, workflow: { in: ['asset_image', 'provider_image_to_video'] }, status: { in: ['READY', 'REVIEW', 'APPROVED'] } }, _sum: { meteredTokens: true, billedTokens: true } }),
+      this.db.tokenLedger.findMany({ where: { kind: 'ADMIN_GRANT' }, orderBy: { createdAt: 'desc' }, take: 50, select: { id: true, delta: true, note: true, createdAt: true, user: { select: { email: true } } } })
     ]);
     const usageByUser = new Map(usage.map(row => [row.actorUserId, row._sum]));
-    return { users: users.map(user => ({ ...user, wallet: { balance: String(user.wallet?.balance || 0), spent: String(user.wallet?.spent || 0) }, usage: usageByUser.get(user.id) || { meteredTokens: 0, billedTokens: 0 } })), purchases: purchases.map(p => ({ id: p.id, orderCode: String(p.orderCode), email: p.user.email, tokens: p.tokens, amountVnd: p.amountVnd, status: p.status, createdAt: p.createdAt })) };
+    return { users: users.map(user => ({ ...user, wallet: { balance: String(user.wallet?.balance || 0), spent: String(user.wallet?.spent || 0) }, usage: usageByUser.get(user.id) || { meteredTokens: 0, billedTokens: 0 } })), purchases: purchases.map(p => ({ id: p.id, orderCode: String(p.orderCode), email: p.user.email, tokens: p.tokens, amountVnd: p.amountVnd, status: p.status, createdAt: p.createdAt })), grants: grants.map(grant => ({ id: grant.id, email: grant.user.email, tokens: String(grant.delta), note: grant.note, createdAt: grant.createdAt })) };
+  }
+  async grant(actorId: string, userId: string, body: { tokens?: number; reason?: string; requestId?: string }) {
+    const actor = await this.db.user.findUnique({ where: { id: actorId }, select: { role: true, email: true } });
+    if (actor?.role !== 'ADMIN') throw new ForbiddenException('Chỉ admin được cấp token');
+    const tokens = body?.tokens;
+    if (!Number.isSafeInteger(tokens) || !tokens || tokens < 1 || tokens > 10000000) throw new BadRequestException('Số token cấp phải là số nguyên từ 1 đến 10 triệu');
+    if (typeof body?.requestId !== 'string' || !/^[a-f\d]{8}-[a-f\d]{4}-[1-8][a-f\d]{3}-[89ab][a-f\d]{3}-[a-f\d]{12}$/i.test(body.requestId)) throw new BadRequestException('Mã yêu cầu cấp token không hợp lệ');
+    if (body?.reason !== undefined && (typeof body.reason !== 'string' || body.reason.trim().length > 200)) throw new BadRequestException('Ghi chú tối đa 200 ký tự');
+    const target = await this.db.user.findUnique({ where: { id: userId }, select: { role: true } });
+    if (!target) throw new BadRequestException('Không tìm thấy người dùng');
+    if (target.role !== 'USER') throw new BadRequestException('Admin đã có token không giới hạn');
+    const reference = `admin-grant:${actorId}:${body.requestId}`;
+    const note = `Admin ${actor.email} cấp token${body?.reason?.trim() ? `: ${body.reason.trim()}` : ''}`;
+    try {
+      return await this.db.$transaction(async tx => {
+        const entry = await tx.tokenLedger.create({ data: { userId, reference, kind: 'ADMIN_GRANT', delta: BigInt(tokens), note } });
+        await tx.tokenWallet.createMany({ data: [{ userId }], skipDuplicates: true });
+        const wallet = await tx.tokenWallet.update({ where: { userId }, data: { balance: { increment: tokens } } });
+        return { id: entry.id, balance: String(wallet.balance), tokens, alreadyApplied: false };
+      });
+    } catch (error) {
+      if ((error as { code?: string }).code !== 'P2002') throw error;
+      const entry = await this.db.tokenLedger.findUnique({ where: { reference } });
+      if (!entry || entry.userId !== userId || entry.delta !== BigInt(tokens) || entry.note !== note) throw new ConflictException('Mã yêu cầu đã được dùng cho lần cấp token khác');
+      const wallet = await this.db.tokenWallet.findUnique({ where: { userId } });
+      return { id: entry.id, balance: String(wallet?.balance || 0), tokens, alreadyApplied: true };
+    }
   }
   async quote(provider: string, durationSec = 0) {
     const pricing = await this.pricing();
@@ -116,6 +144,46 @@ export class TokenBillingService {
       throw new ServiceUnavailableException(error instanceof Error ? error.message : 'Không kết nối được PayOS');
     }
   }
+  private async creditPurchase(orderCode: bigint, amountVnd: number, expectedUserId?: string) {
+    const result = await this.db.$transaction(async tx => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${String(orderCode) + ':payos'}))`;
+      const purchase = await tx.tokenPurchase.findUnique({ where: { orderCode } });
+      if (!purchase || purchase.amountVnd !== amountVnd || (expectedUserId && purchase.userId !== expectedUserId)) throw new ForbiddenException('Đơn hàng hoặc số tiền không khớp');
+      if (purchase.status === 'PAID') return { userId: purchase.userId, tokens: purchase.tokens, amountVnd, credited: false };
+      if (!['PENDING', 'LINK_ERROR'].includes(purchase.status)) throw new ConflictException('Đơn hàng không còn chờ thanh toán');
+      await tx.tokenPurchase.update({ where: { id: purchase.id }, data: { status: 'PAID', paidAt: new Date() } });
+      await tx.tokenWallet.upsert({ where: { userId: purchase.userId }, create: { userId: purchase.userId, balance: purchase.tokens }, update: { balance: { increment: purchase.tokens } } });
+      await tx.tokenLedger.create({ data: { userId: purchase.userId, reference: `payos:${orderCode}`, kind: 'PURCHASE', delta: BigInt(purchase.tokens), note: `PayOS ${orderCode}` } });
+      return { userId: purchase.userId, tokens: purchase.tokens, amountVnd, credited: true };
+    });
+    await this.notifications.queueAdmin(`purchase:${orderCode}`, `Film Studio · PayOS nhận ${result.amountVnd.toLocaleString('vi-VN')} VND, cộng ${result.tokens.toLocaleString('vi-VN')} token cho user ${result.userId}.`).catch(console.error);
+    return result;
+  }
+  async syncPurchase(userId: string, orderCodeText: string) {
+    if (!/^\d{1,16}$/.test(orderCodeText) || !Number.isSafeInteger(Number(orderCodeText))) throw new BadRequestException('Mã đơn PayOS không hợp lệ');
+    const orderCode = BigInt(orderCodeText);
+    const purchase = await this.db.tokenPurchase.findUnique({ where: { orderCode }, select: { userId: true, status: true, amountVnd: true, tokens: true } });
+    if (!purchase || purchase.userId !== userId) throw new ForbiddenException('Đơn hàng không thuộc tài khoản này');
+    if (purchase.status === 'PAID') {
+      await this.creditPurchase(orderCode, purchase.amountVnd, userId);
+      return { status: 'PAID', tokens: purchase.tokens };
+    }
+    if (!['PENDING', 'LINK_ERROR'].includes(purchase.status)) return { status: purchase.status, tokens: 0 };
+    const { PAYOS_CLIENT_ID, PAYOS_API_KEY } = process.env;
+    if (!PAYOS_CLIENT_ID || !PAYOS_API_KEY) throw new ServiceUnavailableException('PayOS chưa được cấu hình');
+    let result: { code?: string; data?: { orderCode?: number; amount?: number; amountPaid?: number; status?: string } };
+    try {
+      const response = await fetch(`https://api-merchant.payos.vn/v2/payment-requests/${orderCode}`, { headers: { 'x-client-id': PAYOS_CLIENT_ID, 'x-api-key': PAYOS_API_KEY }, signal: AbortSignal.timeout(10000), cache: 'no-store' });
+      result = await response.json();
+      if (!response.ok || result.code !== '00' || !result.data) throw new Error(`PayOS HTTP ${response.status}`);
+    } catch (error) { throw new ServiceUnavailableException(error instanceof Error ? error.message : 'Không kiểm tra được đơn PayOS'); }
+    const data = result.data!;
+    if (data.orderCode !== Number(orderCode) || data.amount !== purchase.amountVnd) throw new ConflictException('Thông tin đơn PayOS không khớp');
+    if (data.status !== 'PAID') return { status: purchase.status, providerStatus: data.status || 'UNKNOWN', tokens: 0 };
+    if (!Number.isSafeInteger(data.amountPaid) || data.amountPaid! < purchase.amountVnd) throw new ConflictException('PayOS chưa ghi nhận đủ số tiền thanh toán');
+    await this.creditPurchase(orderCode, purchase.amountVnd, userId);
+    return { status: 'PAID', tokens: purchase.tokens };
+  }
   async webhook(body: { code?: string; success?: boolean; signature?: string; data?: Record<string, unknown> }) {
     const key = process.env.PAYOS_CHECKSUM_KEY;
     if (!key || !body?.data || typeof body.signature !== 'string' || !safeCompare(hmac(signedFields(body.data), key), body.signature)) throw new ForbiddenException('Chữ ký PayOS không hợp lệ');
@@ -123,19 +191,8 @@ export class TokenBillingService {
     const orderCode = body.data.orderCode;
     const amount = body.data.amount;
     if (!Number.isSafeInteger(orderCode) || !Number.isSafeInteger(amount)) throw new BadRequestException('Dữ liệu PayOS không hợp lệ');
-    const credited = await this.db.$transaction(async tx => {
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${String(orderCode) + ':payos'}))`;
-      const purchase = await tx.tokenPurchase.findUnique({ where: { orderCode: BigInt(orderCode as number) } });
-      if (!purchase && orderCode === 123 && amount === 3000) return null; // PayOS confirm-webhook sends this signed probe.
-      if (!purchase || purchase.amountVnd !== amount) throw new ForbiddenException('Đơn hàng hoặc số tiền không khớp');
-      if (purchase.status === 'PAID') return null;
-      if (!['PENDING', 'LINK_ERROR'].includes(purchase.status)) throw new ConflictException('Đơn hàng không còn chờ thanh toán');
-      await tx.tokenPurchase.update({ where: { id: purchase.id }, data: { status: 'PAID', paidAt: new Date() } });
-      await tx.tokenWallet.upsert({ where: { userId: purchase.userId }, create: { userId: purchase.userId, balance: purchase.tokens }, update: { balance: { increment: purchase.tokens } } });
-      await tx.tokenLedger.create({ data: { userId: purchase.userId, reference: `payos:${orderCode}`, kind: 'PURCHASE', delta: BigInt(purchase.tokens), note: `PayOS ${orderCode}` } });
-      return { userId: purchase.userId, tokens: purchase.tokens, amountVnd: purchase.amountVnd };
-    });
-    if (credited) await this.notifications.queueAdmin(`purchase:${orderCode}`, `Film Studio · PayOS nhận ${credited.amountVnd.toLocaleString('vi-VN')} VND, cộng ${credited.tokens.toLocaleString('vi-VN')} token cho user ${credited.userId}.`).catch(console.error);
+    if (orderCode === 123 && amount === 3000 && !await this.db.tokenPurchase.findUnique({ where: { orderCode: 123n }, select: { id: true } })) return { ok: true }; // PayOS confirm-webhook sends this signed probe.
+    await this.creditPurchase(BigInt(orderCode as number), amount as number);
     return { ok: true };
   }
 }
