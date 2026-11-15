@@ -6,6 +6,7 @@ import { createAnthropic } from '@ai-sdk/anthropic';
 import { createXai } from '@ai-sdk/xai';
 import { processAiStudioJob } from './ai-studio-jobs';
 import { jobTelemetry } from '@film/job-telemetry';
+import { reserveImageTokens, refundImageTokens } from './token-wallet';
 
 const db = new PrismaClient();
 const url = new URL(process.env.REDIS_URL || 'redis://localhost:43183');
@@ -27,11 +28,13 @@ async function runAlbum(job: { id: string; projectId: string; targetId: string; 
       await db.generationJob.update({ where: { id: child.id }, data: { status: 'PROCESSING', error: null } });
       await jobTelemetry.append(job.projectId, 'generation', child.id, 'GENERATING', `Đang tạo ảnh ${index + 1}/${input.images.length}: ${image.fileName}`, 20).catch(() => undefined);
       try {
+        await reserveImageTokens(db, (job as { actorUserId?: string | null }).actorUserId || null, child.id);
         const result = await processAiStudioJob({ ...child, status: 'PROCESSING' }, db);
         await db.generationJob.update({ where: { id: child.id }, data: { status: 'READY', result: result as Prisma.InputJsonValue } });
         await db.projectStatsSnapshot.updateMany({ where: { projectId: job.projectId }, data: { updatedAt: new Date(0) } });
         await jobTelemetry.append(job.projectId, 'generation', child.id, 'READY', 'Ảnh ứng viên đã sẵn sàng để duyệt', 100).catch(() => undefined);
       } catch (error) {
+        await refundImageTokens(db, (job as { actorUserId?: string | null }).actorUserId || null, child.id).catch(console.error);
         await db.generationJob.update({ where: { id: child.id }, data: { status: 'FAILED', error: error instanceof Error ? error.message : String(error) } });
         await jobTelemetry.append(job.projectId, 'generation', child.id, 'FAILED', 'Tạo ảnh thất bại; xem lỗi trong chi tiết job', undefined, 'error').catch(() => undefined);
         throw error;
@@ -73,7 +76,8 @@ async function run(jobId: string) {
       if (process.env.ENABLE_PAID_PROVIDERS !== 'true') throw new Error('Paid providers disabled');
       if (job.actorUserId) {
         const quota = await db.userQuota.findUnique({ where: { userId: job.actorUserId } });
-        if (quota?.maxTokenCalls !== null && quota?.maxTokenCalls !== undefined) {
+        const actor = await db.user.findUnique({ where: { id: job.actorUserId }, select: { role: true } });
+        if (actor?.role !== 'ADMIN' && quota?.maxTokenCalls !== null && quota?.maxTokenCalls !== undefined) {
           const claimed = await db.userQuota.updateMany({ where: { userId: job.actorUserId, usedTokenCalls: { lt: quota.maxTokenCalls } }, data: { usedTokenCalls: { increment: 1 } } });
           if (!claimed.count) throw new Error('Đã hết hạn mức gọi model');
         }
@@ -88,6 +92,7 @@ async function run(jobId: string) {
     await db.generationJob.update({ where: { id: jobId }, data: { status: 'READY', result: { text, usage, baseRevision: packet.revisionId } as Prisma.InputJsonValue } });
     await log('READY', 'Đã tạo gợi ý; chờ duyệt', 100);
   } catch (error) {
+    if (job.workflow === 'asset_image') await refundImageTokens(db, job.actorUserId, job.id).catch(console.error);
     await db.generationJob.update({ where: { id: jobId }, data: { status: 'FAILED', error: error instanceof Error ? error.message : String(error) } });
     await log('FAILED', 'Tạo nội dung thất bại; xem lỗi trong chi tiết job', undefined, 'error');
     throw error;

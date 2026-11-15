@@ -12,6 +12,8 @@ import { JobMonitorPanel } from '../components/JobMonitorPanel';
 import { AdminUsersPanel } from '../components/AdminUsersPanel';
 import { AdminResourcesPanel } from '../components/AdminResourcesPanel';
 import { ProviderKeysPanel } from '../components/ProviderKeysPanel';
+import { ProfilePanel } from '../components/ProfilePanel';
+import { TurnstileWidget } from '../components/TurnstileWidget';
 
 type Project = ProjectBrief & { id: string; workspaceId: string; deletingAt?: string | null; episodes?: { id: string; number: number; title: string }[] };
 type Membership = { workspaceId: string; role: 'OWNER' | 'EDITOR' | 'REVIEWER' | 'VIEWER'; workspace: { id: string; name: string } };
@@ -32,12 +34,17 @@ export default function Home() {
   const [assets, setAssets] = useState<Asset[]>([]);
   const [imageSeed, setImageSeed] = useState<{ projectId: string; logicalId: string; name: string; type: string; prompt: string; sourceVersionId: string } | null>(null);
   const [tab, setTab] = useState<MainTab>('overview');
-  const [utility, setUtility] = useState<'keys' | 'resources' | null>(null);
+  const [utility, setUtility] = useState<'keys' | 'resources' | 'profile' | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Project | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [turnstileSiteKey, setTurnstileSiteKey] = useState('');
+  const [turnstileToken, setTurnstileToken] = useState('');
+  const [turnstileReset, setTurnstileReset] = useState(0);
+  useEffect(() => { void fetch('/api/public-config').then(response => response.json()).then(data => setTurnstileSiteKey(String(data.turnstileSiteKey || ''))).catch(() => undefined); }, []);
+  useEffect(() => { if (new URLSearchParams(window.location.search).has('payment')) setUtility('profile'); }, []);
   const reload = useCallback(async () => {
     try {
       const me = await api<User>('auth/me');
@@ -88,7 +95,9 @@ export default function Home() {
   }, [selected?.id, activeDriveBatchIds]);
   const run = async (action: () => Promise<void>) => { setBusy(true); setError(''); try { await action(); } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); } finally { setBusy(false); } };
   const authenticate = () => run(async () => {
-    const response = await fetch('/api/auth/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email, password }) });
+    if (turnstileSiteKey && !turnstileToken) throw new Error('Hãy hoàn tất xác minh Cloudflare');
+    const response = await fetch('/api/auth/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email, password, turnstileToken }) });
+    setTurnstileToken(''); setTurnstileReset(value => value + 1);
     if (!response.ok) { const data = await response.json(); throw new Error(data.message || data.error || 'Đăng nhập thất bại'); }
     await reload();
   });
@@ -120,7 +129,7 @@ export default function Home() {
   if (!user) return <main className="auth-shell"><section className="auth-card">
     <div className="brand-mark">F</div><p className="eyebrow">AI FILM STUDIO</p><h1>Every film begins somewhere.</h1>
     <p className="muted">A home for your ideas, references and production decisions.</p>
-    <form onSubmit={event => { event.preventDefault(); void authenticate(); }}><label>Email<input type="email" value={email} onChange={event => setEmail(event.target.value)} required /></label><label>Password<input type="password" value={password} onChange={event => setPassword(event.target.value)} required /></label><button className="primary wide" disabled={busy}>{busy ? 'Working…' : 'Sign in'}</button></form>
+    <form onSubmit={event => { event.preventDefault(); void authenticate(); }}><label>Email<input type="email" value={email} onChange={event => setEmail(event.target.value)} required /></label><label>Password<input type="password" value={password} onChange={event => setPassword(event.target.value)} required /></label><TurnstileWidget siteKey={turnstileSiteKey} onToken={setTurnstileToken} resetSignal={turnstileReset} /><button className="primary wide" disabled={busy || !!turnstileSiteKey && !turnstileToken}>{busy ? 'Working…' : 'Sign in'}</button></form>
     {error && <p className="error" role="alert">{error}</p>}
   </section></main>;
 
@@ -128,13 +137,13 @@ export default function Home() {
     <aside className="sidebar"><div className="logo"><span className="brand-mark">F</span><span>Film Studio<small>PRODUCTION WORKSPACE</small></span></div>
       <div className="nav-label">WORKSPACE</div><button className={`nav ${!selected && !utility ? 'active' : ''}`} onClick={() => { setSelected(null); setUtility(null); }}>▦ &nbsp; Dashboard</button>
       <div className="nav-label">PROJECTS</div>{projects.map(project => <button key={project.id} className={`nav ${selected?.id === project.id && !utility ? 'active' : ''}`} onClick={() => { if (project.deletingAt) { setDeleteTarget(project); return; } setSelected(project); setTab('overview'); setUtility(null); }}><span className="project-dot" /> {project.name}{project.deletingAt ? ' · đang xóa' : ''}</button>)}
-      <div className="nav-label">CÀI ĐẶT</div><button className={`nav ${utility === 'keys' ? 'active' : ''}`} onClick={() => setUtility('keys')}>⌁ &nbsp; API keys của tôi</button>{user.role === 'ADMIN' && <button className={`nav ${utility === 'resources' ? 'active' : ''}`} onClick={() => setUtility('resources')}>▤ &nbsp; Tài nguyên hệ thống</button>}
+      <div className="nav-label">CÀI ĐẶT</div><button className={`nav ${utility === 'profile' ? 'active' : ''}`} onClick={() => setUtility('profile')}>◉ &nbsp; Hồ sơ & token</button><button className={`nav ${utility === 'keys' ? 'active' : ''}`} onClick={() => setUtility('keys')}>⌁ &nbsp; API keys của tôi</button>{user.role === 'ADMIN' && <button className={`nav ${utility === 'resources' ? 'active' : ''}`} onClick={() => setUtility('resources')}>▤ &nbsp; Tài nguyên hệ thống</button>}
       <div className="sidebar-bottom"><span>{user.email}</span><button onClick={() => void logout()}>Sign out</button></div>
     </aside>
-    <main className="main"><header className="topbar"><div className="crumb">Workspace <span>/</span> {utility === 'keys' ? 'API keys' : utility === 'resources' ? 'Tài nguyên' : selected?.name || 'Dashboard'}</div><div className="top-actions"><span className="status-dot" /> Local pilot</div></header>
+    <main className="main"><header className="topbar"><div className="crumb">Workspace <span>/</span> {utility === 'profile' ? 'Hồ sơ & token' : utility === 'keys' ? 'API keys' : utility === 'resources' ? 'Tài nguyên' : selected?.name || 'Dashboard'}</div><div className="top-actions"><span className="status-dot" /> Local pilot</div></header>
       <div className="content">
         {error && <div className="error-banner" role="alert">{error}<button onClick={() => setError('')}>Đóng</button></div>}
-        {utility === 'keys' ? <ProviderKeysPanel /> : utility === 'resources' && user.role === 'ADMIN' ? <AdminResourcesPanel /> : !selected ? <>
+        {utility === 'profile' ? <ProfilePanel /> : utility === 'keys' ? <ProviderKeysPanel /> : utility === 'resources' && user.role === 'ADMIN' ? <AdminResourcesPanel /> : !selected ? <>
           <div className="hero"><p className="eyebrow">YOUR STUDIO</p><h1>Bring your story to life.</h1><p>Keep scripts, visual assets and approvals in one place.</p></div>
           <div className="section-head"><div><p className="eyebrow">OVERVIEW</p><h2>Projects</h2></div><span>{projects.length} dự án</span></div>
           <div className="project-grid">{projects.map(project => <div className="project-card" key={project.id}><button className="project-card-open" disabled={!!project.deletingAt} onClick={() => { setSelected(project); setTab('overview'); }}><div className="project-art">✦</div><strong>{project.name}</strong><span>{project.language.toUpperCase()} · {project.aspectRatio}</span><span className="card-link">{project.deletingAt ? 'Đang dọn dữ liệu' : 'Mở dự án →'}</span></button>{project.deletingAt && user.memberships.find(member => member.workspaceId === project.workspaceId)?.role === 'OWNER' && <button className="outline" onClick={() => setDeleteTarget(project)}>Hoàn tất xóa</button>}</div>)}<div className="new-card project-create"><span className="plus">＋</span><strong>Tạo phim mới</strong><ProjectBriefForm initial={emptyBrief} submitLabel="Tạo phim" onSubmit={createProject} /></div></div>

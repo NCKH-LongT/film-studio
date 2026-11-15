@@ -7,6 +7,7 @@ import {
 import { Prisma } from "@prisma/client";
 import {
   GetObjectCommand,
+  DeleteObjectCommand,
   HeadObjectCommand,
   PutObjectCommand,
   S3Client,
@@ -330,6 +331,7 @@ export class TimelineService {
         projectId,
         timelineVersionId: timeline.id,
         idempotencyKey: b.idempotencyKey,
+        actorUserId: userId,
       },
     });
     if (job.status === "QUEUED")
@@ -361,6 +363,18 @@ export class TimelineService {
       orderBy: { createdAt: "desc" },
       take: 20,
     });
+  }
+  async deleteRender(userId: string, projectId: string, renderId: string) {
+    await this.studio.project(userId, projectId, 'EDITOR');
+    const job = await this.db.renderJob.findFirst({ where: { id: renderId, projectId } });
+    if (!job) throw new NotFoundException('Bản render không tồn tại');
+    if (job.status === 'QUEUED' || job.status === 'PROCESSING') throw new BadRequestException('Đợi render kết thúc trước khi xóa');
+    const keys = [job.storageKey, job.subtitleKey].filter((key): key is string => !!key && key.startsWith(`renders/${projectId}/${renderId}/`));
+    if ([job.storageKey, job.subtitleKey].some(key => key && !keys.includes(key))) throw new BadRequestException('Đường dẫn bản render không hợp lệ');
+    for (const key of keys) await this.s3.send(new DeleteObjectCommand({ Bucket: process.env.S3_BUCKET || 'film-studio', Key: key }));
+    await this.db.renderJob.delete({ where: { id: renderId } });
+    await this.db.projectStatsSnapshot.updateMany({ where: { projectId }, data: { updatedAt: new Date(0) } });
+    return { deleted: true, deletedFiles: keys.length };
   }
   async media(userId: string, renderId: string, range?: string) {
     const job = await this.db.renderJob.findUnique({ where: { id: renderId } });

@@ -44,6 +44,8 @@ services:
     environment:
       FRONTEND_URL: ${FILM_FRONTEND_URL:-${FRONTEND_URL:?FRONTEND_URL or FILM_FRONTEND_URL is required}}
       MCP_UPSTREAM_URL: http://mcp:43184
+      TURNSTILE_SITE_KEY: ${TURNSTILE_SITE_KEY:-}
+      CAPTCHA_ENABLED: ${CAPTCHA_ENABLED:-false}
     ports: !override
       - "127.0.0.1:${FILM_WEB_HOST_PORT:-47180}:43180"
   mcp:

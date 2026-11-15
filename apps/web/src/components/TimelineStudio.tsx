@@ -1,6 +1,5 @@
 "use client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { flushSync } from 'react-dom';
 import { TimelineClipInspector } from './TimelineClipInspector';
 import { readStudioJson } from '../lib/studio-json-response';
 import { groupTakesByStoryOrder } from './timeline-take-order';
@@ -72,14 +71,18 @@ export function TimelineStudio({ projectId }: { projectId: string }) {
     [pixelsPerSecond, setPixelsPerSecond] = useState(48),
     [selectedAudio, setSelectedAudio] = useState<number | null>(null),
     [inspectorOpen, setInspectorOpen] = useState(false),
-    [isPreviewPlaying, setIsPreviewPlaying] = useState(false),
-    [previewRun, setPreviewRun] = useState(0);
+    [isPreviewPlaying, setIsPreviewPlaying] = useState(false);
   const [error, setError] = useState(""),
     [takeLoadError, setTakeLoadError] = useState(""),
     [takesLoading, setTakesLoading] = useState(true),
     [busy, setBusy] = useState(false),
     [savedState, setSavedState] = useState("");
   const [checkedTakes, setCheckedTakes] = useState<string[]>([]);
+  const [checkedImportTakes, setCheckedImportTakes] = useState<string[]>([]);
+  const [showTakePicker, setShowTakePicker] = useState(false);
+  const [trackSelection, setTrackSelection] = useState<string[]>([]);
+  const selectionAnchor = useRef<{ kind: 'video' | 'audio' | 'subtitle'; index: number } | null>(null);
+  const deleteSelectionRef = useRef<() => boolean>(() => false);
   const [sharedAudio, setSharedAudio] = useState<SharedAudio[]>([]);
   const [showSharedAudio, setShowSharedAudio] = useState(false);
   const [sharedAudioQuery, setSharedAudioQuery] = useState('');
@@ -98,6 +101,7 @@ export function TimelineStudio({ projectId }: { projectId: string }) {
   const previewPlaying = useRef(false);
   const changingClip = useRef(false);
   const pendingPlayElement = useRef<HTMLVideoElement | null>(null);
+  const lastPreviewPaint = useRef(0);
   const loadApprovedTakes = useCallback(async () => {
     setTakesLoading(true);
     setTakeLoadError('');
@@ -169,7 +173,18 @@ export function TimelineStudio({ projectId }: { projectId: string }) {
       const response = await fetch(`/api/studio/projects/${projectId}/timeline/versions/${versionId}`, { method: 'DELETE' });
       const value = await response.json();
       if (!response.ok) throw new Error(value.message || `HTTP ${response.status}`);
-      await load();
+      setTimelineVersions(value => value.filter(item => item.id !== versionId));
+      if (timeline?.id === versionId) setTimeline(null);
+    } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
+    finally { setBusy(false); }
+  }
+  async function deleteRender(renderId: string) {
+    if (!window.confirm('Xóa bản render này khỏi dữ liệu và kho video? Hành động không thể hoàn tác.')) return;
+    setBusy(true); setError('');
+    try {
+      await readStudioJson(await fetch(`/api/studio/projects/${projectId}/renders/${renderId}`, { method: 'DELETE' }));
+      setRenders(value => value.filter(item => item.id !== renderId));
+      setTimelineVersions(value => value.map(version => ({ ...version, renders: version.renders.filter(render => render.id !== renderId) })));
     } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
     finally { setBusy(false); }
   }
@@ -186,7 +201,7 @@ export function TimelineStudio({ projectId }: { projectId: string }) {
     const timer = window.setInterval(async () => {
       if (document.hidden) return;
       const response = await fetch(`/api/studio/projects/${projectId}/renders`);
-      if (response.ok) setRenders(await response.json());
+      if (response.ok) { const next = await response.json() as Render[]; setRenders(previous => JSON.stringify(previous) === JSON.stringify(next) ? previous : next); }
     }, 5000);
     return () => window.clearInterval(timer);
   }, [projectId]);
@@ -235,6 +250,66 @@ export function TimelineStudio({ projectId }: { projectId: string }) {
     setTimelinePlayhead(totalFrames);
     setPlayhead(0);
   }
+  function addCheckedTakes() {
+    const chosen = takeGroups.flatMap(([, items]) => items).filter(item => checkedImportTakes.includes(item.id));
+    if (!chosen.length) return;
+    if (clips.length + chosen.length > 100) { setError('Timeline tối đa 100 clip. Hãy chọn ít take hơn.'); return; }
+    setClips(value => [...value, ...chosen.map(item => ({ takeId: item.id, trimStartSec: 0, durationSec: toSec(Math.min(toFrame(item.durationSec, fps), 10 * fps), fps) }))]);
+    setSelected(clips.length);
+    setCheckedImportTakes([]);
+    setShowTakePicker(false);
+    setError('');
+  }
+  function selectTrack(kind: 'video' | 'audio' | 'subtitle', index: number, event: React.MouseEvent) {
+    const key = `${kind}:${index}`;
+    const anchor = selectionAnchor.current;
+    if (event.shiftKey && anchor?.kind === kind) {
+      const range = Array.from({ length: Math.abs(index - anchor.index) + 1 }, (_, i) => `${kind}:${Math.min(index, anchor.index) + i}`);
+      setTrackSelection(value => [...new Set([...value, ...range])]);
+    } else if (event.ctrlKey || event.metaKey) {
+      setTrackSelection(value => value.includes(key) ? value.filter(item => item !== key) : [...value, key]);
+      selectionAnchor.current = { kind, index };
+    } else {
+      setTrackSelection([key]);
+      selectionAnchor.current = { kind, index };
+    }
+    if (kind === 'video') setSelected(index);
+    if (kind === 'audio') setSelectedAudio(index);
+  }
+  function removeTracks(keys: string[]) {
+    if (!keys.length) return false;
+    const removed = new Set(keys);
+    const nextClips = clips.filter((_, index) => !removed.has(`video:${index}`));
+    const nextAudio = audioClips.filter((_, index) => !removed.has(`audio:${index}`));
+    const nextSubtitles = subtitles.filter((_, index) => !removed.has(`subtitle:${index}`));
+    if (nextClips.length !== clips.length) {
+      const selectedRemoved = removed.has(`video:${selected}`);
+      if (selectedRemoved) stopPreview();
+      const deletedBefore = clips.slice(0, selected).reduce((sum, clip, index) => sum + (removed.has(`video:${index}`) ? toFrame(clip.durationSec, fps) : 0), 0);
+      const nextIndex = Math.max(0, Math.min(selected - clips.slice(0, selected).filter((_, index) => removed.has(`video:${index}`)).length, nextClips.length - 1));
+      setClips(nextClips);
+      setSelected(nextIndex);
+      setTimelinePlayhead(Math.max(0, Math.min(timelinePlayhead - deletedBefore, nextClips.reduce((sum, clip) => sum + toFrame(clip.durationSec, fps), 0))));
+      if (selectedRemoved) setPlayhead(nextClips[nextIndex] ? toFrame(nextClips[nextIndex]!.trimStartSec, fps) : 0);
+    }
+    if (nextAudio.length !== audioClips.length) { setAudioClips(nextAudio); setSelectedAudio(null); }
+    if (nextSubtitles.length !== subtitles.length) setSubtitles(nextSubtitles);
+    setTrackSelection([]);
+    selectionAnchor.current = null;
+    return true;
+  }
+  function deleteSelectedTracks() { return removeTracks(trackSelection); }
+  deleteSelectionRef.current = deleteSelectedTracks;
+  useEffect(() => {
+    const onDelete = (event: KeyboardEvent) => {
+      if (event.key !== 'Delete' && event.key !== 'Backspace' || event.altKey || event.ctrlKey || event.metaKey) return;
+      const target = event.target as HTMLElement | null;
+      if (target?.closest('input,textarea,select,[contenteditable="true"],[role="dialog"]')) return;
+      if (deleteSelectionRef.current()) event.preventDefault();
+    };
+    window.addEventListener('keydown', onDelete);
+    return () => window.removeEventListener('keydown', onDelete);
+  }, []);
   function update(index: number, patch: Partial<Clip>) {
     setClips((value) =>
       value.map((clip, i) => (i === index ? { ...clip, ...patch } : clip)),
@@ -249,11 +324,13 @@ export function TimelineStudio({ projectId }: { projectId: string }) {
       return next;
     });
     setSelected(target);
+    setTrackSelection([]);
   }
   function moveTo(index: number, target: number) {
     if (index === target || index < 0 || target < 0 || index >= clips.length || target >= clips.length) return;
     setClips(value => { const next = [...value]; const [item] = next.splice(index, 1); next.splice(target, 0, item!); return next; });
     setSelected(target);
+    setTrackSelection([]);
   }
   function resizeAudio(index: number, edge: 'start' | 'end', originX: number) {
     const original = audioClips[index];
@@ -291,6 +368,7 @@ export function TimelineStudio({ projectId }: { projectId: string }) {
     const cutVolume = clipVolumeAt(current, at);
     setClips(value => [...value.slice(0, selected), { ...current, durationSec: at, volumePoints: current.volumePoints ? [...current.volumePoints.filter(point => point.atSec < at), { atSec: at, volume: cutVolume }] : undefined }, { ...current, trimStartSec: current.trimStartSec + at, durationSec: current.durationSec - at, volumePoints: current.volumePoints ? [{ atSec: 0, volume: cutVolume }, ...current.volumePoints.filter(point => point.atSec > at).map(point => ({ ...point, atSec: point.atSec - at }))] : undefined }, ...value.slice(selected + 1)]);
     setSelected(selected + 1);
+    setTrackSelection([]);
   }
   function splitAudio() {
     if (selectedAudio === null) return;
@@ -378,14 +456,14 @@ export function TimelineStudio({ projectId }: { projectId: string }) {
     if (!clips.length) return;
     previewPlaying.current = true;
     changingClip.current = true;
-    flushSync(() => {
-      setIsPreviewPlaying(true);
-      setSelected(0);
-      setPlayhead(toFrame(clips[0]!.trimStartSec, fps));
-      setTimelinePlayhead(0);
-      setPreviewRun(value => value + 1);
-    });
-    if (videoRef.current) playLoadedVideo(videoRef.current);
+    setIsPreviewPlaying(true);
+    setSelected(0);
+    setPlayhead(toFrame(clips[0]!.trimStartSec, fps));
+    setTimelinePlayhead(0);
+    if (videoRef.current && selected === 0) {
+      videoRef.current.currentTime = clips[0]!.trimStartSec;
+      playLoadedVideo(videoRef.current);
+    }
   }
   function advancePreview() {
     if (!previewPlaying.current || changingClip.current) return;
@@ -659,7 +737,6 @@ export function TimelineStudio({ projectId }: { projectId: string }) {
               <div className="timeline-video-frame" style={{ aspectRatio: ratio === '9:16' ? '9 / 16' : '16 / 9', maxWidth: ratio === '9:16' ? 236 : '100%' }}>
                 <video
                   ref={videoRef}
-                  key={previewRun}
                   playsInline
                   style={{ transform: `scale(${previewZoom})` }}
                   src={`/api/studio/takes/${current.takeId}/media`}
@@ -669,11 +746,14 @@ export function TimelineStudio({ projectId }: { projectId: string }) {
                   onTimeUpdate={(event) => {
                     if (event.currentTarget !== videoRef.current) return;
                     const frame = toFrame(Math.min(event.currentTarget.currentTime, current.trimStartSec + current.durationSec), fps);
-                    setPlayhead(frame);
                     event.currentTarget.muted = !!current.muted;
                     event.currentTarget.volume = Math.max(0, Math.min(1, clipVolumeAt(current, event.currentTarget.currentTime - current.trimStartSec)));
                     const globalFrame = (clipStartFrames[selected] || 0) + frame - toFrame(current.trimStartSec, fps);
-                    setTimelinePlayhead(globalFrame);
+                    if (performance.now() - lastPreviewPaint.current > 180 || globalFrame >= totalFrames - 1) {
+                      lastPreviewPaint.current = performance.now();
+                      setPlayhead(frame);
+                      setTimelinePlayhead(globalFrame);
+                    }
                     syncAudio(toSec(globalFrame, fps), !event.currentTarget.paused);
                     if (previewPlaying.current && event.currentTarget.currentTime >= current.trimStartSec + current.durationSec - 1 / (2 * fps)) advancePreview();
                   }}
@@ -825,8 +905,7 @@ export function TimelineStudio({ projectId }: { projectId: string }) {
                 <button
                   className="danger-outline"
                   onClick={() => {
-                    setClips((value) => value.filter((_, i) => i !== selected));
-                    setSelected(Math.max(0, selected - 1));
+                    removeTracks([`video:${selected}`]);
                   }}
                 >
                   Xóa clip
@@ -855,23 +934,25 @@ export function TimelineStudio({ projectId }: { projectId: string }) {
             {takeGroups.map(([episode, items]) => <optgroup key={episode} label={episode ? `Tập ${episode} · ${items.length} take` : `Chưa rõ tập · ${items.length} take`}>
               {items.map(item => <option key={item.id} value={item.id}>{item.shot.scene?.stableId || 'Cảnh'} · {item.shot.stableId} · {item.durationSec?.toFixed(1)}s · {item.id.slice(-6)}</option>)}
             </optgroup>)}
-          </select><button type="button" className="outline" disabled={takesLoading} onClick={() => void refreshTakes().catch(() => undefined)}>{takesLoading ? 'Đang tải…' : 'Tải lại take'}</button></div>
+          </select><button type="button" className="outline" onClick={() => setShowTakePicker(value => !value)} disabled={takesLoading || !takes.length}>Chọn nhiều take</button><button type="button" className="outline" disabled={takesLoading} onClick={() => void refreshTakes().catch(() => undefined)}>{takesLoading ? 'Đang tải…' : 'Tải lại take'}</button></div>
         </div>
+        {showTakePicker && <div className="timeline-take-picker"><div className="inline-form"><button type="button" className="outline" onClick={() => setCheckedImportTakes(takes.map(item => item.id))}>Chọn tất cả ({takes.length})</button><button type="button" className="outline" onClick={() => setCheckedImportTakes([])}>Bỏ chọn</button><button type="button" className="primary" disabled={!checkedImportTakes.length || clips.length + checkedImportTakes.length > 100} onClick={addCheckedTakes}>Thêm {checkedImportTakes.length} take vào timeline</button></div><div className="timeline-take-picker-list">{takeGroups.flatMap(([, items]) => items).map(item => <label key={item.id}><input type="checkbox" checked={checkedImportTakes.includes(item.id)} onChange={event => setCheckedImportTakes(value => event.target.checked ? [...value, item.id] : value.filter(id => id !== item.id))} /><span>{item.shot.stableId} · {item.durationSec.toFixed(1)}s</span></label>)}</div></div>}
         {takeLoadError ? <p className="error" role="alert">Không tải được take đã duyệt: {takeLoadError}</p> : !takesLoading && !takes.length ? <p className="muted" role="status">Dự án này chưa có take trạng thái APPROVED. Kiểm tra take đã duyệt trong Script Studio hoặc bấm “Tải lại take”.</p> : null}
         <label className="timeline-zoom-control">Tỷ lệ thời gian <input type="range" min={12} max={160} step={4} value={pixelsPerSecond} onChange={event => setPixelsPerSecond(Number(event.target.value))} />{pixelsPerSecond} px/giây</label>
+        <div className="inline-form timeline-selection-actions"><span>{trackSelection.length ? `Đã chọn ${trackSelection.length} mục trên track` : 'Bấm clip để chọn; Ctrl/Cmd hoặc Shift để chọn nhiều'}</span><button type="button" className="danger-outline" disabled={!trackSelection.length} onClick={deleteSelectedTracks}>Xóa mục đã chọn</button></div>
         <div className="timeline-scroll" aria-label="Các track dựng phim">
           <div className="timeline-ruler timeline-track-row" style={{ width: Math.max(600, total * pixelsPerSecond + 68) }}><span className="lane-label">GIÂY</span><div className="timeline-track-content" style={{ width: Math.max(532, total * pixelsPerSecond) }} onClick={event => seekTimeline(toFrame((event.clientX - event.currentTarget.getBoundingClientRect().left) / pixelsPerSecond, fps))}>{Array.from({ length: Math.floor(total / (pixelsPerSecond >= 80 ? 1 : pixelsPerSecond >= 32 ? 5 : 10)) + 1 }, (_, i) => { const second = i * (pixelsPerSecond >= 80 ? 1 : pixelsPerSecond >= 32 ? 5 : 10); return <span key={second} style={{ left: second * pixelsPerSecond }}>{second}s</span>; })}<i className="timeline-playhead" style={{ left: toSec(timelinePlayhead, fps) * pixelsPerSecond }} /></div></div>
           <div className="timeline-lane timeline-track-row" style={{ width: Math.max(600, total * pixelsPerSecond + 68) }}><span className="lane-label">VIDEO</span><div className="timeline-track-content" style={{ width: Math.max(532, total * pixelsPerSecond) }}>
-            {clips.map((clip, index) => { const item = takeById.get(clip.takeId); const frameId = item?.shot.frames?.[0]?.assetVersionId; return <button key={`${clip.takeId}-${index}`} type="button" className={`timeline-block ${index === selected ? 'active' : ''}`} draggable onDragStart={event => event.dataTransfer.setData('text/plain', `video:${index}`)} onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); moveTo(Number(event.dataTransfer.getData('text/plain').split(':')[1]), index); }} style={{ left: toSec(clipStartFrames[index] || 0, fps) * pixelsPerSecond, width: Math.max(1, clip.durationSec * pixelsPerSecond) }} onClick={() => seekTimeline(clipStartFrames[index] || 0)}>{frameId && <img src={`/api/studio/assets/versions/${frameId}/media?size=thumb`} alt="" loading="lazy" />}<span>{item?.shot.stableId || 'Take'}<small>{clip.durationSec.toFixed(2)}s</small></span></button>; })}
+            {clips.map((clip, index) => { const item = takeById.get(clip.takeId); const frameId = item?.shot.frames?.[0]?.assetVersionId; return <button key={`${clip.takeId}-${index}`} type="button" aria-pressed={trackSelection.includes(`video:${index}`)} className={`timeline-block ${index === selected || trackSelection.includes(`video:${index}`) ? 'active' : ''}`} draggable onDragStart={event => event.dataTransfer.setData('text/plain', `video:${index}`)} onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); moveTo(Number(event.dataTransfer.getData('text/plain').split(':')[1]), index); }} style={{ left: toSec(clipStartFrames[index] || 0, fps) * pixelsPerSecond, width: Math.max(1, clip.durationSec * pixelsPerSecond) }} onClick={event => { selectTrack('video', index, event); if (!event.ctrlKey && !event.metaKey && !event.shiftKey) seekTimeline(clipStartFrames[index] || 0); }}>{frameId && <img src={`/api/studio/assets/versions/${frameId}/media?size=thumb`} alt="" loading="lazy" />}<span>{item?.shot.stableId || 'Take'}<small>{clip.durationSec.toFixed(2)}s</small></span></button>; })}
             <i className="timeline-playhead" style={{ left: toSec(timelinePlayhead, fps) * pixelsPerSecond }} />
           </div></div>
           <div className="timeline-lane audio-lane timeline-track-row" style={{ width: Math.max(600, total * pixelsPerSecond + 68) }}><span className="lane-label">AUDIO</span><div className="timeline-track-content" style={{ width: Math.max(532, total * pixelsPerSecond) }} onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); const [kind, raw] = event.dataTransfer.getData('text/plain').split(':'); const index = Number(raw); if (kind !== 'audio' || !audioClips[index]) return; const rect = event.currentTarget.getBoundingClientRect(); const startSec = Math.round(Math.max(0, Math.min(total - audioClips[index]!.durationSec, (event.clientX - rect.left) / pixelsPerSecond)) * fps) / fps; setAudioClips(value => value.map((clip, i) => i === index ? { ...clip, startSec } : clip)); }}>
             {music && <span className="timeline-audio-block legacy" style={{ left: 0, width: total * pixelsPerSecond }}>♫ {music.name} · nhạc nền cũ</span>}
-            {audioClips.map((clip, index) => <div key={`${clip.storageKey}-${index}`} className={`timeline-audio-block ${selectedAudio === index ? 'active' : ''}`} draggable onDragStart={event => event.dataTransfer.setData('text/plain', `audio:${index}`)} onClick={() => setSelectedAudio(index)} style={{ left: clip.startSec * pixelsPerSecond, width: Math.max(1, clip.durationSec * pixelsPerSecond) }} title={`${clip.name} · ${clip.durationSec.toFixed(1)}s`}><button className="timeline-trim-handle" type="button" aria-label={`Rút đầu ${clip.name}`} onPointerDown={event => { event.preventDefault(); event.stopPropagation(); resizeAudio(index, 'start', event.clientX); }} /><span>♫ {clip.name}<small>{clip.durationSec.toFixed(1)}s</small></span><button className="timeline-trim-handle" type="button" aria-label={`Rút cuối ${clip.name}`} onPointerDown={event => { event.preventDefault(); event.stopPropagation(); resizeAudio(index, 'end', event.clientX); }} /></div>)}
+            {audioClips.map((clip, index) => <div key={`${clip.storageKey}-${index}`} tabIndex={0} role="group" aria-label={`Đoạn âm thanh ${clip.name}`} className={`timeline-audio-block ${selectedAudio === index || trackSelection.includes(`audio:${index}`) ? 'active' : ''}`} draggable onDragStart={event => event.dataTransfer.setData('text/plain', `audio:${index}`)} onClick={event => { event.currentTarget.focus(); selectTrack('audio', index, event); }} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); setTrackSelection([`audio:${index}`]); setSelectedAudio(index); } }} style={{ left: clip.startSec * pixelsPerSecond, width: Math.max(1, clip.durationSec * pixelsPerSecond) }} title={`${clip.name} · ${clip.durationSec.toFixed(1)}s`}><button className="timeline-trim-handle" type="button" aria-label={`Rút đầu ${clip.name}`} onPointerDown={event => { event.preventDefault(); event.stopPropagation(); resizeAudio(index, 'start', event.clientX); }} /><span>♫ {clip.name}<small>{clip.durationSec.toFixed(1)}s</small></span><button className="timeline-trim-handle" type="button" aria-label={`Rút cuối ${clip.name}`} onPointerDown={event => { event.preventDefault(); event.stopPropagation(); resizeAudio(index, 'end', event.clientX); }} /></div>)}
             <i className="timeline-playhead" style={{ left: toSec(timelinePlayhead, fps) * pixelsPerSecond }} />
           </div></div>
           <div className="timeline-lane subtitle-lane timeline-track-row" style={{ width: Math.max(600, total * pixelsPerSecond + 68) }}><span className="lane-label">PHỤ ĐỀ</span><div className="timeline-track-content" style={{ width: Math.max(532, total * pixelsPerSecond) }} onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); const [kind, raw] = event.dataTransfer.getData('text/plain').split(':'); const index = Number(raw); if (kind !== 'subtitle' || !subtitles[index]) return; const rect = event.currentTarget.getBoundingClientRect(); const duration = subtitles[index]!.endSec - subtitles[index]!.startSec; const startSec = Math.round(Math.max(0, Math.min(total - duration, (event.clientX - rect.left) / pixelsPerSecond)) * fps) / fps; setSubtitles(value => value.map((entry, i) => i === index ? { ...entry, startSec, endSec: startSec + duration } : entry)); }}>
-            {subtitles.map((item, index) => <div key={index} className="timeline-subtitle-block" draggable onDragStart={event => event.dataTransfer.setData('text/plain', `subtitle:${index}`)} style={{ left: item.startSec * pixelsPerSecond, width: Math.max(1, (item.endSec - item.startSec) * pixelsPerSecond) }}><button className="timeline-trim-handle" type="button" aria-label={`Kéo đầu phụ đề ${index + 1}`} onPointerDown={event => { event.preventDefault(); resizeSubtitle(index, 'start', event.clientX); }} /><button className="timeline-subtitle-label" type="button" onClick={() => document.getElementById(`subtitle-${index}`)?.focus()}>{item.text || `Phụ đề ${index + 1}`}</button><button className="timeline-trim-handle" type="button" aria-label={`Kéo cuối phụ đề ${index + 1}`} onPointerDown={event => { event.preventDefault(); resizeSubtitle(index, 'end', event.clientX); }} /></div>)}
+            {subtitles.map((item, index) => <div key={index} className={`timeline-subtitle-block ${trackSelection.includes(`subtitle:${index}`) ? 'active' : ''}`} draggable onDragStart={event => event.dataTransfer.setData('text/plain', `subtitle:${index}`)} style={{ left: item.startSec * pixelsPerSecond, width: Math.max(1, (item.endSec - item.startSec) * pixelsPerSecond) }}><button className="timeline-trim-handle" type="button" aria-label={`Kéo đầu phụ đề ${index + 1}`} onPointerDown={event => { event.preventDefault(); resizeSubtitle(index, 'start', event.clientX); }} /><button className="timeline-subtitle-label" type="button" onClick={event => selectTrack('subtitle', index, event)} onDoubleClick={() => document.getElementById(`subtitle-${index}`)?.focus()}>{item.text || `Phụ đề ${index + 1}`}</button><button className="timeline-trim-handle" type="button" aria-label={`Kéo cuối phụ đề ${index + 1}`} onPointerDown={event => { event.preventDefault(); resizeSubtitle(index, 'end', event.clientX); }} /></div>)}
             <i className="timeline-playhead" style={{ left: toSec(timelinePlayhead, fps) * pixelsPerSecond }} />
           </div></div>
         </div>
@@ -1048,6 +1129,7 @@ export function TimelineStudio({ projectId }: { projectId: string }) {
                 {item.status}{" "}
                 {item.durationSec ? `· ${item.durationSec.toFixed(1)}s` : ""}
               </span>
+              <button type="button" className="danger-outline" disabled={busy || ['QUEUED', 'PROCESSING'].includes(item.status)} onClick={() => void deleteRender(item.id)}>Xóa render</button>
             </div>
             {item.error && <p className="error">{item.error}</p>}
             {item.status === "READY" && (

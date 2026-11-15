@@ -23,6 +23,7 @@
     "test:frames": "node tests/frames.mjs",
     "test:video": "node tests/video.mjs",
     "test:render": "node tests/render.mjs",
+    "test:billing": "node --env-file=.env tests/token-billing.integration.mjs",
     "test:recovery": "node tests/recovery.mjs",
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate deploy",

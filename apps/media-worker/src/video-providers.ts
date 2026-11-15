@@ -27,7 +27,7 @@ function keyFor(provider: PaidProvider, userKey?: string | null) {
 
 const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
-export async function generatePaidVideo(input: ProviderInput): Promise<{ url: string; providerJobId: string; actualCost?: number }> {
+export async function generatePaidVideo(input: ProviderInput): Promise<{ url: string; providerJobId: string; actualCost?: number; providerUsage?: Record<string, unknown> }> {
   const key = keyFor(input.provider, input.apiKey);
   // Jobs queued before provider options were introduced retain their original settings.
   const options = paidVideoOptionsSchema.parse(input.options ?? (input.provider === 'viggle'
@@ -103,7 +103,7 @@ export async function generatePaidVideo(input: ProviderInput): Promise<{ url: st
       const url = input.provider === 'viggle' ? result.video_url : input.provider === 'kling' ? result.outputs?.find((item: any) => item.type === 'video')?.url : result.content?.video_url;
       if (!url) throw new Error('Provider báo hoàn tất nhưng thiếu URL video');
       const billed = input.provider === 'kling' ? result.billing?.find((item: any) => item.charge_type === 'cash' && item.currency === 'USD') : null;
-      return { url, providerJobId: taskId, ...(billed && Number.isFinite(Number(billed.amount)) ? { actualCost: Number(billed.amount) } : {}) };
+      return { url, providerJobId: taskId, ...(billed && Number.isFinite(Number(billed.amount)) ? { actualCost: Number(billed.amount) } : {}), ...(result.usage && typeof result.usage === 'object' ? { providerUsage: result.usage as Record<string, unknown> } : {}) };
     }
     if (attempt % 6 === 0) await input.onProgress(`Provider đang xử lý (${status || 'queued'})`, Math.min(70, 20 + Math.floor(attempt / 3)));
   }

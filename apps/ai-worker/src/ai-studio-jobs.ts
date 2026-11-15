@@ -136,14 +136,16 @@ async function makeImage(job: GenerationJob, db: PrismaClient) {
     }
     if (job.actorUserId) {
       const quota = await db.userQuota.findUnique({ where: { userId: job.actorUserId } });
-      if (quota?.maxTokenCalls !== null && quota?.maxTokenCalls !== undefined) {
+      const actor = await db.user.findUnique({ where: { id: job.actorUserId }, select: { role: true } });
+      if (actor?.role !== 'ADMIN' && quota?.maxTokenCalls !== null && quota?.maxTokenCalls !== undefined) {
         const claimed = await db.userQuota.updateMany({ where: { userId: job.actorUserId, usedTokenCalls: { lt: quota.maxTokenCalls } }, data: { usedTokenCalls: { increment: 1 } } });
         if (!claimed.count) throw new Error('Đã hết hạn mức gọi model');
       }
     }
     const response = await fetch('https://ark.ap-southeast.bytepluses.com/api/v3/images/generations', { method: 'POST', headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ model: job.model, prompt, ...(image ? { image } : {}), size: '1.5K', output_format: 'png', response_format: 'url', watermark: false }), signal: AbortSignal.timeout(180000) });
-    const data = await response.json().catch(() => ({})) as { error?: { message?: string }; data?: { url?: string }[] };
+    const data = await response.json().catch(() => ({})) as { error?: { message?: string }; data?: { url?: string }[]; usage?: Record<string, unknown> };
     if (!response.ok) throw new Error(`BytePlus HTTP ${response.status}: ${String(data.error?.message || 'image generation failed').slice(0, 250)}`);
+    if (data.usage && typeof data.usage === 'object') await db.generationJob.update({ where: { id: job.id }, data: { providerUsage: data.usage as any } });
     originalUrl = data.data?.[0]?.url || null;
     if (!originalUrl) throw new Error('BytePlus không trả URL ảnh');
     bytes = await downloadImageUrl(originalUrl);

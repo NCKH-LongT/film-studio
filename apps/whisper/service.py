@@ -46,6 +46,9 @@ class Handler(BaseHTTPRequestHandler):
                 self.respond(413, {"error": "Audio request is too large"})
                 return
             body = json.loads(self.rfile.read(size))
+            script_dialogue = body.get("scriptDialogue", "")
+            if not isinstance(script_dialogue, str) or len(script_dialogue) > 1200:
+                raise ValueError("Invalid script dialogue")
             audio = base64.b64decode(body["audioBase64"], validate=True)
             if not audio or len(audio) > 20 * 1024 * 1024:
                 self.respond(413, {"error": "Audio file is too large"})
@@ -60,6 +63,7 @@ class Handler(BaseHTTPRequestHandler):
                         word_timestamps=True,
                         vad_filter=True,
                         condition_on_previous_text=False,
+                        initial_prompt=script_dialogue or None,
                     )
                     words = [
                         {"start": word.start, "end": word.end, "word": word.word}

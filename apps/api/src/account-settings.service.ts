@@ -75,6 +75,7 @@ export class AccountSettingsService {
     }
   }
   async reserveVideoSeconds(userId: string, seconds: number) {
+    if ((await this.db.user.findUnique({ where: { id: userId }, select: { role: true } }))?.role === 'ADMIN') return;
     const quota = await this.db.userQuota.findUnique({ where: { userId } });
     if (quota?.maxVideoSeconds === null || quota?.maxVideoSeconds === undefined) return;
     const result = await this.db.userQuota.updateMany({ where: { userId, usedVideoSeconds: { lte: quota.maxVideoSeconds - seconds } }, data: { usedVideoSeconds: { increment: seconds } } });
@@ -82,6 +83,7 @@ export class AccountSettingsService {
   }
   async releaseVideoSeconds(userId: string, seconds: number) { await this.db.userQuota.updateMany({ where: { userId, usedVideoSeconds: { gte: seconds } }, data: { usedVideoSeconds: { decrement: seconds } } }); }
   async reserveTokenCall(userId: string) {
+    if ((await this.db.user.findUnique({ where: { id: userId }, select: { role: true } }))?.role === 'ADMIN') return;
     const quota = await this.db.userQuota.findUnique({ where: { userId } });
     if (quota?.maxTokenCalls === null || quota?.maxTokenCalls === undefined) return;
     const result = await this.db.userQuota.updateMany({ where: { userId, usedTokenCalls: { lt: quota.maxTokenCalls } }, data: { usedTokenCalls: { increment: 1 } } });

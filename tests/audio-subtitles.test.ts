@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { subtitlesFromWords } from '../apps/media-worker/src/audio-subtitles';
+import { reconcileScriptDialogue, subtitlesFromWords } from '../apps/media-worker/src/audio-subtitles';
 
 describe('subtitles generated from speech timestamps', () => {
   it('starts at actual speech, follows the clip offset and leaves silent gaps blank', () => {
@@ -18,13 +18,19 @@ describe('subtitles generated from speech timestamps', () => {
   it('splits long speech into at most two short lines per card', () => {
     const words = Array.from({ length: 18 }, (_, i) => ({ start: i * 0.2, end: i * 0.2 + 0.18, word: `word${i}` }));
     const cues = subtitlesFromWords(words, 0, 5);
-    expect(cues).toHaveLength(3);
-    expect(cues.every(cue => cue.text.split('\n').length <= 2 && cue.text.split('\n').every(line => line.split(' ').length <= 5))).toBe(true);
+    expect(cues).toHaveLength(2);
+    expect(cues.every(cue => cue.text.split('\n').length <= 2 && cue.text.split('\n').every(line => line.split(' ').length <= 7))).toBe(true);
     expect(cues.map(cue => cue.text).join(' ').replace(/\s+/gu, ' ')).toBe(words.map(word => word.word).join(' '));
     expect(cues[0]!.endSec).toBe(cues[1]!.startSec);
   });
 
   it('does not invent text for clips without detected speech', () => {
     expect(subtitlesFromWords([], 10, 5)).toEqual([]);
+  });
+
+  it('corrects matching dialogue from the script while keeping Whisper word times', () => {
+    const words = [{ start: 0.4, end: 0.7, word: 'Is' }, { start: 0.7, end: 1, word: 'it' }, { start: 1, end: 1.3, word: 'for' }, { start: 1.3, end: 1.7, word: 'sale' }];
+    expect(subtitlesFromWords(words, 5, 3, 'Martin: Is it for sale?')).toEqual([{ startSec: 5.4, endSec: 6.9, text: 'Is it for sale?' }]);
+    expect(reconcileScriptDialogue(words, 'Ada: The window is closed.')).toEqual(words);
   });
 });

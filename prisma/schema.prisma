@@ -53,12 +53,73 @@ model User {
   email String @unique
   passwordHash String
   role SystemRole @default(USER)
+  displayName String @default("")
+  discordWebhookEncrypted String? @db.Text
   createdAt DateTime @default(now())
   memberships WorkspaceMember[]
   refreshTokens RefreshToken[]
   quota UserQuota?
   providerKeys UserProviderKey[]
   sharedLibraryItems SharedLibraryItem[]
+  wallet TokenWallet?
+  tokenEntries TokenLedger[]
+  purchases TokenPurchase[]
+  notifications NotificationDelivery[]
+}
+
+model NotificationDelivery {
+  id String @id @default(cuid())
+  eventKey String @unique
+  recipientUserId String?
+  content String
+  status String @default("PENDING")
+  attempts Int @default(0)
+  nextAttemptAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  deliveredAt DateTime?
+  recipient User? @relation(fields: [recipientUserId], references: [id], onDelete: Cascade)
+  @@index([status, nextAttemptAt])
+}
+
+model TokenPricing {
+  id String @id @default("default")
+  vndPer1000 Int @default(0)
+  seedreamPerImage Int @default(0)
+  seedancePerSecond Int @default(0)
+  updatedAt DateTime @updatedAt
+}
+
+model TokenWallet {
+  userId String @id
+  balance BigInt @default(0)
+  spent BigInt @default(0)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model TokenLedger {
+  id String @id @default(cuid())
+  userId String
+  reference String @unique
+  kind String
+  delta BigInt
+  note String @default("")
+  createdAt DateTime @default(now())
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  @@index([userId, createdAt])
+}
+
+model TokenPurchase {
+  id String @id @default(cuid())
+  orderCode BigInt @unique
+  userId String
+  tokens Int
+  amountVnd Int
+  status String @default("PENDING")
+  checkoutUrl String?
+  createdAt DateTime @default(now())
+  paidAt DateTime?
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  @@index([userId, createdAt])
 }
 
 model SharedLibraryItem {
@@ -438,6 +499,9 @@ model GenerationJob {
   error String?
   estimatedCost Decimal? @db.Decimal(12, 4)
   actualCost Decimal? @db.Decimal(12, 4)
+  billedTokens Int @default(0)
+  meteredTokens Int @default(0)
+  providerUsage Json?
   idempotencyKey String
   actorUserId String?
   createdAt DateTime @default(now())
@@ -472,6 +536,7 @@ model RenderJob {
   durationSec Float?
   error String?
   idempotencyKey String
+  actorUserId String?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   project Project @relation(fields: [projectId], references: [id])

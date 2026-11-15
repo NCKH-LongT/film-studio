@@ -7,12 +7,13 @@ import { StudioService } from './studio.service';
 import { ProductionVideoService } from './production-video.service';
 import { jobTelemetry } from '@film/job-telemetry';
 import { bytePlusVideoCapabilities, bytePlusVideoModels, paidVideoOptionsSchema, videoPromptCharacterLimit } from '@film/schemas';
+import { TokenBillingService } from './token-billing.service';
 
 @Injectable()
 export class VideoService {
   private queue: Queue; private s3 = new S3Client({ region: 'us-east-1', endpoint: process.env.S3_ENDPOINT || 'http://localhost:43190', forcePathStyle: true, credentials: { accessKeyId: process.env.S3_ACCESS_KEY || 'filmdev', secretAccessKey: process.env.S3_SECRET_KEY || 'filmdevpassword' } });
   private bucket = process.env.S3_BUCKET || 'film-studio';
-  constructor(@Inject(Db) private db: Db, @Inject(StudioService) private studio: StudioService, @Inject(ProductionVideoService) private production: ProductionVideoService) { const u=new URL(process.env.REDIS_URL || 'redis://localhost:43183'); this.queue=new Queue('film-video',{connection:{host:u.hostname,port:Number(u.port||6379)}}); }
+  constructor(@Inject(Db) private db: Db, @Inject(StudioService) private studio: StudioService, @Inject(ProductionVideoService) private production: ProductionVideoService, @Inject(TokenBillingService) private billing: TokenBillingService) { const u=new URL(process.env.REDIS_URL || 'redis://localhost:43183'); this.queue=new Queue('film-video',{connection:{host:u.hostname,port:Number(u.port||6379)}}); }
   private async shot(userId: string, id: string, min: 'VIEWER'|'EDITOR'|'REVIEWER'='VIEWER') { const shot=await this.db.shot.findUnique({where:{id},include:{scene:{include:{episode:true}}}});if(!shot)throw new NotFoundException();await this.studio.project(userId,shot.scene.episode.projectId,min);return shot; }
   async generate(userId: string, shotId: string, b: { provider: string; model?: string; prompt?: string; durationSec?: number; options?: unknown; imageVersionIds?: string[]; idempotencyKey: string; confirmPaid?: boolean }) {
     const shot=await this.shot(userId,shotId,'EDITOR');
@@ -52,20 +53,25 @@ export class VideoService {
     const lastFrameVersionId = pack && (options?.provider==='kling'||options?.provider==='viggle'&&options.imageMode==='first_frame') && selectedImages[0]===pack.firstFrameAssetVersionId ? pack.lastFrameAssetVersionId : null;
     const input=pack ? {prompt:paidPrompt,durationSec,aspectRatio:pack.aspectRatio,options,firstFrameVersionId:options?.provider==='seedance'&&bytePlusCapabilities?.imageMode!=='first_frame'||options?.provider==='viggle'&&options.imageMode==='references'?null:selectedImages[0],lastFrameVersionId:options?.provider==='seedance'?null:lastFrameVersionId,imageVersionIds:selectedImages,scriptVersionId:approved.id} : {prompt:b.prompt,durationSec,firstFrameVersionId:first!.assetVersionId,lastFrameVersionId:last?.assetVersionId,scriptVersionId:approved.id};
     const viggleRate=options?.provider==='viggle'?({ '480p':1,'768p':1,'1080p':2,'2k':3,'4k':5 } as const)[options.resolution]:0;
+    const tokenCost=b.provider==='seedance'?await this.billing.quote('seedance',durationSec):0;
     const job=await this.db.$transaction(async tx => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${projectId + ':' + b.idempotencyKey}))`;
       const existing = await tx.generationJob.findUnique({ where: { projectId_idempotencyKey: { projectId, idempotencyKey: b.idempotencyKey } } });
       if (existing) return existing;
       if (paid) {
         const quota = await tx.userQuota.findUnique({ where: { userId } });
-        if (quota?.maxVideoSeconds !== null && quota?.maxVideoSeconds !== undefined) {
+        const actor = await tx.user.findUnique({ where: { id: userId }, select: { role: true } });
+        if (actor?.role !== 'ADMIN' && quota?.maxVideoSeconds !== null && quota?.maxVideoSeconds !== undefined) {
           const claimed = await tx.userQuota.updateMany({ where: { userId, usedVideoSeconds: { lte: quota.maxVideoSeconds - durationSec } }, data: { usedVideoSeconds: { increment: durationSec } } });
           if (!claimed.count) throw new ConflictException('Đã hết hạn mức giây tạo video');
         }
       }
-      return tx.generationJob.create({data:{projectId,targetType:'video',targetId:shotId,provider:b.provider,model,workflow:pack ? 'provider_image_to_video':'first_last_frame',input:input as Prisma.InputJsonValue,idempotencyKey:b.idempotencyKey,actorUserId:userId,...(options?.provider==='viggle'?{estimatedCost:(durationSec*viggleRate+Number(options.enhance))*0.01}:paid?{}:{estimatedCost:0})}});
+      const created=await tx.generationJob.create({data:{projectId,targetType:'video',targetId:shotId,provider:b.provider,model,workflow:pack ? 'provider_image_to_video':'first_last_frame',input:input as Prisma.InputJsonValue,idempotencyKey:b.idempotencyKey,actorUserId:userId,meteredTokens:tokenCost,...(options?.provider==='viggle'?{estimatedCost:(durationSec*viggleRate+Number(options.enhance))*0.01}:paid?{}:{estimatedCost:0})}});
+      const billedTokens=await this.billing.reserve(tx,userId,created.id,tokenCost);
+      return billedTokens?tx.generationJob.update({where:{id:created.id},data:{billedTokens}}):created;
     });
     if(job.targetId!==shotId||job.provider!==b.provider||job.model!==model)throw new ConflictException('Idempotency key belongs to another video request');
+    if(job.status==='FAILED')throw new ConflictException('Job video đã lỗi; dùng chức năng tiếp tục task ID hoặc idempotency key mới');
     if(job.status==='QUEUED') await jobTelemetry.append(projectId,'generation',job.id,'QUEUED','Đã xếp hàng tạo video shot',0);
     if(job.status==='QUEUED') await this.queue.add('generate',{jobId:job.id},{jobId:job.id,attempts:paid?1:2,backoff:{type:'exponential',delay:2000},removeOnComplete:100,removeOnFail:100});
     return job;
@@ -88,7 +94,8 @@ export class VideoService {
     const duration = Number((job.input as { durationSec?: number })?.durationSec || 0);
     if (job.actorUserId && duration) {
       const quota = await this.db.userQuota.findUnique({ where: { userId: job.actorUserId } });
-      if (quota?.maxVideoSeconds !== null && quota?.maxVideoSeconds !== undefined) {
+      const actor = await this.db.user.findUnique({ where: { id: job.actorUserId }, select: { role: true } });
+      if (actor?.role !== 'ADMIN' && quota?.maxVideoSeconds !== null && quota?.maxVideoSeconds !== undefined) {
         const claimed = await this.db.userQuota.updateMany({ where: { userId: job.actorUserId, usedVideoSeconds: { lte: quota.maxVideoSeconds - duration } }, data: { usedVideoSeconds: { increment: duration } } });
         if (!claimed.count) throw new ConflictException('Đã hết hạn mức giây tạo video');
       }

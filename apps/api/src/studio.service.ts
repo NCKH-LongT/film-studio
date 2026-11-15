@@ -12,6 +12,7 @@ import { FirebaseStorageService } from './firebase-storage.service';
 import { StorageQuotaService } from './storage-quota.service';
 import { pinReferenceToShots } from './production-shot-mapping';
 import { imageSlot, isVerifiedSeedreamImage, oldImageVersions } from './asset-version-retention';
+import { NotificationService } from './notification.service';
 
 type Actor = { sub: string; email: string };
 const rank: Record<Role, number> = { VIEWER: 0, REVIEWER: 1, EDITOR: 2, OWNER: 3 };
@@ -21,7 +22,7 @@ const primaryAdminEmail = 'truonglongkt2021@gmail.com';
 export class StudioService {
   private s3 = new S3Client({ region: 'us-east-1', endpoint: process.env.S3_ENDPOINT || 'http://localhost:43190', forcePathStyle: true, credentials: { accessKeyId: process.env.S3_ACCESS_KEY || 'filmdev', secretAccessKey: process.env.S3_SECRET_KEY || 'filmdevpassword' } });
   private bucket = process.env.S3_BUCKET || 'film-studio';
-  constructor(@Inject(Db) private db: Db, @Inject(FirebaseStorageService) private firebase: FirebaseStorageService, @Inject(StorageQuotaService) private storageQuota: StorageQuotaService) {}
+  constructor(@Inject(Db) private db: Db, @Inject(FirebaseStorageService) private firebase: FirebaseStorageService, @Inject(StorageQuotaService) private storageQuota: StorageQuotaService, @Inject(NotificationService) private notifications: NotificationService) {}
 
   private secret() { const s = process.env.JWT_SECRET; if (!s || s.length < 32) throw new Error('JWT_SECRET must have at least 32 characters'); return s; }
   private async requireAdmin(userId: string) {
@@ -45,7 +46,9 @@ export class StudioService {
     if (workspaceId) await this.member(userId, workspaceId, 'OWNER');
     else if (!workspaceName || workspaceName.length > 120) throw new BadRequestException('Cần tên workspace mới');
     try {
-      return await this.db.user.create({ data: { email, role, passwordHash: await hash(password, 12), memberships: { create: workspaceId ? { workspaceId, role: 'EDITOR' } : { role: 'OWNER', workspace: { create: { name: workspaceName! } } } } }, select: { id: true, email: true, role: true, createdAt: true, memberships: { select: { workspaceId: true, role: true, workspace: { select: { name: true } } } } } });
+      const created = await this.db.user.create({ data: { email, role, passwordHash: await hash(password, 12), memberships: { create: workspaceId ? { workspaceId, role: 'EDITOR' } : { role: 'OWNER', workspace: { create: { name: workspaceName! } } } } }, select: { id: true, email: true, role: true, createdAt: true, memberships: { select: { workspaceId: true, role: true, workspace: { select: { name: true } } } } } });
+      await this.notifications.queueAdmin(`new-user:${created.id}`, `Film Studio · tài khoản mới: ${created.email} (${created.role})`).catch(console.error);
+      return created;
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') throw new ConflictException('Email đã tồn tại');
       throw error;
@@ -59,7 +62,18 @@ export class StudioService {
     if (role === 'USER' && (targetId === userId || target.email.toLowerCase() === primaryAdminEmail)) throw new BadRequestException('Không thể hạ quyền tài khoản admin đang dùng hoặc tài khoản quản trị chính');
     return this.db.user.update({ where: { id: targetId }, data: { role }, select: { id: true, email: true, role: true } });
   }
-  async login(email: string, password: string) {
+  async login(email: string, password: string, turnstileToken?: string) {
+    if (process.env.CAPTCHA_ENABLED === 'true') {
+      if (!process.env.TURNSTILE_SECRET_KEY) throw new UnauthorizedException('Cloudflare CAPTCHA chưa được cấu hình');
+      if (!turnstileToken || turnstileToken.length > 2048) throw new UnauthorizedException('Cloudflare verification required');
+      let verified: { success?: boolean; hostname?: string };
+      try {
+        const response = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ secret: process.env.TURNSTILE_SECRET_KEY, response: turnstileToken }), signal: AbortSignal.timeout(10000) });
+        verified = await response.json();
+      } catch { throw new UnauthorizedException('Cloudflare verification unavailable'); }
+      const expectedHostname = new URL(process.env.FRONTEND_URL || 'http://localhost:43180').hostname;
+      if (!verified.success || verified.hostname !== expectedHostname) throw new UnauthorizedException('Cloudflare verification failed');
+    }
     const user = await this.db.user.findUnique({ where: { email: email.trim().toLowerCase() } });
     if (!user || !(await compare(password, user.passwordHash))) throw new UnauthorizedException('Invalid credentials');
     return this.tokens(user.id, user.email);
@@ -88,6 +102,10 @@ export class StudioService {
   actor(header?: string): Actor { try { return jwt.verify((header || '').replace(/^Bearer /, ''), this.secret()) as Actor; } catch { throw new UnauthorizedException(); } }
   async member(userId: string, workspaceId: string, min: Role = 'VIEWER') {
     const m = await this.db.workspaceMember.findUnique({ where: { userId_workspaceId: { userId, workspaceId } } });
+    if ((!m || rank[m.role] < rank[min]) && min === 'VIEWER') {
+      const actor = await this.db.user.findUnique({ where: { id: userId }, select: { role: true } });
+      if (actor?.role === 'ADMIN') return { userId, workspaceId, role: 'VIEWER' as Role };
+    }
     if (!m || rank[m.role] < rank[min]) throw new ForbiddenException();
     return m;
   }
@@ -99,7 +117,7 @@ export class StudioService {
     return project;
   }
   async me(userId: string) { return this.db.user.findUnique({ where: { id: userId }, select: { id: true, email: true, role: true, memberships: { include: { workspace: true } } } }); }
-  async listProjects(userId: string) { return this.db.project.findMany({ where: { workspace: { members: { some: { userId } } } }, orderBy: { updatedAt: 'desc' } }); }
+  async listProjects(userId: string) { const actor = await this.db.user.findUnique({ where: { id: userId }, select: { role: true } }); return this.db.project.findMany({ where: actor?.role === 'ADMIN' ? {} : { workspace: { members: { some: { userId } } } }, orderBy: { updatedAt: 'desc' } }); }
   async createProject(userId: string, workspaceId: string, raw: unknown) {
     await this.member(userId, workspaceId, 'EDITOR');
     const input = projectInput.parse(raw);

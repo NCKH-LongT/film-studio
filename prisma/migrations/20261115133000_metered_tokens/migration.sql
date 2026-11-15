@@ -1,0 +1,1 @@
+ALTER TABLE "GenerationJob" ADD COLUMN "meteredTokens" INTEGER NOT NULL DEFAULT 0;

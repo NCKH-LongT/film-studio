@@ -61,6 +61,8 @@ services:
     environment:
       API_URL: http://api:43181
       MCP_UPSTREAM_URL: http://mcp:43184
+      TURNSTILE_SITE_KEY: ${TURNSTILE_SITE_KEY:-}
+      CAPTCHA_ENABLED: ${CAPTCHA_ENABLED:-false}
       NODE_ENV: production
     ports: ["43180:43180"]
     depends_on: [api]

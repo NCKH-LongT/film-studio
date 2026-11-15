@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { StudioService } from '../apps/api/src/studio.service';
 import type { Db } from '../apps/api/src/db';
 import type { FirebaseStorageService } from '../apps/api/src/firebase-storage.service';
+import type { StorageQuotaService } from '../apps/api/src/storage-quota.service';
+import type { NotificationService } from '../apps/api/src/notification.service';
 
 function service(actorRole: 'ADMIN' | 'USER') {
   const db = {
@@ -13,7 +15,7 @@ function service(actorRole: 'ADMIN' | 'USER') {
     },
     workspaceMember: { findUnique: vi.fn(async () => ({ role: 'OWNER' })) },
   };
-  return { db, studio: new StudioService(db as unknown as Db, {} as FirebaseStorageService) };
+  return { db, studio: new StudioService(db as unknown as Db, {} as FirebaseStorageService, {} as StorageQuotaService, { queueAdmin: vi.fn(async () => undefined) } as unknown as NotificationService) };
 }
 
 describe('system account roles', () => {
@@ -46,5 +48,15 @@ describe('system account roles', () => {
     await expect(studio.createUser('admin', { email: 'invalid', password: 'long-test-password', workspaceName: 'New' })).rejects.toMatchObject({ status: 400 });
     await expect(studio.createUser('admin', { email: 'valid@example.test', password: 'short', workspaceName: 'New' })).rejects.toMatchObject({ status: 400 });
     expect(db.user.create).not.toHaveBeenCalled();
+  });
+
+  it('lets admin read other workspaces but does not grant edit rights', async () => {
+    const { studio, db } = service('ADMIN');
+    db.workspaceMember.findUnique.mockResolvedValue(null as never);
+    await expect(studio.member('admin', 'another-workspace', 'VIEWER')).resolves.toMatchObject({ role: 'VIEWER' });
+    await expect(studio.member('admin', 'another-workspace', 'EDITOR')).rejects.toMatchObject({ status: 403 });
+    const ordinary = service('USER');
+    ordinary.db.workspaceMember.findUnique.mockResolvedValue(null as never);
+    await expect(ordinary.studio.member('ordinary', 'another-workspace', 'VIEWER')).rejects.toMatchObject({ status: 403 });
   });
 });

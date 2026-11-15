@@ -33,7 +33,7 @@ export class StudioController {
   }
 
   @Get('health') health() { return { ok: true, service: 'film-studio-api' }; }
-  @Post('auth/login') login(@Body() b: { email: string; password: string }) { return this.studio.login(b.email, b.password); }
+  @Post('auth/login') login(@Body() b: { email: string; password: string; turnstileToken?: string }) { return this.studio.login(b.email, b.password, b.turnstileToken); }
   @Post('auth/refresh') refresh(@Body() b: { refreshToken: string }) { return this.studio.refresh(b.refreshToken); }
   @Post('auth/authorize-mcp') authorizeMcp(@Body() b: { refreshToken: string }) { return this.studio.authorizeMcp(b.refreshToken); }
   @Post('bridge/pair/start') pairStart(@Headers('authorization') a: string, @Body() b: { workspaceId: string }) { return this.studio.startBridgePair(this.user(a), b.workspaceId); }

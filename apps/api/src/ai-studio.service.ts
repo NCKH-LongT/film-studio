@@ -13,6 +13,7 @@ import { ImagePromptCatalogService } from './image-prompt-catalog.service';
 import { jobTelemetry } from '@film/job-telemetry';
 import { planAssetAlbum } from './asset-album-plan';
 import { randomBytes } from 'node:crypto';
+import { TokenBillingService } from './token-billing.service';
 
 const planRequest = z.object({
   provider: z.literal('mock'), model: z.literal('mock-plan'),
@@ -30,7 +31,7 @@ export class AiStudioService {
   private queue: Queue;
   private s3 = new S3Client({ region: 'us-east-1', endpoint: process.env.S3_ENDPOINT || 'http://localhost:43190', forcePathStyle: true, credentials: { accessKeyId: process.env.S3_ACCESS_KEY || 'filmdev', secretAccessKey: process.env.S3_SECRET_KEY || 'filmdevpassword' } });
   private bucket = process.env.S3_BUCKET || 'film-studio';
-  constructor(@Inject(Db) private db: Db, @Inject(StudioService) private studio: StudioService, @Inject(ProductionImportService) private productionImport: ProductionImportService, @Inject(ImagePromptCatalogService) private imagePromptCatalog: ImagePromptCatalogService) {
+  constructor(@Inject(Db) private db: Db, @Inject(StudioService) private studio: StudioService, @Inject(ProductionImportService) private productionImport: ProductionImportService, @Inject(ImagePromptCatalogService) private imagePromptCatalog: ImagePromptCatalogService, @Inject(TokenBillingService) private billing: TokenBillingService) {
     const url = new URL(process.env.REDIS_URL || 'redis://localhost:43183');
     this.queue = new Queue('film-generations', { connection: { host: url.hostname, port: Number(url.port || 6379) } });
   }
@@ -107,12 +108,21 @@ export class AiStudioService {
       const version = await this.db.assetVersion.findUnique({ where: { id: b.replaceVersionId }, include: { asset: true } });
       if (!version || version.asset.projectId !== projectId || version.asset.logicalId !== b.logicalId || version.asset.type !== b.type || !version.storageKey) throw new BadRequestException('Phiên bản cần thay phải thuộc đúng asset và dự án');
     }
-    const job = await this.db.generationJob.upsert({ where: { projectId_idempotencyKey: { projectId, idempotencyKey: b.idempotencyKey } }, update: {}, create: {
+    const tokenCost = b.provider === 'byteplus' ? await this.billing.quote('byteplus') : 0;
+    const job = await this.db.$transaction(async tx => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${projectId + ':' + b.idempotencyKey}))`;
+      const existing = await tx.generationJob.findUnique({ where: { projectId_idempotencyKey: { projectId, idempotencyKey: b.idempotencyKey } } });
+      if (existing) return existing;
+      const created = await tx.generationJob.create({ data: {
       projectId, targetType: 'image', targetId: projectId, provider: b.provider, model: b.model, workflow: 'asset_image',
       input: { prompt: b.prompt, logicalId: b.logicalId, name: b.name, type: b.type, ...(b.sourceVersionId ? { sourceVersionId: b.sourceVersionId } : {}), ...(b.replaceVersionId || b.sourceVersionId ? { replaceVersionId: b.replaceVersionId || b.sourceVersionId } : {}), project: { name: project.name, genre: project.genre, visualStyle: project.visualStyle, aspectRatio: project.aspectRatio } } as Prisma.InputJsonValue,
-      idempotencyKey: b.idempotencyKey, actorUserId: userId, estimatedCost: b.provider === 'mock' ? 0 : 0.018
-    } });
+      idempotencyKey: b.idempotencyKey, actorUserId: userId, meteredTokens: tokenCost, estimatedCost: b.provider === 'mock' ? 0 : 0.018
+      } });
+      const billedTokens = await this.billing.reserve(tx, userId, created.id, tokenCost);
+      return billedTokens ? tx.generationJob.update({ where: { id: created.id }, data: { billedTokens } }) : created;
+    });
     if (job.workflow !== 'asset_image' || job.provider !== b.provider || job.model !== b.model || (job.input as { logicalId?: string }).logicalId !== b.logicalId) throw new ConflictException('Idempotency key belongs to another workflow');
+    if (job.status === 'FAILED') throw new ConflictException('Job ảnh đã lỗi; dùng idempotency key mới để tạo lại và tính token đúng');
     await this.enqueue(job.id, b.provider); return job;
   }
   async albumPlan(userId: string, projectId: string, assetId: string) {

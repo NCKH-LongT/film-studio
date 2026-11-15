@@ -219,7 +219,7 @@ async function render(renderJobId: string) {
     let subtitleKey: string | undefined;
     let subtitleBytes: Buffer | undefined;
     if (tracks.subtitles?.length) {
-      const text = tracks.subtitles.map((s, i) => `${i + 1}\n${srtTime(s.startSec)} --> ${srtTime(s.endSec)}\n${wrapSubtitle(s.text, ratio === '9:16' ? 40 : 58)}\n`).join('\n');
+      const text = tracks.subtitles.map((s, i) => `${i + 1}\n${srtTime(s.startSec)} --> ${srtTime(s.endSec)}\n${wrapSubtitle(s.text, ratio === '9:16' ? 48 : 64)}\n`).join('\n');
       const subtitleFile = join(dir, 'subtitles.srt');
       await writeFile(subtitleFile, text);
       subtitleKey = `renders/${job.projectId}/${renderJobId}/subtitles.srt`;
@@ -304,7 +304,7 @@ async function render(renderJobId: string) {
         { timeout: 180000 },
       );
     if (subtitleKey) {
-      const fontSize = ratio === '9:16' ? 10 : 12;
+      const fontSize = ratio === '9:16' ? 9 : 11;
       await exec(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-i', audioOutput, '-vf', `subtitles=${join(dir, 'subtitles.srt')}:force_style='FontName=DejaVu Sans,FontSize=${fontSize},Outline=1,Shadow=0,Alignment=2,MarginL=20,MarginR=20,MarginV=15'`, '-c:v', 'libx264', '-preset', 'fast', '-crf', '18', '-pix_fmt', 'yuv420p', '-c:a', 'copy', '-movflags', '+faststart', '-y', output], { timeout: 300000 });
     }
     const probe = await exec(
