@@ -24,7 +24,24 @@ export class SharedLibraryService {
   }
   private async copy(source: string, destination: string) {
     const encoded = source.split('/').map(encodeURIComponent).join('/');
-    await this.s3.send(new CopyObjectCommand({ Bucket: this.bucket, Key: destination, CopySource: `${this.bucket}/${encoded}` }));
+    try { await this.s3.send(new CopyObjectCommand({ Bucket: this.bucket, Key: destination, CopySource: `${this.bucket}/${encoded}` })); }
+    catch (error) {
+      if ((error as { $metadata?: { httpStatusCode?: number } }).$metadata?.httpStatusCode === 404) throw new ConflictException('Tệp nguồn đã bị xóa trong lúc sao chép; hãy khôi phục rồi thử lại');
+      throw error;
+    }
+  }
+  private async exists(key: string) {
+    try { return await this.s3.send(new HeadObjectCommand({ Bucket: this.bucket, Key: key })); }
+    catch (error) {
+      const status = (error as { $metadata?: { httpStatusCode?: number } }).$metadata?.httpStatusCode;
+      if (status === 404) return null;
+      throw error;
+    }
+  }
+  private async requireFile(key: string, label: string) {
+    const head = await this.exists(key);
+    if (!head) throw new ConflictException(`${label} đã bị xóa khỏi kho lưu trữ; hãy khôi phục tệp trước khi chia sẻ hoặc nhập lại`);
+    return head;
   }
   async list(userId: string, kind?: string, query?: string) {
     if (!await this.db.user.findUnique({ where: { id: userId }, select: { id: true } })) throw new ForbiddenException();
@@ -46,13 +63,25 @@ export class SharedLibraryService {
     if (!versions.length || versions.length > 100) throw new BadRequestException('Bộ ảnh phải có 1–100 ảnh đã duyệt');
     const sourceFingerprint = fingerprint(`asset:${asset.id}:${versions.map(version => version.id).join(',')}`);
     const existing = await this.db.sharedLibraryItem.findUnique({ where: { ownerUserId_sourceFingerprint: { ownerUserId: userId, sourceFingerprint } } });
-    if (existing) return { id: existing.id, fileCount: versions.length, alreadyPublished: true };
+    if (existing) {
+      const sharedFiles = this.files(existing.files);
+      if (sharedFiles.length !== versions.length) throw new ConflictException('Bộ ảnh đã chia sẻ không khớp phiên bản hiện tại; hãy kiểm tra thư viện');
+      for (const [index, file] of sharedFiles.entries()) {
+        if (!file.key.startsWith(`shared-library/${existing.id}/`)) throw new ConflictException('Đường dẫn ảnh trong thư viện không hợp lệ');
+        if (!await this.exists(file.key)) {
+          const source = versions[index]!.storageKey!;
+          await this.requireFile(source, 'Ảnh nguồn');
+          await this.copy(source, file.key);
+        }
+      }
+      return { id: existing.id, fileCount: sharedFiles.length, alreadyPublished: true };
+    }
     const id = randomUUID(), files: LibraryFile[] = [], copied: string[] = [];
     try {
       for (const version of versions) {
         const source = version.storageKey!;
         if (!source.startsWith(`imports/${projectId}/`) && !source.startsWith(`ai-candidates/${projectId}/`)) throw new BadRequestException('Ảnh nguồn không thuộc dự án');
-        const head = await this.s3.send(new HeadObjectCommand({ Bucket: this.bucket, Key: source }));
+        const head = await this.requireFile(source, 'Ảnh nguồn');
         const key = `shared-library/${id}/${randomUUID()}`;
         await this.copy(source, key); copied.push(key);
         files.push({ key, sha256: version.sha256, size: Number(head.ContentLength || 0), mime: head.ContentType || 'image/png', metadata: version.metadata as Record<string, unknown>, markdown: version.markdown });
@@ -87,6 +116,10 @@ export class SharedLibraryService {
     if (!item) throw new NotFoundException('Bộ thư viện không tồn tại');
     const files = this.files(item.files);
     if (!files.length) throw new ConflictException('Bộ thư viện trống');
+    for (const file of files) {
+      if (!file.key.startsWith(`shared-library/${item.id}/`)) throw new ConflictException('Đường dẫn ảnh trong thư viện không hợp lệ');
+      await this.requireFile(file.key, item.kind === 'AUDIO' ? 'Âm thanh trong thư viện' : 'Ảnh trong thư viện');
+    }
     const audioFile = item.kind === 'AUDIO' ? files[0] : null;
     if (audioFile && (!Number.isFinite(audioFile.durationSec) || !audioFile.durationSec || audioFile.durationSec <= 0)) throw new ConflictException('Âm thanh thư viện chưa có thời lượng hợp lệ');
     const audioExt = audioFile ? (audioFile.mime.includes('wav') ? 'wav' : audioFile.mime.includes('mp4') ? 'm4a' : audioFile.mime.includes('aac') ? 'aac' : 'mp3') : '';
@@ -99,8 +132,17 @@ export class SharedLibraryService {
       if (existing) return { kind: 'AUDIO', storageKey: existingAudioKey, name: item.name, volume: 0.35, sourceDurationSec: audioFile.durationSec, alreadyImported: true };
     }
     if (item.kind !== 'AUDIO') {
-      const existing = await this.db.asset.findUnique({ where: { projectId_logicalId: { projectId, logicalId: `LIB_${item.id}` } } });
-      if (existing) return { kind: item.kind, assetId: existing.id, alreadyImported: true };
+      const existing = await this.db.asset.findUnique({ where: { projectId_logicalId: { projectId, logicalId: `LIB_${item.id}` } }, include: { versions: { where: { sourceKind: 'library', sourceItemId: item.id }, orderBy: { versionNo: 'asc' } } } });
+      if (existing) {
+        if (existing.versions.length !== files.length) throw new ConflictException('Bộ ảnh trong dự án đích đã bị xóa một phần; cần khôi phục trước khi nhập lại');
+        let repaired = false;
+        for (const [index, version] of existing.versions.entries()) {
+          if (!version.storageKey?.startsWith(`imports/${projectId}/library/${item.id}/`)) throw new ConflictException('Đường dẫn ảnh đã nhập không hợp lệ');
+          if (!await this.exists(version.storageKey)) { await this.copy(files[index]!.key, version.storageKey); repaired = true; }
+        }
+        if (repaired) await this.db.projectStatsSnapshot.updateMany({ where: { projectId }, data: { updatedAt: new Date(0) } });
+        return { kind: item.kind, assetId: existing.id, alreadyImported: true };
+      }
     }
     const size = files.reduce((sum, file) => sum + file.size, 0);
     const reserved = await this.quota.reserve(projectId, size);
@@ -130,7 +172,11 @@ export class SharedLibraryService {
     const item = await this.db.sharedLibraryItem.findUnique({ where: { id: itemId } });
     const file = item && this.files(item.files)[index];
     if (!file || !file.key.startsWith(`shared-library/${itemId}/`)) throw new NotFoundException();
-    return this.s3.send(new GetObjectCommand({ Bucket: this.bucket, Key: file.key, ...(range && /^bytes=\d*-\d*$/.test(range) ? { Range: range } : {}) }));
+    try { return await this.s3.send(new GetObjectCommand({ Bucket: this.bucket, Key: file.key, ...(range && /^bytes=\d*-\d*$/.test(range) ? { Range: range } : {}) })); }
+    catch (error) {
+      if ((error as { $metadata?: { httpStatusCode?: number } }).$metadata?.httpStatusCode === 404) throw new NotFoundException('Ảnh trong thư viện đã bị xóa');
+      throw error;
+    }
   }
   async unpublish(userId: string, itemId: string) {
     const item = await this.db.sharedLibraryItem.findUnique({ where: { id: itemId } });

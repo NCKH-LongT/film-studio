@@ -88,7 +88,7 @@ Bridge chỉ quét thư mục đã chọn, lưu token thiết bị và SQLite ou
 
 ## MCP local dành cho lập trình viên
 
-Đặt `MCP_LOCAL_DEV=true` trong `.env`, rồi chạy `pnpm --filter @film/mcp-server dev`. Gateway nghe trên loopback cổng 43184, endpoint `/mcp`, yêu cầu Bearer JWT của người dùng. Công cụ hiện có: tìm project, đọc project state/work packet/assets/import status, gửi metadata asset dưới dạng draft, mở work session và gửi script patch để người dùng review. MCP không duyệt, xóa hoặc xuất bản. Tích hợp ChatGPT Work từ xa dùng HTTPS và OAuth; xem [MCP Apps UI](MCP_APPS_UI.md) để kết nối.
+Đặt `MCP_LOCAL_DEV=true` trong `.env`, rồi chạy `pnpm --filter @film/mcp-server dev`. Gateway nghe trên loopback cổng 43184, endpoint `/mcp`, yêu cầu Bearer JWT của người dùng. MCP có tool đọc project/asset, gửi bản nháp, và chia sẻ album asset đã duyệt sang thư viện chung khi người dùng yêu cầu. MCP không tự duyệt nội dung. Tích hợp AI host từ xa dùng HTTPS và OAuth; xem [hướng dẫn dự án và MCP](PROJECT_AND_EXTERNAL_AI_MCP.md) và [MCP Apps UI](MCP_APPS_UI.md).
 
 ## Sao lưu và phục hồi
 

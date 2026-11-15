@@ -68,7 +68,7 @@ pnpm --filter @film/local-bridge dev scan /absolute/path/to/export
 pnpm --filter @film/local-bridge dev watch /absolute/path/to/export
 ```
 
-Generate the pairing code in the web app. Bridge stores its device token and SQLite outbox in `.filmstudio/` outside Git. The MCP server is **local development only**: set `MCP_LOCAL_DEV=true`, run `pnpm --filter @film/mcp-server dev`, and authenticate with a user JWT on loopback. It cannot be connected to ChatGPT Work until HTTPS, OAuth 2.1 and account permissions are implemented and verified.
+Generate the pairing code in the web app. Bridge stores its device token and SQLite outbox in `.filmstudio/` outside Git. For local MCP development, set `MCP_LOCAL_DEV=true`, run `pnpm --filter @film/mcp-server dev`, and authenticate with a user JWT on loopback. Remote MCP uses the web origin's HTTPS `/mcp` endpoint and OAuth; see the [project and external AI MCP guide](docs/PROJECT_AND_EXTERNAL_AI_MCP.md).
 
 ## Storage and recovery
 
@@ -96,6 +96,7 @@ These are cold snapshots of the PostgreSQL, Redis and object-store Compose volum
 - [Script Studio UX/domain](docs/SCRIPT_STUDIO_UX_AND_DOMAIN.md)
 - [Work and MCP integration](docs/WORK_AND_MCP_INTEGRATION.md)
 - [Bidirectional MCP](docs/CHATGPT_WORK_BIDIRECTIONAL_MCP.md)
+- [Project features and external AI MCP connection (Vietnamese)](docs/PROJECT_AND_EXTERNAL_AI_MCP.md)
 - [Video provider workflows](docs/VIDEO_PROVIDERS_VIGGLE_KLING.md)
 
 Keep API keys, `.env`, personal media and backups out of Git. Paid provider calls require both `ENABLE_PAID_PROVIDERS=true` and a deliberate request from the UI/API.
