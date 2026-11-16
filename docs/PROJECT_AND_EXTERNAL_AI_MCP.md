@@ -32,6 +32,8 @@ Người dùng → AI host có MCP → HTTPS /mcp → MCP gateway → /v1 API
 
 **Local cho lập trình viên:** đặt `MCP_LOCAL_DEV=true`, chạy API và `pnpm --filter @film/mcp-server dev`, kết nối `http://127.0.0.1:43184/mcp` bằng Bearer JWT của tài khoản thử nghiệm. Chế độ này chỉ nghe loopback, không dành cho AI host từ xa.
 
+**Liêm's Studio OAuth:** Gateway chấp nhận callback `http://127.0.0.1:<cổng>/oauth/film/callback` hoặc `http://localhost:<cổng>/oauth/film/callback` cho ứng dụng trên cùng máy với trình duyệt. Nếu Liêm's Studio chạy trên domain HTTPS, thêm origin (ví dụ `https://studio.example.com`) vào `MCP_OAUTH_ALLOWED_REDIRECT_ORIGINS` trong môi trường MCP gateway, triển khai lại và đặt `PUBLIC_BASE_URL` của Liêm's Studio đúng origin đó. Chỉ path `/oauth/film/callback` được chấp nhận; URL có query, fragment hoặc userinfo không hợp lệ. Chính sách ChatGPT connector vẫn được giữ.
+
 **Quy tắc cho AI client:** bắt đầu bằng `film_find_projects`, lấy đúng `projectId`, rồi `film_get_project_state`. Chỉ đọc cảnh/asset liên quan. Tool tạo kịch bản hoặc ảnh thường tạo **bản nháp chờ duyệt**; không nói đã lưu ảnh nếu chưa có bytes hoặc tool báo lỗi. Khi cần chia sẻ, phải hiểu rằng album được công bố cho **mọi tài khoản Film Studio**, và chỉ gọi `film_share_asset` khi người dùng yêu cầu rõ.
 
 ## Các MCP tool cần biết

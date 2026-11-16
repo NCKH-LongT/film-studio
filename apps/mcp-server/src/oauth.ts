@@ -177,7 +177,20 @@ export class OAuthGateway {
 
   private validRedirect(value: unknown): value is string {
     if (typeof value !== 'string' || value.length > 2048) return false;
-    try { const url = new URL(value); return url.protocol === 'https:' && url.hostname === 'chatgpt.com' && (/^\/connector\/oauth\/[A-Za-z0-9_-]+$/.test(url.pathname) || url.pathname === '/connector_platform_oauth_redirect'); }
+    try {
+      const url = new URL(value);
+      if (url.protocol === 'https:' && url.hostname === 'chatgpt.com') {
+        return /^\/connector\/oauth\/[A-Za-z0-9_-]+$/.test(url.pathname) || url.pathname === '/connector_platform_oauth_redirect';
+      }
+      if (url.username || url.password || url.search || url.hash) return false;
+      if (url.pathname !== '/oauth/film/callback') return false;
+      if (url.protocol === 'http:' && ['127.0.0.1', 'localhost'].includes(url.hostname)) {
+        const port = Number(url.port);
+        return Number.isInteger(port) && port >= 1024 && port <= 65535;
+      }
+      const origins = (process.env.MCP_OAUTH_ALLOWED_REDIRECT_ORIGINS || '').split(',').map(origin => origin.trim());
+      return url.protocol === 'https:' && origins.includes(url.origin);
+    }
     catch { return false; }
   }
   private validScope(value: string) { const scopes = value.split(' '); return scopes.length === 2 && scopes.includes('film:read') && scopes.includes('film:draft'); }

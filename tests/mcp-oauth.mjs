@@ -36,8 +36,12 @@ try {
   assert.match(unauthenticated.headers.get('www-authenticate') || '', /oauth-protected-resource/);
   const registered = await json('/oauth/register', { client_name: 'Film Studio test', redirect_uris: [redirect], token_endpoint_auth_method: 'none' });
   assert.equal(registered.response.status, 201, JSON.stringify(registered.data));
+  const localClient = await json('/oauth/register', { client_name: 'Liêm Studio local', redirect_uris: ['http://127.0.0.1:18080/oauth/film/callback'] });
+  assert.equal(localClient.response.status, 201, JSON.stringify(localClient.data));
   const badRedirect = await json('/oauth/register', { redirect_uris: ['https://attacker.example/callback'] });
   assert.equal(badRedirect.response.status, 400);
+  const badLocalPath = await json('/oauth/register', { redirect_uris: ['http://127.0.0.1:18080/steal-code'] });
+  assert.equal(badLocalPath.response.status, 400);
   const registration = await fetch(`${api}/v1/auth/register`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email, password, workspaceName: 'OAuth Test' }) });
   assert.equal(registration.status, 201, await registration.clone().text());
   const registeredUserTokens = await registration.json();
