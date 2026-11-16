@@ -90,6 +90,24 @@ Với Nginx Proxy Manager trong container, cấu hình Proxy Host dùng **Scheme
 
 Khi gặp 502/504, chạy trên host: `curl -I --max-time 5 http://127.0.0.1:47180/`, `docker ps --filter label=com.docker.compose.project=filmstudio-prod --format '{{.Names}} {{.Ports}}'`, `sudo nginx -t` và xem `error.log` của Nginx. Nếu `curl` trả `200` mà domain vẫn timeout, kiểm tra `proxy_pass` và vị trí chạy Nginx. Cảnh báo `next start` với `output: standalone` không phải nguyên nhân timeout; từ bản này web dùng chế độ build phù hợp với `next start`.
 
+## Log Next.js: Server Reference ID không hợp lệ
+
+Nếu log ghi `The Server Reference ID did not match the expected format. Received "y"`, request đã gửi mã Server Action sai định dạng. Có thể tái hiện bằng POST tới trang `/` với header `Next-Action: y`; đây không phải lỗi khởi động. Traffic quét tự động là một khả năng, nhưng cần đối chiếu thời gian, đường dẫn, phương thức và user-agent trong access log của reverse proxy để xác định nguồn. Không ghi cookie, token hoặc nội dung request vào log.
+
+Film Studio hiện dùng các Route Handler `/api/*`, `/oauth/*`, `/mcp`; không có Server Action trong trang. `apps/web/src/proxy.ts` từ chối POST tới `/` và `/projects/:id/timeline` bằng HTTP 405 trước khi Next xử lý payload. GET/HEAD và các Route Handler vẫn hoạt động. Nếu sau này thêm Server Action hoặc form POST trực tiếp vào trang, phải cập nhật chính sách này cùng kiểm thử.
+
+Sau khi pipeline triển khai bản sửa, kiểm tra trên server (đổi cổng nếu dùng `FILM_WEB_HOST_PORT` khác):
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:47180/
+curl -s -o /dev/null -w '%{http_code}\n' -X POST \
+  -H 'Next-Action: y' -H 'Content-Type: text/plain' --data '[]' \
+  http://127.0.0.1:47180/
+docker logs --since 5m filmstudio-prod-web-1
+```
+
+Kết quả mong đợi lần lượt là `200`, `405`, không có stack trace Server Reference ID mới từ request thử. Log cũ vẫn còn trong container. Nếu thao tác thật trong trình duyệt bị hỏng, kiểm tra request bị lỗi trong Network và phiên bản image/JS đang phục vụ. [Tài liệu Next.js](https://nextjs.org/docs/messages/failed-to-find-server-action) phân biệt sai định dạng ID với ID hợp lệ nhưng không có trong bản build; thay encryption key không sửa được mã `y` sai định dạng.
+
 ## Kiểm tra và khôi phục
 
 Khi build thành công, Jenkins in tag dạng `film-studio:git-<sha>-<build>` và trạng thái container. Trên server, dưới cùng tài khoản chạy Jenkins executor:
