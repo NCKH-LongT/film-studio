@@ -110,7 +110,7 @@ export class TimelineService {
   }
   async versions(userId: string, projectId: string) {
     await this.studio.project(userId, projectId);
-    return this.db.timelineVersion.findMany({ where: { projectId }, orderBy: { versionNo: 'desc' }, select: { id: true, versionNo: true, createdAt: true, renders: { select: { id: true, status: true } } } });
+    return this.db.timelineVersion.findMany({ where: { projectId }, orderBy: { versionNo: 'desc' }, select: { id: true, versionNo: true, status: true, createdAt: true, renders: { select: { id: true, status: true } } } });
   }
   async deleteVersion(userId: string, projectId: string, versionId: string) {
     await this.studio.project(userId, projectId, 'EDITOR');

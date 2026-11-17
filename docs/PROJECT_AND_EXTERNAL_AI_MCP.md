@@ -2,6 +2,15 @@
 
 Tài liệu này mô tả **giao diện kết nối trong mã nguồn** để Liêm Studio hoặc hệ thống khác đọc và thao tác với dự án. Danh sách tool thực tế được đăng ký tại `apps/mcp-server/src/main.ts`; API nghiệp vụ ở `apps/api/src`. Tính năng chỉ có trên website sau khi phiên bản tương ứng được triển khai.
 
+### Bổ sung cho đồng bộ kế hoạch Liêm Studio — 17/11/2026
+
+- `film_get_import_item_media({projectId,itemId})` đọc link PNG có hạn 7 ngày sau `film_finish_png_upload`. Trả `{projectId,itemId,url}`; API kiểm quyền dự án, item thuộc dự án và không bị từ chối. Không upload hoặc duyệt thay người dùng.
+- `film_list_timeline_versions({projectId})` trả `{projectId,versions:[{id,versionNo,status,createdAt,renders}]}`. Liêm Studio chỉ cho chọn `status=APPROVED`; API render kiểm lại timeline và dự án khi thực thi.
+- Triển khai **API và MCP** cùng nhau để danh sách timeline có `status`. Hai công cụ dùng quyền đọc hiện có, không cần scope duyệt.
+- Client lưu `input.filmTarget` theo job/phiên bản: `{catalogCode}` cho Seedream, `{shotId,request}` cho video, `{timelineVersionId}` cho render. Không dùng project mặc định của công ty thay liên kết kế hoạch.
+- Worker Sơn dùng chunk tối đa 192 KiB, checksum và cùng idempotency key khi upload lại PNG đã lưu. Công cụ `film_upload_asset_binary` vẫn phục vụ client cũ; worker mới không dùng JSON chứa toàn bộ ảnh.
+- Không tự đổi artifact văn bản thành catalog đã duyệt. Trần USD hữu hạn cho provider ảnh/video vẫn trả `waiting_review`; không tự bỏ trần để chạy.
+
 ## Dự án làm gì?
 
 AI Film Studio quản lý quy trình làm phim từ brief đến video:
@@ -85,7 +94,7 @@ Gateway công bố schema cho cả tám tool trong hợp đồng worker kế ho�
 | `film_get_generation_job` | Chuẩn hóa job ảnh, take và render thành `queued`, `running`, `waiting_review`, `succeeded`, `failed`; chỉ trả file khi kho lưu trữ đã có. URL media ký hạn tối đa 7 ngày và kiểm quyền project khi tải; take chưa duyệt có thể hết hạn sau 24 giờ. |
 | `film_upload_asset_binary` | Nhận PNG base64 ≤ 4 MiB, mã `Bxx`/`Pxx` và key; lưu vào Review Inbox, trả URL có hạn dùng cùng `asset_id` là **ID bản nháp**, `version:"draft"`. Chỉ sau duyệt mới có `AssetVersion`. |
 
-Worker Liêm Studio hiện gửi gói `input` chưa có `filmTarget`; vì thế các bước media sẽ chờ người dùng chọn đúng mã nhân vật, shot hoặc timeline. Hạn mức USD hữu hạn cũng chờ vì API provider chưa khóa ngân sách USD một cách nguyên tử. Không diễn giải `waiting_review` là đã tạo media. Tool ảnh/video có phí chỉ được gọi sau khi đủ các điều kiện trên và API kiểm tra `confirmPaid`/key/provider. Khi triển khai, chạy migration trước khi khởi động API và gateway; sau đó đọc lại `tools/list` với OAuth đã kết nối. Lần kiểm tra này chỉ đọc schema và chạy test mô phỏng, không tạo project thật hoặc gọi model có phí.
+Worker Liêm Studio lấy `input.filmTarget` từ **Kế hoạch → Chọn đích xử lý**, lưu theo phiên bản việc và đúng dự án liên kết. Mỗi lượt việc Vy/Hải/Quân xử lý một đích. Sơn dùng chunk upload thay `film_upload_asset_binary`. Hạn mức USD hữu hạn vẫn chờ vì API provider chưa khóa ngân sách USD một cách nguyên tử. Không diễn giải `waiting_review` là đã tạo media. Tool ảnh/video có phí chỉ được gọi sau khi đủ các điều kiện trên và API kiểm tra `confirmPaid`/key/provider. Khi triển khai, chạy migration trước khi khởi động API và gateway; sau đó đọc lại `tools/list` với OAuth đã kết nối. Kiểm thử mô phỏng không tạo project thật hoặc gọi model có phí.
 
 **Quy tắc cho AI client:** bắt đầu bằng `film_find_projects`, lấy đúng `projectId`, rồi `film_get_project_state`. Chỉ đọc cảnh/asset liên quan. Tool tạo kịch bản hoặc ảnh thường tạo **bản nháp chờ duyệt**; không nói đã lưu ảnh nếu chưa có bytes hoặc tool báo lỗi. Khi cần chia sẻ, phải hiểu rằng album được công bố cho **mọi tài khoản Film Studio**, và chỉ gọi `film_share_asset` khi người dùng yêu cầu rõ.
 

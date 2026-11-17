@@ -17,6 +17,7 @@ function setup() {
     generationJob: { findFirst: vi.fn().mockResolvedValue(null) },
     renderJob: { findFirst: vi.fn().mockResolvedValue(null) },
     videoTake: { findFirst: vi.fn().mockResolvedValue(null) },
+    importItem: { findUnique: vi.fn().mockResolvedValue(null) },
     $transaction: vi.fn(async (fn: (value: typeof tx) => Promise<unknown>) => fn(tx))
   };
   const studio = { project: vi.fn().mockResolvedValue({ id: 'film-project' }) };
@@ -25,6 +26,22 @@ function setup() {
 }
 
 describe('external plan contract', () => {
+  it('reads an uploaded draft without approving it and rejects another project item', async () => {
+    const { service, db, studio } = setup();
+    vi.stubEnv('JWT_SECRET', 'test-secret-for-plan-media-at-least-32-characters');
+    vi.stubEnv('FRONTEND_URL', 'https://film.test');
+    try {
+      db.importItem.findUnique.mockResolvedValue({ storageKey: 'imports/item.png', reviewStatus: 'PENDING', batch: { projectId: 'film-project' } });
+      const media = await service.importItemMediaUrl('owner', 'film-project', 'item-1');
+      expect(media).toMatchObject({ projectId: 'film-project', itemId: 'item-1' });
+      expect(new URL(media.url).pathname).toBe('/media/external-plan/import-items/item-1/media');
+      expect(studio.project).toHaveBeenCalledWith('owner', 'film-project');
+      await expect(service.importItemMediaUrl('owner', 'different-project', 'item-1')).rejects.toThrow(/không thuộc/);
+      db.importItem.findUnique.mockResolvedValue({ storageKey: 'imports/item.png', reviewStatus: 'REJECTED', batch: { projectId: 'film-project' } });
+      await expect(service.importItemMediaUrl('owner', 'film-project', 'item-1')).rejects.toThrow(/không thuộc/);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   it('reuses the linked Film Studio project on a retried create', async () => {
     const { service, tx } = setup();
     tx.externalPlanLink.findUnique.mockResolvedValue({ projectId: 'film-project', project: { name: 'Phim A' } });
