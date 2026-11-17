@@ -60,6 +60,7 @@ model User {
   refreshTokens RefreshToken[]
   quota UserQuota?
   providerKeys UserProviderKey[]
+  wanVideoPreference WanVideoPreference?
   sharedLibraryItems SharedLibraryItem[]
   wallet TokenWallet?
   tokenEntries TokenLedger[]
@@ -154,6 +155,15 @@ model UserProviderKey {
   updatedAt DateTime @updatedAt
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
   @@id([userId, provider])
+}
+
+model WanVideoPreference {
+  userId String @id
+  model String @default("wan2.7-i2v")
+  region String @default("intl")
+  keySource String @default("personal")
+  updatedAt DateTime @updatedAt
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 }
 
 model ProjectStatsSnapshot {

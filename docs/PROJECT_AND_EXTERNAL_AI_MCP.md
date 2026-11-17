@@ -76,11 +76,36 @@ Liêm Studio xin scope `film:review` khi kết nối lại. Scope này chỉ c�
 | Gửi và chỉnh kịch bản | `film_submit_byteplus_script` → `film_list_jobs` → `film_get_review_context`; hoặc `film_get_script_transfer` → `film_preview_episode_import` → `film_import_episodes` → `film_get_episode_work` | Nhập JSON cần `baseRevision` hiện tại; người dùng xem cảnh/shot và duyệt qua `film_approve_episode_script`. |
 | Tạo ảnh bằng ai-film | `film_generate_image` → `film_list_jobs` / `film_get_job` → `film_get_generated_image_preview` → `film_review_generated_content(approve)` → `film_get_import_status` → `film_get_image_preview` → `film_review_import_image` | Lần duyệt đầu đưa ảnh vào Review Inbox; lần duyệt thứ hai mới tạo asset version. Provider có phí cần `confirmPaid` và cấu hình key/billing. |
 | Gửi PNG do Liêm Studio tạo | `film_begin_png_upload` → nhiều `film_append_png_chunk` → `film_finish_png_upload` → `film_get_import_status` → `film_review_import_image` | PNG thật ≤ 50 MiB, từng chunk ≤ 192 KiB, SHA-256 khớp, mã C/P/B/F thuộc catalog đã duyệt; upload riêng tư qua MCP, không cần URL file public. |
+| Ghép prompt và ảnh cho shot | `film_prepare_shot_seedance_mini({projectId,shotId})` | Trả prompt chuyển động, ảnh đã duyệt được chọn (`submissionImageIds`), các ảnh có thể chọn (`availableImageIds`), tên ảnh tham chiếu và điều kiện còn thiếu. Chỉ chuẩn bị dữ liệu, chưa gọi model. |
+| Tạo take Seedance 2.0 Mini | `film_prepare_shot_seedance_mini` → `film_generate_shot_seedance_mini({projectId,shotId,idempotencyKey,confirmPaid:true})` → `film_get_job` → `film_get_project_takes` / `film_get_take_video_chunk` → `film_review_take` | Mỗi lần gọi tạo một job cho đúng shot bằng model `dreamina-seedance-2-0-mini-260615`. Có thể sửa prompt, chọn 1–9 `imageVersionIds`, thời lượng 4–15 giây, 480p/720p. Job có phí; take cần duyệt riêng. |
 | Tạo/duyệt take | `film_get_shot_work` → `film_generate_shot_video` → `film_get_project_takes` / `film_get_take_context` → `film_get_take_video_chunk` → `film_review_take` | Chỉ duyệt sau khi xem video; API kiểm tra quyền và shot/project. Provider có phí cần xác nhận chi phí. |
+| Chọn Wan cho take | `film_get_wan_video_settings` → `film_set_wan_video_settings({model,region,keySource})` → `film_generate_shot_video({shotId,request:{provider:"wan", ...}})` | Model và key được chọn theo tài khoản OAuth đang kết nối. Người dùng thường chỉ dùng key cá nhân; admin chọn được key hệ thống hoặc key cá nhân. Mỗi job ghi model và nguồn key đã chọn. |
 | SRT của một shot | `film_start_shot_transcription` với take đã duyệt → `film_get_shot_srt(projectId, jobId)` sau khi job `READY` | Kết quả có `takeId`, `status`, `srt`; Liêm Studio lưu SRT vào SQLite và người dùng gắn vào shot nội bộ để dùng khi dựng tập. Nếu take không có thoại, SRT có thể rỗng. |
 | SRT cả bản phim | `film_get_render_srt(projectId, renderId)` | Render phải thuộc project được chọn và đã có phụ đề. |
 
 MCP trả dữ liệu JSON trong `content[0].text` (một số tool còn có `structuredContent`). Client cần đọc `isError`, không xem HTTP 200 là bằng chứng công việc đã thành công. Tác vụ tạo ảnh/video/phụ đề chạy bất đồng bộ: lưu ID, đọc trạng thái tới khi `READY` hoặc lỗi. Quyết định duyệt là thao tác của người dùng đăng nhập, không phải bước AI tự thực hiện.
+
+### Gọi Seedance 2.0 Mini cho từng shot từ Liêm Studio
+
+Tài liệu MCP chính là file này; danh sách tool đúng theo phiên bản đang chạy nằm trong `apps/mcp-server/src/main.ts` và kết quả `tools/list` sau khi Liêm Studio kết nối OAuth. `film_review_import_image({itemId,action:"approve"})` **đã có** để duyệt ảnh trong Review Inbox. Tool chỉ xuất hiện khi kết nối được cấp `film:review`; tài khoản còn cần quyền `REVIEWER` của project. Gọi `film_get_import_status` để lấy `itemId`, `film_get_image_preview` để xem trước, rồi mới duyệt. Ảnh duyệt thành `AssetVersion` mới được dùng trong gói video.
+
+Với mỗi shot, gọi `film_prepare_shot_seedance_mini({"projectId":"PROJECT_ID","shotId":"SHOT_ID"})`. Kết quả ghép nội dung shot với prompt video và phiên bản ảnh đã duyệt, có `prompt`, `submissionImageIds`, `attachments`, `missingPrerequisites`, `providerConfigured` và `paidEnabled`. Dùng các ID ảnh trong kết quả để gửi job; tool này không tải ảnh ra ngoài hay phát sinh phí. Media worker của Film Studio đọc bytes của các phiên bản ảnh đã chọn và gửi cùng prompt tới BytePlus khi tạo job.
+
+Sau khi người dùng xác nhận phí, gọi:
+
+```json
+{"projectId":"PROJECT_ID","shotId":"SHOT_ID","idempotencyKey":"liem-shot-001-v1","confirmPaid":true,"durationSec":5,"resolution":"720p"}
+```
+
+Đây là input cho `film_generate_shot_seedance_mini`. Nếu bỏ `prompt` và `imageVersionIds`, tool dùng prompt/ảnh mặc định từ gói shot hiện hành; có thể truyền riêng để sửa prompt hoặc chọn ảnh khác trong `availableImageIds`. `idempotencyKey` phải giữ nguyên khi thử lại cùng yêu cầu, đổi khi chủ đích tạo take mới. Tool cố định model Seedance 2.0 Mini, kiểm đúng `projectId`/`shotId`, điều kiện kịch bản/ảnh/key và giới hạn model, rồi gọi API tạo video hiện có. Kết quả là `jobId`, **chưa phải video hoàn tất**. Đọc `film_get_job({projectId,jobId})` đến `READY`, lấy take trong `film_get_project_takes`, xem clip bằng `film_get_take_video_chunk` và chỉ gọi `film_review_take` sau khi người dùng xem. Cần `ENABLE_PAID_PROVIDERS=true` và BytePlus API key/model được kích hoạt cho tài khoản đang kết nối.
+
+### Wan: API key và model theo tài khoản
+
+Trong **Hồ sơ & token → API key provider**, người dùng tự nhập Wan API key. Film Studio mã hóa key trong cơ sở dữ liệu, chỉ hiện trạng thái đã cấu hình và thời điểm cập nhật. Sau đó chọn model, khu vực **Quốc tế (Singapore)** hoặc **Trung Quốc (Bắc Kinh)** và lưu. Admin có thể chọn **Key hệ thống** được cấu hình bằng `WAN_API_KEY`, `WAN_MODEL`, `WAN_REGION` trong môi trường máy chủ; người dùng thường không thể chọn nguồn này. Key phải thuộc cùng khu vực với endpoint đã chọn. `ENABLE_PAID_PROVIDERS=true` và xác nhận phí cho từng job vẫn là điều kiện gửi Wan.
+
+MCP `film_get_wan_video_settings` trả model hiệu lực, khu vực, nguồn key, trạng thái key và danh sách model tương thích; không trả giá trị key. `film_set_wan_video_settings` cập nhật lựa chọn cho các job mới, không tạo video. `film_set_wan_api_key({apiKey})` lưu/thay key cá nhân và `film_delete_wan_api_key` xóa key đó. Chỉ gọi tool đặt key khi chủ tài khoản chủ động đưa key cho MCP client; nếu muốn giữ key ngoài ngữ cảnh AI, nhập trực tiếp trên web. Mọi tool này thao tác với **tài khoản OAuth đang kết nối**, không nhận `userId` để đổi cấu hình của người khác.
+
+Film Studio hỗ trợ các model Wan **image-to-video** 2.7, 2.6, 2.5, 2.2 và 2.1 trong danh sách gợi ý; người dùng có thể nhập ID snapshot có hậu tố ngày `YYYY-MM-DD` của các họ 2.7, 2.6 và 2.1 tương thích. Model khác hoặc tham số không tương thích bị từ chối trước khi xếp hàng. Wan 2.7 nhận ảnh đầu và ảnh cuối đã ghim; các model cũ nhận một ảnh đầu. `film_generate_shot_video` có thể truyền `model` để chọn riêng cho một take, hoặc để trống để dùng model của tài khoản. Job lưu model, thông số và khu vực; take hoàn tất vẫn cần duyệt. `film_render_project` ghép các take đã duyệt bằng FFmpeg, không gọi Wan trực tiếp. [API Wan 2.7](https://help.aliyun.com/en/model-studio/image-to-video-general-api-reference) và [API Wan 2.1–2.6](https://www.alibabacloud.com/help/en/model-studio/legacy-image-to-video-api-reference).
 
 ### Giá ảnh/video và thống kê cho client MCP
 
@@ -116,6 +141,8 @@ Worker Liêm Studio lấy `input.filmTarget` từ **Kế hoạch → Chọn đí
 | Tìm phim | `film_find_projects` | `query` | ID, tên và `webUrl` của project có quyền truy cập. |
 | Xem giá trước khi tạo media | `film_get_generation_pricing` | tùy chọn `durationSec` (mặc định 5) | Giá Seedream, ví dụ Seedance, mức token nội bộ cập nhật theo admin. |
 | Xem thống kê chi phí | `film_get_generation_cost_stats` | tùy chọn `projectId` | Số job và chi phí ghi nhận theo model, trạng thái; quyền đọc project được kiểm tra. |
+| Chuẩn bị shot Seedance Mini | `film_prepare_shot_seedance_mini` | `projectId`, `shotId` | Prompt cùng danh sách ảnh đã duyệt, điều kiện còn thiếu; không tạo job. |
+| Tạo take Seedance Mini | `film_generate_shot_seedance_mini` | `projectId`, `shotId`, `idempotencyKey`, `confirmPaid:true`; tùy chọn prompt/ảnh/thông số | Job video cho đúng shot và model Mini; theo dõi bằng `film_get_job`. |
 | Lấy link mở trên web | `film_get_project_web_links` | `projectId` | `webUrl` và `links` cho overview, Review Inbox, assets, script, AI Studio, jobs, timeline. |
 | Đọc trạng thái | `film_get_project_state` | `projectId` | Brief, tiến độ, script revision. |
 | Đọc cảnh/shot | `film_get_work_packet`, `film_get_episode_work`, `film_get_shot_work` | ID tương ứng | Ngữ cảnh và asset đã ghim. |

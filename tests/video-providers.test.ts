@@ -1,17 +1,62 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { downloadProviderVideo, generatePaidVideo } from '../apps/media-worker/src/video-providers';
-import { bytePlusVideoCapabilities, paidVideoOptionsSchema, seedanceRejectedImageIndexes, type PaidVideoOptions } from '../packages/schemas/src/video-options';
+import { bytePlusVideoCapabilities, paidVideoOptionsSchema, seedanceRejectedImageIndexes, wanVideoCapabilities, wanVideoDurationSupported, type PaidVideoOptions } from '../packages/schemas/src/video-options';
 
 const image = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0]);
-const original = { paid: process.env.ENABLE_PAID_PROVIDERS, viggle: process.env.VIGGLE_API_KEY, kling: process.env.KLING_API_KEY, seedance: process.env.SEEDANCE_API_KEY, bytePlus: process.env.BYTEPLUS_API_KEY };
+const original = { paid: process.env.ENABLE_PAID_PROVIDERS, viggle: process.env.VIGGLE_API_KEY, kling: process.env.KLING_API_KEY, seedance: process.env.SEEDANCE_API_KEY, bytePlus: process.env.BYTEPLUS_API_KEY, wan: process.env.WAN_API_KEY };
 afterEach(() => {
   vi.useRealTimers(); vi.unstubAllGlobals();
-  for (const [key, value] of Object.entries({ ENABLE_PAID_PROVIDERS: original.paid, VIGGLE_API_KEY: original.viggle, KLING_API_KEY: original.kling, SEEDANCE_API_KEY: original.seedance, BYTEPLUS_API_KEY: original.bytePlus })) {
+  for (const [key, value] of Object.entries({ ENABLE_PAID_PROVIDERS: original.paid, VIGGLE_API_KEY: original.viggle, KLING_API_KEY: original.kling, SEEDANCE_API_KEY: original.seedance, BYTEPLUS_API_KEY: original.bytePlus, WAN_API_KEY: original.wan })) {
     if (value === undefined) delete process.env[key]; else process.env[key] = value;
   }
 });
 
 describe('paid video provider adapters', () => {
+  it('submits Wan 2.7 with personal key, two frames, and polls the selected region', async () => {
+    vi.useFakeTimers();
+    process.env.ENABLE_PAID_PROVIDERS = 'true'; process.env.WAN_API_KEY = 'system-key';
+    const fetchMock = vi.fn().mockResolvedValueOnce({ ok: true, json: async () => ({ output: { task_id: 'wan-task' } }) }).mockResolvedValueOnce({ ok: true, json: async () => ({ output: { task_status: 'SUCCEEDED', video_url: 'https://example.com/wan.mp4' }, usage: { video_duration: 7 } }) });
+    vi.stubGlobal('fetch', fetchMock);
+    const result = generatePaidVideo({ provider: 'wan', model: 'wan2.7-i2v', prompt: 'Slow camera pan', durationSec: 7, aspectRatio: '16:9', options: { provider: 'wan', durationSec: 7, resolution: '1080p', generateAudio: true, watermark: false, promptExtend: false }, jobId: 'wan-job', apiKey: 'personal-key', credentialSource: 'personal', wanRegion: 'intl', images: [image], lastFrame: image, onSubmitted: async () => {}, onProgress: async () => {} });
+    await vi.advanceTimersByTimeAsync(5000);
+    await expect(result).resolves.toMatchObject({ providerJobId: 'wan-task', url: 'https://example.com/wan.mp4', providerUsage: { video_duration: 7 } });
+    expect(fetchMock.mock.calls.map(call => call[0])).toEqual(['https://dashscope-intl.aliyuncs.com/api/v1/services/aigc/video-generation/video-synthesis', 'https://dashscope-intl.aliyuncs.com/api/v1/tasks/wan-task']);
+    expect(fetchMock.mock.calls[0][1].headers.Authorization).toBe('Bearer personal-key');
+    expect(fetchMock.mock.calls[0][1].headers['X-DashScope-Async']).toBe('enable');
+    const body = JSON.parse(fetchMock.mock.calls[0][1].body);
+    expect(body.input.media.map((frame: { type: string }) => frame.type)).toEqual(['first_frame', 'last_frame']);
+    expect(body.parameters).toMatchObject({ resolution: '1080P', duration: 7, prompt_extend: false });
+  });
+
+  it('uses the admin system key and legacy Wan 2.6 request shape', async () => {
+    vi.useFakeTimers();
+    process.env.ENABLE_PAID_PROVIDERS = 'true'; process.env.WAN_API_KEY = 'system-key';
+    const fetchMock = vi.fn().mockResolvedValueOnce({ ok: true, json: async () => ({ output: { task_id: 'legacy-task' } }) }).mockResolvedValueOnce({ ok: true, json: async () => ({ output: { task_status: 'SUCCEEDED', video_url: 'https://example.com/legacy.mp4' } }) });
+    vi.stubGlobal('fetch', fetchMock);
+    const result = generatePaidVideo({ provider: 'wan', model: 'wan2.6-i2v-flash', prompt: 'Slow camera pan', durationSec: 5, aspectRatio: '16:9', options: { provider: 'wan', durationSec: 5, resolution: '720p', generateAudio: false, watermark: true, promptExtend: true }, jobId: 'wan-legacy', apiKey: 'personal-key', credentialSource: 'system', wanRegion: 'china', images: [image], onSubmitted: async () => {}, onProgress: async () => {} });
+    await vi.advanceTimersByTimeAsync(5000);
+    await expect(result).resolves.toMatchObject({ providerJobId: 'legacy-task' });
+    expect(fetchMock.mock.calls[0][0]).toContain('dashscope.aliyuncs.com');
+    expect(fetchMock.mock.calls[0][1].headers.Authorization).toBe('Bearer system-key');
+    const body = JSON.parse(fetchMock.mock.calls[0][1].body);
+    expect(body.input.img_url).toMatch(/^data:image\/png;base64,/);
+    expect(body.input.media).toBeUndefined();
+    expect(body.parameters).toMatchObject({ audio: false, shot_type: 'single', resolution: '720P' });
+  });
+
+  it('rejects unsupported Wan settings before calling the paid API', async () => {
+    process.env.ENABLE_PAID_PROVIDERS = 'true';
+    const fetchMock = vi.fn(); vi.stubGlobal('fetch', fetchMock);
+    const base = { provider: 'wan' as const, model: 'wan2.2-i2v-flash', prompt: 'Slow camera pan', durationSec: 5, aspectRatio: '16:9', options: { provider: 'wan' as const, durationSec: 5, resolution: '720p' as const, generateAudio: false, watermark: false, promptExtend: true }, jobId: 'wan-invalid', apiKey: 'personal-key', credentialSource: 'personal' as const, images: [image], onSubmitted: async () => {}, onProgress: async () => {} };
+    await expect(generatePaidVideo({ ...base, options: { ...base.options, generateAudio: true } })).rejects.toThrow('Thông số');
+    await expect(generatePaidVideo({ ...base, prompt: 'x'.repeat(801) })).rejects.toThrow('Thông số');
+    await expect(generatePaidVideo({ ...base, model: 'wan2.7-t2v' })).rejects.toThrow('Thông số');
+    expect(wanVideoDurationSupported('wan2.5-i2v-preview', 7)).toBe(false);
+    expect(wanVideoCapabilities('wan2.6-i2v-2026-10-01')?.protocol).toBe('legacy');
+    expect(wanVideoCapabilities('wan3.0-i2v')).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['viggle', 'viggle-h3', 'https://apis.viggle.ai/v1/videos', { id: 'vid-1' }, { status: 'ready', video_url: 'https://example.com/video.mp4' }],
     ['kling', 'kling-3.0', 'https://api-singapore.klingai.com/image-to-video/kling-3.0', { code: 0, data: { id: 'kg-1' } }, { code: 0, data: [{ status: 'succeeded', outputs: [{ type: 'video', url: 'https://example.com/video.mp4' }] }] }],

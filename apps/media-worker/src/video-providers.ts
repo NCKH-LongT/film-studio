@@ -1,8 +1,8 @@
 import { lookup } from 'node:dns/promises';
-import { bytePlusVideoCapabilities, paidVideoOptionsSchema, videoPromptCharacterLimit, type PaidVideoOptions } from '@film/schemas';
+import { bytePlusVideoCapabilities, wanVideoCapabilities, wanVideoDurationSupported, paidVideoOptionsSchema, videoPromptCharacterLimit, type PaidVideoOptions } from '@film/schemas';
 
-export type PaidProvider = 'viggle' | 'kling' | 'seedance';
-export type ProviderInput = { provider: PaidProvider; model: string; prompt: string; durationSec: number; aspectRatio: string; options?: PaidVideoOptions; jobId: string; apiKey?: string | null; images: Buffer[]; trustedImageUrls?: (string | null)[]; lastFrame?: Buffer | null; existingTaskId?: string | null; onSubmitted: (id: string) => Promise<void>; onProgress: (message: string, progress: number) => Promise<void> };
+export type PaidProvider = 'viggle' | 'kling' | 'seedance' | 'wan';
+export type ProviderInput = { provider: PaidProvider; model: string; prompt: string; durationSec: number; aspectRatio: string; options?: PaidVideoOptions; jobId: string; apiKey?: string | null; credentialSource?: 'personal' | 'system'; wanRegion?: 'intl' | 'china'; images: Buffer[]; trustedImageUrls?: (string | null)[]; lastFrame?: Buffer | null; existingTaskId?: string | null; onSubmitted: (id: string) => Promise<void>; onProgress: (message: string, progress: number) => Promise<void> };
 
 function imageMime(bytes: Buffer) {
   if (bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) return 'image/png';
@@ -19,8 +19,8 @@ async function jsonRequest(url: string, key: string, init: RequestInit = {}) {
   return data;
 }
 
-function keyFor(provider: PaidProvider, userKey?: string | null) {
-  const key = userKey || (provider === 'viggle' ? process.env.VIGGLE_API_KEY : provider === 'kling' ? process.env.KLING_API_KEY : process.env.BYTEPLUS_API_KEY || process.env.SEEDANCE_API_KEY);
+function keyFor(provider: PaidProvider, userKey?: string | null, credentialSource?: 'personal' | 'system') {
+  const key = provider === 'wan' ? credentialSource === 'system' ? process.env.WAN_API_KEY : userKey : userKey || (provider === 'viggle' ? process.env.VIGGLE_API_KEY : provider === 'kling' ? process.env.KLING_API_KEY : process.env.BYTEPLUS_API_KEY || process.env.SEEDANCE_API_KEY);
   if (process.env.ENABLE_PAID_PROVIDERS !== 'true' || !key) throw new Error('Provider trả phí chưa được bật hoặc thiếu API key');
   return key;
 }
@@ -28,12 +28,14 @@ function keyFor(provider: PaidProvider, userKey?: string | null) {
 const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
 export async function generatePaidVideo(input: ProviderInput): Promise<{ url: string; providerJobId: string; actualCost?: number; providerUsage?: Record<string, unknown> }> {
-  const key = keyFor(input.provider, input.apiKey);
+  const key = keyFor(input.provider, input.apiKey, input.credentialSource);
   // Jobs queued before provider options were introduced retain their original settings.
   const options = paidVideoOptionsSchema.parse(input.options ?? (input.provider === 'viggle'
     ? { provider: 'viggle', durationSec: input.durationSec, resolution: '768p', aspectRatio: input.aspectRatio, quality: 'high', imageMode: 'first_frame', enhance: true, watermark: false }
     : input.provider === 'kling'
       ? { provider: 'kling', durationSec: input.durationSec, resolution: '720p', audio: 'off', multiShot: false }
+      : input.provider === 'wan'
+        ? { provider: 'wan', durationSec: input.durationSec, resolution: '720p', generateAudio: true, watermark: false, promptExtend: true }
       : { provider: 'seedance', durationSec: input.durationSec, resolution: '720p', aspectRatio: input.aspectRatio, generateAudio: true, watermark: false }));
   if (options.provider !== input.provider) throw new Error('Tùy chọn video không khớp provider');
   if (!input.prompt.trim() || input.prompt.length > videoPromptCharacterLimit(input.provider)) throw new Error(`Prompt ${input.provider} vượt giới hạn ${videoPromptCharacterLimit(input.provider)} ký tự`);
@@ -41,8 +43,11 @@ export async function generatePaidVideo(input: ProviderInput): Promise<{ url: st
   if (input.provider === 'viggle' && options.provider === 'viggle' && options.imageMode === 'references' && (input.images.length > 4 || input.lastFrame)) throw new Error('Viggle reference mode chỉ nhận 1–4 ảnh, không nhận first/last frame cùng lúc');
   if (input.provider === 'viggle' && options.provider === 'viggle' && options.imageMode === 'first_frame' && input.images.length !== 1) throw new Error('Viggle first-frame mode chỉ nhận một ảnh đầu');
   if (input.provider === 'kling' && input.images.length !== 1) throw new Error('Kling image-to-video chỉ nhận một first frame');
+  if (input.provider === 'wan' && input.images.length !== 1) throw new Error('Wan image-to-video chỉ nhận một ảnh đầu');
+  const wanCapabilities = input.provider === 'wan' ? wanVideoCapabilities(input.model) : null;
+  if (input.provider === 'wan' && (!wanCapabilities || options.provider !== 'wan' || !wanVideoDurationSupported(input.model, options.durationSec) || !(wanCapabilities.resolutions as readonly string[]).includes(options.resolution) || input.prompt.length > wanCapabilities.maxPromptChars || wanCapabilities.audio === 'silent' && options.generateAudio || wanCapabilities.audio === 'automatic' && !options.generateAudio || input.lastFrame && !wanCapabilities.lastFrame)) throw new Error('Thông số không được model Wan hỗ trợ');
   const firstImage = input.images[0]!;
-  const maxImageBytes = input.provider === 'viggle' ? 20 * 1024 * 1024 : input.provider === 'seedance' ? 30 * 1024 * 1024 : 50 * 1024 * 1024;
+  const maxImageBytes = input.provider === 'wan' ? (wanCapabilities?.maxImageMb || 20) * 1024 * 1024 : input.provider === 'viggle' ? 20 * 1024 * 1024 : input.provider === 'seedance' ? 30 * 1024 * 1024 : 50 * 1024 * 1024;
   if (input.images.some(image => image.length > maxImageBytes) || input.lastFrame && input.lastFrame.length > maxImageBytes) throw new Error(`Ảnh tham chiếu vượt giới hạn ${maxImageBytes / 1024 / 1024} MB của ${input.provider}`);
   if (input.provider === 'seedance' && input.images.reduce((size, image) => size + image.length, 0) > 45 * 1024 * 1024) throw new Error('Tổng ảnh Seedance vượt giới hạn request 64 MB sau khi mã hóa Base64');
   let taskId = input.existingTaskId || '';
@@ -76,6 +81,16 @@ export async function generatePaidVideo(input: ProviderInput): Promise<{ url: st
       const response = await jsonRequest('https://api-singapore.klingai.com/image-to-video/kling-3.0', key, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ contents, settings: { resolution: options.resolution, duration: options.durationSec, audio: options.audio, multi_shot: options.multiShot }, options: { external_task_id: input.jobId } }) });
       if (response.code !== 0) throw new Error(`Kling: ${String(response.message || response.code).slice(0, 200)}`);
       taskId = String(response.data?.id || '');
+    } else if (options.provider === 'wan') {
+      const base = input.wanRegion === 'china' ? 'https://dashscope.aliyuncs.com/api/v1' : 'https://dashscope-intl.aliyuncs.com/api/v1';
+      const firstUrl = `data:${imageMime(firstImage)};base64,${firstImage.toString('base64')}`;
+      const lastUrl = input.lastFrame ? `data:${imageMime(input.lastFrame)};base64,${input.lastFrame.toString('base64')}` : null;
+      const parameters = { resolution: options.resolution.toUpperCase(), duration: options.durationSec, prompt_extend: options.promptExtend, watermark: options.watermark };
+      const body = wanCapabilities?.protocol === 'current'
+        ? { model: input.model, input: { prompt: input.prompt, media: [{ type: 'first_frame', url: firstUrl }, ...(lastUrl ? [{ type: 'last_frame', url: lastUrl }] : [])] }, parameters }
+        : { model: input.model, input: { prompt: input.prompt, img_url: firstUrl }, parameters: { ...parameters, ...(wanCapabilities?.audio === 'toggle' ? { audio: options.generateAudio } : {}), ...(input.model.startsWith('wan2.6') ? { shot_type: 'single' } : {}) } };
+      const response = await jsonRequest(`${base}/services/aigc/video-generation/video-synthesis`, key, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-DashScope-Async': 'enable' }, body: JSON.stringify(body) });
+      taskId = String(response.output?.task_id || '');
     } else {
       const capabilities = bytePlusVideoCapabilities(input.model);
       if (!capabilities) throw new Error('BYTEPLUS_MODEL chưa được hỗ trợ trong Film Studio');
@@ -94,16 +109,19 @@ export async function generatePaidVideo(input: ProviderInput): Promise<{ url: st
       ? await jsonRequest(`https://apis.viggle.ai/v1/videos/${encodeURIComponent(taskId)}`, key)
       : input.provider === 'kling'
         ? await jsonRequest(`https://api-singapore.klingai.com/tasks?task_ids=${encodeURIComponent(taskId)}`, key)
+        : input.provider === 'wan'
+          ? await jsonRequest(`${input.wanRegion === 'china' ? 'https://dashscope.aliyuncs.com/api/v1' : 'https://dashscope-intl.aliyuncs.com/api/v1'}/tasks/${encodeURIComponent(taskId)}`, key)
         : await jsonRequest(`https://ark.ap-southeast.bytepluses.com/api/v3/contents/generations/tasks/${encodeURIComponent(taskId)}`, key);
     if (input.provider === 'kling' && response.code !== 0) throw new Error(`Kling: ${String(response.message || response.code).slice(0, 200)}`);
-    const result = input.provider === 'kling' ? response.data?.[0] : response;
-    const status = String(result?.status || '');
-    if (['failed', 'cancelled', 'canceled', 'expired'].includes(status)) throw new Error(`${input.provider} thất bại: ${String(result?.error?.message || result?.message || status).slice(0, 250)}`);
+    const result = input.provider === 'kling' ? response.data?.[0] : input.provider === 'wan' ? response.output : response;
+    const status = String(input.provider === 'wan' ? result?.task_status || '' : result?.status || '').toLowerCase();
+    if (['failed', 'cancelled', 'canceled', 'expired', 'unknown'].includes(status)) throw new Error(`${input.provider} thất bại: ${String(result?.error?.message || response.message || result?.message || status).slice(0, 250)}`);
     if (['ready', 'succeeded'].includes(status)) {
-      const url = input.provider === 'viggle' ? result.video_url : input.provider === 'kling' ? result.outputs?.find((item: any) => item.type === 'video')?.url : result.content?.video_url;
+      const url = input.provider === 'viggle' || input.provider === 'wan' ? result.video_url : input.provider === 'kling' ? result.outputs?.find((item: any) => item.type === 'video')?.url : result.content?.video_url;
       if (!url) throw new Error('Provider báo hoàn tất nhưng thiếu URL video');
       const billed = input.provider === 'kling' ? result.billing?.find((item: any) => item.charge_type === 'cash' && item.currency === 'USD') : null;
-      return { url, providerJobId: taskId, ...(billed && Number.isFinite(Number(billed.amount)) ? { actualCost: Number(billed.amount) } : {}), ...(result.usage && typeof result.usage === 'object' ? { providerUsage: result.usage as Record<string, unknown> } : {}) };
+      const usage = input.provider === 'wan' ? response.usage : result.usage;
+      return { url, providerJobId: taskId, ...(billed && Number.isFinite(Number(billed.amount)) ? { actualCost: Number(billed.amount) } : {}), ...(usage && typeof usage === 'object' ? { providerUsage: usage as Record<string, unknown> } : {}) };
     }
     if (attempt % 6 === 0) await input.onProgress(`Provider đang xử lý (${status || 'queued'})`, Math.min(70, 20 + Math.floor(attempt / 3)));
   }

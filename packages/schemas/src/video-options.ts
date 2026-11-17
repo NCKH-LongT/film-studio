@@ -4,7 +4,37 @@ const aspectRatio = z.enum(['16:9', '9:16', '1:1', '4:3', '3:4', '21:9']);
 
 /** Film Studio's editable prompt cap; provider adapters may impose a smaller cap. */
 export function videoPromptCharacterLimit(provider: string): number {
-  return provider === 'seedance' ? 5000 : 2500;
+  return provider === 'seedance' || provider === 'wan' ? 5000 : 2500;
+}
+
+/** Wan image-to-video models supported by the Film Studio take workflow. */
+export const wanVideoModels = [
+  { id: 'wan2.7-i2v', label: 'Wan 2.7 I2V', protocol: 'current', resolutions: ['720p', '1080p'], durations: [2, 15], maxPromptChars: 5000, audio: 'automatic', maxImageMb: 20, lastFrame: true },
+  { id: 'wan2.7-i2v-2026-04-25', label: 'Wan 2.7 I2V · 2026-04-25', protocol: 'current', resolutions: ['720p', '1080p'], durations: [2, 15], maxPromptChars: 5000, audio: 'automatic', maxImageMb: 20, lastFrame: true },
+  { id: 'wan2.6-i2v', label: 'Wan 2.6 I2V', protocol: 'legacy', resolutions: ['720p', '1080p'], durations: [2, 15], maxPromptChars: 1500, audio: 'automatic', maxImageMb: 20, lastFrame: false },
+  { id: 'wan2.6-i2v-flash', label: 'Wan 2.6 I2V Flash', protocol: 'legacy', resolutions: ['720p', '1080p'], durations: [2, 15], maxPromptChars: 1500, audio: 'toggle', maxImageMb: 20, lastFrame: false },
+  { id: 'wan2.5-i2v-preview', label: 'Wan 2.5 I2V Preview', protocol: 'legacy', resolutions: ['480p', '720p', '1080p'], durations: [5, 10], maxPromptChars: 1500, audio: 'automatic', maxImageMb: 20, lastFrame: false },
+  { id: 'wan2.2-i2v-flash', label: 'Wan 2.2 I2V Flash', protocol: 'legacy', resolutions: ['480p', '720p'], durations: [5], maxPromptChars: 800, audio: 'silent', maxImageMb: 10, lastFrame: false },
+  { id: 'wan2.2-i2v-plus', label: 'Wan 2.2 I2V Plus', protocol: 'legacy', resolutions: ['480p', '1080p'], durations: [5], maxPromptChars: 800, audio: 'silent', maxImageMb: 10, lastFrame: false },
+  { id: 'wan2.1-i2v-turbo', label: 'Wan 2.1 I2V Turbo', protocol: 'legacy', resolutions: ['480p', '720p'], durations: [3, 5], maxPromptChars: 800, audio: 'silent', maxImageMb: 10, lastFrame: false },
+  { id: 'wan2.1-i2v-plus', label: 'Wan 2.1 I2V Plus', protocol: 'legacy', resolutions: ['720p'], durations: [5], maxPromptChars: 800, audio: 'silent', maxImageMb: 10, lastFrame: false },
+] as const;
+
+export function wanVideoCapabilities(model: string) {
+  const listed = wanVideoModels.find(item => item.id === model);
+  if (listed) return listed;
+  // Dated image-to-video snapshots share their base model's request protocol.
+  const snapshot = /^(wan2\.[167]-i2v(?:-flash|-plus|-turbo)?)-(\d{4}-\d{2}-\d{2})$/.exec(model);
+  if (!snapshot) return null;
+  const base = wanVideoModels.find(item => item.id === snapshot[1]);
+  return base ? { ...base, id: model, label: model } : null;
+}
+export function wanVideoDurationSupported(model: string, seconds: number) {
+  const cap = wanVideoCapabilities(model);
+  if (!cap || !Number.isInteger(seconds)) return false;
+  if (model === 'wan2.5-i2v-preview') return seconds === 5 || seconds === 10;
+  if (cap.durations.length === 1) return seconds === cap.durations[0];
+  return seconds >= cap.durations[0] && seconds <= cap.durations[1];
 }
 
 /** ModelArk video models with a verified image-to-video workflow in Film Studio. */
@@ -68,6 +98,14 @@ export const paidVideoOptionsSchema = z.discriminatedUnion('provider', [
     generateAudio: z.boolean(),
     watermark: z.boolean(),
     seed: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
+  }).strict(),
+  z.object({
+    provider: z.literal('wan'),
+    durationSec: z.number().int().min(2).max(15),
+    resolution: z.enum(['480p', '720p', '1080p']),
+    watermark: z.boolean(),
+    generateAudio: z.boolean(),
+    promptExtend: z.boolean(),
   }).strict(),
 ]);
 

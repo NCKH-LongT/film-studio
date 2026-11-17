@@ -20,7 +20,7 @@ export class TokenBillingService {
         ...(projectId ? { projectId } : { actorUserId: userId }),
         OR: [
           { provider: 'byteplus', workflow: 'asset_image' },
-          { provider: { in: ['seedance', 'viggle', 'kling'] }, workflow: 'provider_image_to_video' }
+          { provider: { in: ['seedance', 'viggle', 'kling', 'wan'] }, workflow: 'provider_image_to_video' }
         ]
       },
       _count: { id: true, actualCost: true },

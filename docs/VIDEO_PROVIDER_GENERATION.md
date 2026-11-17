@@ -1,8 +1,16 @@
 # Tạo video từ Script Studio
 
-Trong **Script Studio → chọn cảnh → Prompt video**, chọn shot và Viggle, Kling hoặc **BytePlus · Seedance**. Với BytePlus, chọn model trước khi bấm **Tạo gói prompt**. Film Studio lấy kịch bản đã duyệt, prompt của shot và các phiên bản ảnh đã ghim vào cảnh. Bảng hiển thị ảnh được dùng, ảnh còn thiếu và trạng thái kết nối provider. Chọn thông số video cho job hiện tại, xác nhận chi phí rồi bấm **Tạo video từ ảnh và prompt**. Model và thông số được lưu cùng job; video hoàn tất xuất hiện ngay bên dưới để preview và duyệt take.
+Trong **Script Studio → chọn cảnh → Prompt video**, chọn shot và Viggle, Kling, **Alibaba · Wan** hoặc **BytePlus · Seedance**. Với Wan và BytePlus, chọn model trước khi bấm **Tạo gói prompt**; để trống để dùng model mặc định của tài khoản hoặc server. Film Studio lấy kịch bản đã duyệt, prompt của shot và các phiên bản ảnh đã ghim vào cảnh. Bảng hiển thị ảnh được dùng, ảnh còn thiếu và trạng thái kết nối provider. Chọn thông số video cho job hiện tại, xác nhận chi phí rồi bấm **Tạo video từ ảnh và prompt**. Model và thông số được lưu cùng job; video hoàn tất xuất hiện ngay bên dưới để preview và duyệt take.
+
+Liêm Studio có thể dùng MCP `film_prepare_shot_seedance_mini` để lấy prompt và ID ảnh đã duyệt của một shot, rồi `film_generate_shot_seedance_mini` để tạo take bằng đúng model `dreamina-seedance-2-0-mini-260615`. Xem [hợp đồng MCP và ví dụ gọi](PROJECT_AND_EXTERNAL_AI_MCP.md#gọi-seedance-20-mini-cho-từng-shot-từ-liêm-studio).
 
 ## Cấu hình
+
+### Wan theo tài khoản
+
+Vào **Hồ sơ & token → API key provider** để lưu Wan API key cá nhân và chọn model, khu vực. Người dùng thường luôn dùng key cá nhân; admin có thể chọn key hệ thống (`WAN_API_KEY`, `WAN_MODEL`, `WAN_REGION` trong môi trường server) hoặc key cá nhân. Khu vực `intl` dùng Singapore, `china` dùng Bắc Kinh; key phải thuộc cùng khu vực. Key cá nhân được mã hóa và không đọc ngược qua web hoặc MCP. Cấu hình hệ thống cần deploy lại API và media-worker; thay lựa chọn cá nhân không cần deploy. Cần bật `ENABLE_PAID_PROVIDERS=true` và xác nhận từng job có phí.
+
+Wan trong Film Studio tạo **take cho shot từ ảnh đã duyệt**. Danh sách model gợi ý gồm Wan 2.7, 2.6, 2.5, 2.2 và 2.1 image-to-video; người dùng có thể gõ ID snapshot có hậu tố ngày của họ 2.7, 2.6 và 2.1 tương thích. Model 2.7 hỗ trợ ảnh cuối, các model cũ gửi một ảnh đầu. Form giới hạn thời lượng, độ phân giải, âm thanh và độ dài prompt theo model đã chọn. Model phải khả dụng trong tài khoản Alibaba của key đang dùng. Giá Wan không cố định trong Film Studio; kiểm tra giá của model tại Alibaba trước khi gửi. Sau khi duyệt take, bước dựng phim ghép các clip bằng FFmpeg, không tạo thêm một video bằng Wan. Xem [API Wan 2.7](https://help.aliyun.com/en/model-studio/image-to-video-general-api-reference) và [API Wan 2.1–2.6](https://www.alibabacloud.com/help/en/model-studio/legacy-image-to-video-api-reference).
 
 Giữ API key trong Jenkins Secret File `.env` trên server, tuyệt đối không đặt trong frontend hoặc Git:
 

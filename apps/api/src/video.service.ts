@@ -6,7 +6,7 @@ import { Db } from './db';
 import { StudioService } from './studio.service';
 import { ProductionVideoService } from './production-video.service';
 import { jobTelemetry } from '@film/job-telemetry';
-import { bytePlusVideoCapabilities, bytePlusVideoModels, paidVideoOptionsSchema, videoPromptCharacterLimit } from '@film/schemas';
+import { bytePlusVideoCapabilities, bytePlusVideoModels, wanVideoCapabilities, wanVideoDurationSupported, paidVideoOptionsSchema, videoPromptCharacterLimit } from '@film/schemas';
 import { TokenBillingService } from './token-billing.service';
 
 @Injectable()
@@ -18,7 +18,7 @@ export class VideoService {
   async generate(userId: string, shotId: string, b: { provider: string; model?: string; prompt?: string; durationSec?: number; options?: unknown; imageVersionIds?: string[]; idempotencyKey: string; confirmPaid?: boolean }) {
     const shot=await this.shot(userId,shotId,'EDITOR');
     if(typeof b.idempotencyKey!=='string'||b.idempotencyKey.length<8||b.idempotencyKey.length>128)throw new BadRequestException('Invalid idempotency key');
-    const paid = ['viggle','kling','seedance'].includes(b.provider);
+    const paid = ['viggle','kling','seedance','wan'].includes(b.provider);
     if(!paid && (b.provider!=='mock'||b.model!=='mock-video'||!b.prompt?.trim()||!Number.isInteger(b.durationSec)||b.durationSec!<1||b.durationSec!>10))throw new BadRequestException('Invalid mock video request');
     if(paid && (process.env.ENABLE_PAID_PROVIDERS!=='true'||b.confirmPaid!==true))throw new BadRequestException('Paid provider disabled or not confirmed');
     const parsedOptions = paid ? paidVideoOptionsSchema.safeParse(b.options) : null;
@@ -26,17 +26,24 @@ export class VideoService {
     const options = parsedOptions?.success ? parsedOptions.data : null;
     const bytePlusModel = b.provider==='seedance' ? b.model || process.env.BYTEPLUS_MODEL || process.env.SEEDANCE_MODEL || bytePlusVideoModels[0].id : '';
     const bytePlusCapabilities = bytePlusVideoCapabilities(bytePlusModel);
+    const wanModel = b.provider === 'wan' ? b.model || '' : '';
+    const wanCapabilities = wanModel ? wanVideoCapabilities(wanModel) : null;
     if(options?.provider==='seedance' && (!bytePlusCapabilities || options.durationSec>bytePlusCapabilities.maxDurationSec || !bytePlusCapabilities.resolutions.some(resolution=>resolution===options.resolution)))throw new BadRequestException('Model BytePlus không hỗ trợ thời lượng hoặc độ phân giải đã chọn');
     if(options?.provider==='seedance' && options.seed!==undefined && !bytePlusCapabilities?.supportsSeed)throw new BadRequestException('Seed chỉ hỗ trợ Seedance 2.5 trong luồng này');
-    const pack = paid ? await this.production.compose(userId,shotId,b.provider,{durationSec:options!.durationSec,aspectRatio:'aspectRatio' in options! ? options.aspectRatio : undefined},b.provider==='seedance' ? bytePlusModel : undefined) : null;
+    if (options?.provider === 'wan' && wanModel && (!wanCapabilities || !wanVideoDurationSupported(wanModel, options.durationSec) || !(wanCapabilities.resolutions as readonly string[]).includes(options.resolution) || wanCapabilities.audio === 'silent' && options.generateAudio || wanCapabilities.audio === 'automatic' && !options.generateAudio)) throw new BadRequestException('Model Wan không hỗ trợ thời lượng, độ phân giải hoặc âm thanh đã chọn');
+    const pack = paid ? await this.production.compose(userId,shotId,b.provider,{durationSec:options!.durationSec,aspectRatio:'aspectRatio' in options! ? options.aspectRatio : undefined},b.provider==='seedance' ? bytePlusModel : b.provider === 'wan' ? b.model : undefined) : null;
+    if (pack?.provider === 'wan') {
+      const cap = wanVideoCapabilities(pack.providerModel);
+      if (!cap || options?.provider !== 'wan' || !wanVideoDurationSupported(pack.providerModel, options.durationSec) || !(cap.resolutions as readonly string[]).includes(options.resolution) || cap.audio === 'silent' && options.generateAudio || cap.audio === 'automatic' && !options.generateAudio) throw new BadRequestException('Model Wan không hỗ trợ thông số đã chọn');
+    }
     if(pack && (!pack.providerConfigured || pack.missingPrerequisites.length))throw new BadRequestException(!pack.providerConfigured ? 'Provider API key/model chưa cấu hình' : `Thiếu điều kiện: ${pack.missingPrerequisites.join(', ')}`);
     const selectedImages = pack ? b.imageVersionIds ?? pack.submissionImageIds : [];
     if(pack) {
-      const mode = options?.provider === 'viggle' ? options.imageMode : options?.provider === 'kling' || options?.provider === 'seedance' && bytePlusCapabilities?.imageMode === 'first_frame' ? 'first_frame' : 'references';
+      const mode = options?.provider === 'viggle' ? options.imageMode : options?.provider === 'kling' || options?.provider === 'wan' || options?.provider === 'seedance' && bytePlusCapabilities?.imageMode === 'first_frame' ? 'first_frame' : 'references';
       const allowed = pack.availableImageIds;
       const maximum = options?.provider === 'viggle' ? mode === 'references' ? 4 : 1 : pack.maxReferenceImages;
       if(!Array.isArray(selectedImages)||!selectedImages.length||selectedImages.length>maximum||new Set(selectedImages).size!==selectedImages.length||selectedImages.some(id=>typeof id!=='string'||!allowed.includes(id)))throw new BadRequestException(`Chọn 1–${maximum} ảnh đã ghim cho shot và đúng chế độ provider`);
-      const maxPromptChars = videoPromptCharacterLimit(b.provider);
+      const maxPromptChars = b.provider === 'wan' ? wanVideoCapabilities(pack.providerModel)?.maxPromptChars || 1500 : videoPromptCharacterLimit(b.provider);
       if(typeof b.prompt!=='string'||!b.prompt.trim()||b.prompt.length>maxPromptChars)throw new BadRequestException(`Prompt video ${b.provider} phải có 1–${maxPromptChars} ký tự`);
     }
     const durationSec = options?.durationSec ?? b.durationSec!;
@@ -49,9 +56,10 @@ export class VideoService {
     const model=pack ? pack.providerModel : b.model!;
     const mappedImages = pack ? selectedImages.map((id,index) => { const ref=pack.attachments.find(item=>item.assetVersionId===id);const choice=pack.imageChoices.find(item=>item.id===id);return `[Image ${index+1}] ${ref ? `${ref.role} ${ref.name}, ${ref.variant}, file ${ref.fileName}`.slice(0, 150) : choice ? `${choice.type} ${choice.assetName}, file ${choice.fileName}`.slice(0, 150) : 'approved project image'}`; }).join('\n') : '';
     const annotatedPrompt = pack ? `Uploaded images in order:\n${mappedImages}\n\n${b.prompt!.trim()}` : '';
-    const paidPrompt = pack ? annotatedPrompt.length <= videoPromptCharacterLimit(b.provider) ? annotatedPrompt : b.prompt!.trim() : '';
-    const lastFrameVersionId = pack && (options?.provider==='kling'||options?.provider==='viggle'&&options.imageMode==='first_frame') && selectedImages[0]===pack.firstFrameAssetVersionId ? pack.lastFrameAssetVersionId : null;
-    const input=pack ? {prompt:paidPrompt,durationSec,aspectRatio:pack.aspectRatio,options,firstFrameVersionId:options?.provider==='seedance'&&bytePlusCapabilities?.imageMode!=='first_frame'||options?.provider==='viggle'&&options.imageMode==='references'?null:selectedImages[0],lastFrameVersionId:options?.provider==='seedance'?null:lastFrameVersionId,imageVersionIds:selectedImages,scriptVersionId:approved.id} : {prompt:b.prompt,durationSec,firstFrameVersionId:first!.assetVersionId,lastFrameVersionId:last?.assetVersionId,scriptVersionId:approved.id};
+    const providerPromptLimit = b.provider === 'wan' && pack ? wanVideoCapabilities(pack.providerModel)?.maxPromptChars || 1500 : videoPromptCharacterLimit(b.provider);
+    const paidPrompt = pack ? annotatedPrompt.length <= providerPromptLimit ? annotatedPrompt : b.prompt!.trim() : '';
+    const lastFrameVersionId = pack && (options?.provider==='kling'||options?.provider==='wan' && wanVideoCapabilities(pack.providerModel)?.lastFrame || options?.provider==='viggle'&&options.imageMode==='first_frame') && selectedImages[0]===pack.firstFrameAssetVersionId ? pack.lastFrameAssetVersionId : null;
+    const input=pack ? {prompt:paidPrompt,durationSec,aspectRatio:pack.aspectRatio,options,firstFrameVersionId:options?.provider==='seedance'&&bytePlusCapabilities?.imageMode!=='first_frame'||options?.provider==='viggle'&&options.imageMode==='references'?null:selectedImages[0],lastFrameVersionId:options?.provider==='seedance'?null:lastFrameVersionId,imageVersionIds:selectedImages,scriptVersionId:approved.id,...(b.provider === 'wan' ? { wanRegion: pack.wanRegion, credentialSource: pack.credentialSource } : {})} : {prompt:b.prompt,durationSec,firstFrameVersionId:first!.assetVersionId,lastFrameVersionId:last?.assetVersionId,scriptVersionId:approved.id};
     const viggleRate=options?.provider==='viggle'?({ '480p':1,'768p':1,'1080p':2,'2k':3,'4k':5 } as const)[options.resolution]:0;
     const tokenCost=b.provider==='seedance'?await this.billing.quote('seedance',durationSec):0;
     const job=await this.db.$transaction(async tx => {

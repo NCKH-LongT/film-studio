@@ -10,6 +10,7 @@ import { request as httpsRequest } from 'node:https';
 import { Redis } from 'ioredis';
 import { z } from 'zod';
 import { OAuthGateway } from './oauth.js';
+import { seedanceMiniModel, seedanceMiniRequest, type SeedanceMiniPack } from './seedance-mini.js';
 
 const localDev = process.env.MCP_LOCAL_DEV === 'true';
 const publicOrigin = process.env.MCP_PUBLIC_ORIGIN;
@@ -121,9 +122,11 @@ function serverFor(token: string, scope: string) {
   server.registerTool('film_get_help', { description: 'Read a concise Film Studio usage guide, including how to submit scripts, import Drive images, regenerate assets and approve drafts in the web UI. Use when the user asks how to operate the plugin.', inputSchema: {}, annotations: { readOnlyHint: true }, _meta: authMeta }, async () => result({ web: publicOrigin || 'Film Studio Web', steps: [
     'Find the project with film_find_projects, then read film_get_project_state. Use film_get_project_web_links to give the user a browser link for the project or a review tab.',
     'Before asking for paid image or video generation, call film_get_generation_pricing for the current Film Studio token tariff and provider reference examples. Use film_get_generation_cost_stats to review recorded usage.',
+    'For Wan video, call film_get_wan_video_settings to see the connected account model, region and key status. Only the account owner can set its own key. Never echo a key in a tool result or project content.',
     'Submit screenplay with film_submit_byteplus_script or image catalog with film_submit_image_prompt_catalog. These are drafts; approve in Web → AI Studio, then Review Inbox.',
     'For public Drive images call film_queue_drive_import, poll film_get_import_status and approve images in Web → Review Inbox.',
     'For generated PNGs call film_upload_generated_image with the actual file; for replacement albums read film_get_asset_regeneration_plan, then call film_upload_asset_replacement for each version ID.',
+    'For each Seedance 2.0 Mini shot, call film_prepare_shot_seedance_mini to inspect the composed prompt, approved image version IDs and missing prerequisites. After the account owner confirms the paid call, use film_generate_shot_seedance_mini with the same projectId and shotId.',
     'Use film_get_episode_work or film_get_shot_work before film_sync_scene_shots. Revision conflicts require rereading the project.',
     'To share approved character, prop or location albums across dashboards, use film_list_assets for the source asset ID, film_share_asset to publish it to the shared library, film_list_shared_assets to find the shared item ID, then film_import_shared_asset with the target project ID. Sharing is visible to all Film Studio users; ask the user before publishing. A missing stored image causes a clear error and is never reported as shared or imported.',
     'For a full rebuild, read film_get_asset_catalog and film_get_script_transfer, preview deletion with film_preview_episode_reset, then use film_delete_episodes only after the user reviews the effects. Import new episodes/shots with film_preview_episode_import and film_import_episodes. With autoMapAssets enabled, use exact approved referenceFileNames, assetIds or character names in scene/shot content; inspect assetMapping.unresolved before applying. For existing shots without asset links, use film_preview_asset_mapping then film_map_script_assets with the returned currentRevision. Explicit version IDs take priority.',
@@ -149,9 +152,10 @@ function serverFor(token: string, scope: string) {
       },
       toolCoverage: [
         { tools: ['film_generate_image', 'film_generate_character_images'], provider: 'byteplus', model: 'dola-seedream-5-0-flash-260915', pricing: 'seedream' },
-        { tools: ['film_generate_shot_video', 'film_create_video'], provider: 'seedance', pricing: 'seedance' },
+        { tools: ['film_generate_shot_video', 'film_generate_shot_seedance_mini', 'film_create_video'], provider: 'seedance', pricing: 'seedance' },
         { tools: ['film_generate_shot_video', 'film_create_video'], provider: 'viggle', pricing: 'unknown; check the Viggle account quote before submitting' },
         { tools: ['film_generate_shot_video', 'film_create_video'], provider: 'kling', pricing: 'unknown; check the Kling account quote before submitting' },
+        { tools: ['film_generate_shot_video', 'film_create_video'], provider: 'wan', pricing: 'unknown; check the Alibaba Model Studio account quote before submitting' },
         { tools: ['film_generate_image', 'film_generate_shot_video'], provider: 'mock', pricing: 'no external model charge' }
       ],
       filmStudioTokens: {
@@ -166,6 +170,10 @@ function serverFor(token: string, scope: string) {
     });
   });
   server.registerTool('film_get_generation_cost_stats', { description: 'Read recorded image/video generation job counts and Film Studio token charges by provider, model and status. Optionally scope to a project the connected user may view. Missing provider actual USD charges remain null.', inputSchema: { projectId: z.string().min(1).optional() }, annotations: { readOnlyHint: true }, _meta: authMeta }, async ({ projectId }) => result(await call(`generation-costs${projectId ? `?projectId=${encodeURIComponent(projectId)}` : ''}`)));
+  server.registerTool('film_get_wan_video_settings', { description: 'Read the connected user’s Wan image-to-video model, region, credential source, key configured status and supported model catalog. Never returns the API key. Film rendering assembles approved takes with FFmpeg; Wan creates shot takes.', inputSchema: {}, annotations: { readOnlyHint: true }, _meta: authMeta }, async () => result(await call('me/wan-video-settings')));
+  server.registerTool('film_set_wan_video_settings', { description: 'Select the Wan model and key source for future shot take jobs. Regular users must use a personal key; only admins may select the system key. This does not call Wan or incur charges.', inputSchema: { model: z.string(), region: z.enum(['intl', 'china']), keySource: z.enum(['personal', 'system']) }, annotations: { readOnlyHint: false, destructiveHint: false }, _meta: authMeta }, async body => result(await call('me/wan-video-settings', 'PUT', body)));
+  server.registerTool('film_set_wan_api_key', { description: 'Store or replace the connected user’s own Wan API key, encrypted on the Film Studio server. The key is never returned. Use only when the account owner explicitly provides the key to this MCP client; entering it on Film Studio Web avoids sharing it with the AI host.', inputSchema: { apiKey: z.string().min(8).max(12000) }, annotations: { readOnlyHint: false, destructiveHint: false }, _meta: authMeta }, async ({ apiKey }) => result(await call('me/provider-keys/wan', 'PUT', { value: apiKey })));
+  server.registerTool('film_delete_wan_api_key', { description: 'Delete the connected user’s personal Wan API key. Existing submitted jobs may fail if they still need the key to poll.', inputSchema: {}, annotations: { readOnlyHint: false, destructiveHint: true }, _meta: authMeta }, async () => result(await call('me/provider-keys/wan', 'DELETE')));
   registerAppTool(server, 'film_open_studio', {
     title: 'Open Film Studio',
     description: 'Show the Film Studio project board inside an MCP Apps capable host. Optionally open one project and its current brief, progress, and review count.',
@@ -342,6 +350,17 @@ function serverFor(token: string, scope: string) {
     return result({ takeId, offset, total: Number(match[3]), base64: bytes.toString('base64') });
   });
   server.registerTool('film_generate_shot_video', { description: 'Queue a video take for an approved shot. Paid provider requests require explicit confirmPaid and provider-specific options; check the shot work packet first.', inputSchema: { shotId: z.string(), request: z.record(z.string(), z.unknown()) }, annotations: { readOnlyHint: false, destructiveHint: false }, _meta: authMeta }, async ({ shotId, request }) => result(await call(`shots/${encodeURIComponent(shotId)}/video-generations`, 'POST', request)));
+  server.registerTool('film_prepare_shot_seedance_mini', { description: 'Compose the approved shot prompt and matching approved image versions for Seedance 2.0 Mini. Returns selected and available image IDs, reference filenames, readiness and provider status. Read-only; no paid video job is sent.', inputSchema: { projectId: z.string().min(1), shotId: z.string().min(1) }, annotations: { readOnlyHint: true }, _meta: authMeta }, async ({ projectId, shotId }) => {
+    const pack = await call(`shots/${encodeURIComponent(shotId)}/production-prompt?provider=seedance&model=${encodeURIComponent(seedanceMiniModel)}`) as SeedanceMiniPack;
+    if (pack.projectId !== projectId || pack.shotId !== shotId) throw new Error('Shot không thuộc project đã chọn');
+    return result(pack);
+  });
+  server.registerTool('film_generate_shot_seedance_mini', { description: 'Queue one Seedance 2.0 Mini video take from a shot prompt and its approved image versions. Requires explicit paid confirmation and an idempotency key. Poll film_get_job; preview and review the pending take separately.', inputSchema: { projectId: z.string().min(1), shotId: z.string().min(1), idempotencyKey: z.string().min(8).max(128), confirmPaid: z.literal(true), prompt: z.string().min(1).max(5000).optional(), imageVersionIds: z.array(z.string().min(1)).min(1).max(9).optional(), durationSec: z.number().int().min(4).max(15).optional(), resolution: z.enum(['480p', '720p']).optional(), generateAudio: z.boolean().optional(), watermark: z.boolean().optional() }, annotations: { readOnlyHint: false, destructiveHint: false }, _meta: authMeta }, async input => {
+    const pack = await call(`shots/${encodeURIComponent(input.shotId)}/production-prompt?provider=seedance&model=${encodeURIComponent(seedanceMiniModel)}`) as SeedanceMiniPack;
+    const request = seedanceMiniRequest(pack, input);
+    const job = await call(`shots/${encodeURIComponent(input.shotId)}/video-generations`, 'POST', request) as { id: string; status: string };
+    return result({ projectId: input.projectId, shotId: input.shotId, jobId: job.id, status: job.status, provider: 'seedance', model: seedanceMiniModel, nextStep: 'Poll film_get_job(projectId, jobId), then preview the take and call film_review_take only after human review.' });
+  });
   server.registerTool('film_start_shot_transcription', { description: 'Transcribe the audio of one approved take to timed subtitles for its shot. Returns a job ID; poll film_get_shot_srt.', inputSchema: { projectId: z.string(), takeId: z.string(), durationSec: z.number().positive().max(300) }, annotations: { readOnlyHint: false, destructiveHint: false }, _meta: authMeta }, async ({ projectId, takeId, durationSec }) => result(await call(`projects/${encodeURIComponent(projectId)}/timeline/audio-subtitles`, 'POST', { clips: [{ takeId, trimStartSec: 0, durationSec }] })));
   server.registerTool('film_get_shot_srt', { description: 'Return SRT text from a completed one-take transcription job. The job must belong to this project and contain exactly one take.', inputSchema: { projectId: z.string(), jobId: z.string() }, annotations: { readOnlyHint: true }, _meta: authMeta }, async ({ projectId, jobId }) => {
     const job = await call(`projects/${encodeURIComponent(projectId)}/timeline/audio-subtitles/${encodeURIComponent(jobId)}`) as { status: string; error?: string; input?: { clips?: Array<{ takeId: string }> }; result?: { subtitles?: Array<{ startSec: number; endSec: number; text: string }> } };

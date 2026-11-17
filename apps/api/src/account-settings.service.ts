@@ -1,9 +1,11 @@
 import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { decryptProviderCredential, encryptProviderCredential } from '@film/schemas';
+import { wanVideoCapabilities } from '@film/schemas';
 import { Db } from './db';
 import { ProjectOverviewService } from './project-overview.service';
+import { resolveWanVideoSettings } from './wan-video-settings';
 
-const providers = ['bytedance', 'byteplus', 'viggle', 'kling', 'firebase'] as const;
+const providers = ['bytedance', 'byteplus', 'viggle', 'kling', 'wan', 'firebase'] as const;
 export type UserProvider = typeof providers[number];
 
 @Injectable()
@@ -16,6 +18,13 @@ export class AccountSettingsService {
   async keys(userId: string) {
     const rows = await this.db.userProviderKey.findMany({ where: { userId }, select: { provider: true, updatedAt: true } });
     return providers.map(provider => ({ provider, configured: rows.some(row => row.provider === provider), updatedAt: rows.find(row => row.provider === provider)?.updatedAt || null }));
+  }
+  async wanSettings(userId: string) { return resolveWanVideoSettings(this.db, userId); }
+  async saveWanSettings(userId: string, body: { model?: string; region?: string; keySource?: string }) {
+    if (!body || !wanVideoCapabilities(body.model || '') || !['intl', 'china'].includes(body.region || '') || !['personal', 'system'].includes(body.keySource || '')) throw new BadRequestException('Chọn model Wan, khu vực và nguồn API key hợp lệ');
+    if (body.keySource === 'system') await this.admin(userId);
+    await this.db.wanVideoPreference.upsert({ where: { userId }, create: { userId, model: body.model!, region: body.region!, keySource: body.keySource! }, update: { model: body.model!, region: body.region!, keySource: body.keySource! } });
+    return this.wanSettings(userId);
   }
   async saveKey(userId: string, provider: string, value: string) {
     if (!providers.includes(provider as UserProvider)) throw new BadRequestException('Provider không hỗ trợ');

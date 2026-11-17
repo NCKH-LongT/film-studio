@@ -44,7 +44,7 @@ async function generate(jobId: string) {
   await db.generationJob.update({where:{id:jobId},data:{status:'PROCESSING'}});
   const log=(stage:string,message:string,progress?:number,level:'info'|'error'='info')=>jobTelemetry.append(job.projectId,'generation',jobId,stage,message,progress,level);
   await log('PROCESSING','Bắt đầu tạo video cho shot',5);
-  const input=job.input as {durationSec:number;prompt:string;aspectRatio?:string;options?:PaidVideoOptions;imageVersionIds?:string[];firstFrameVersionId?:string;lastFrameVersionId?:string};const dir=await mkdtemp(join(tmpdir(),'film-video-'));
+  const input=job.input as {durationSec:number;prompt:string;aspectRatio?:string;options?:PaidVideoOptions;imageVersionIds?:string[];firstFrameVersionId?:string;lastFrameVersionId?:string;wanRegion?:'intl'|'china';credentialSource?:'personal'|'system'};const dir=await mkdtemp(join(tmpdir(),'film-video-'));
   try {
     const output=join(dir,'take.mp4');
     await log('GENERATING',job.provider==='mock'?'Đang tạo clip giả lập':`Đang gửi ${(job.input as { imageVersionIds?: string[] }).imageVersionIds?.length || 0} ảnh cho ${job.provider}`,20);
@@ -72,8 +72,9 @@ async function generate(jobId: string) {
       const lastFrame=job.provider!=='seedance'&&input.lastFrameVersionId&&byId.has(input.lastFrameVersionId)?await download(byId.get(input.lastFrameVersionId)!):null;
       if(job.provider==='seedance'&&trustedImageUrls.some(Boolean)) await log('GENERATING',`Gửi ${trustedImageUrls.filter(Boolean).length} URL ảnh gốc Seedream tới ModelArk; các ảnh khác gửi Base64`,20);
       const keyRow = job.actorUserId ? await db.userProviderKey.findUnique({ where: { userId_provider: { userId: job.actorUserId, provider: job.provider === 'seedance' ? 'byteplus' : job.provider } } }) || (job.provider === 'seedance' ? await db.userProviderKey.findUnique({ where: { userId_provider: { userId: job.actorUserId, provider: 'bytedance' } } }) : null) : null;
+      if (job.provider === 'wan' && input.credentialSource === 'system' && (!job.actorUserId || (await db.user.findUnique({ where: { id: job.actorUserId }, select: { role: true } }))?.role !== 'ADMIN')) throw new Error('Chỉ admin được dùng Wan API key hệ thống');
       const apiKey = keyRow ? decryptProviderCredential(keyRow.encryptedValue) : null;
-      const result=await generatePaidVideo({provider:job.provider as PaidProvider,model:job.model,prompt:input.prompt,durationSec:input.durationSec,aspectRatio:input.aspectRatio||'16:9',options:input.options,jobId:job.id,apiKey,images,trustedImageUrls:job.provider==='seedance'?trustedImageUrls:undefined,lastFrame,existingTaskId:job.providerJobId,onSubmitted:async id=>{await db.generationJob.update({where:{id:jobId},data:{providerJobId:id}});await log('SUBMITTED',`Provider đã nhận job ${id}`,25);},onProgress:async(message,progress)=>log('PROCESSING',message,progress)});
+      const result=await generatePaidVideo({provider:job.provider as PaidProvider,model:job.model,prompt:input.prompt,durationSec:input.durationSec,aspectRatio:input.aspectRatio||'16:9',options:input.options,jobId:job.id,apiKey,credentialSource:input.credentialSource,wanRegion:input.wanRegion,images,trustedImageUrls:job.provider==='seedance'?trustedImageUrls:undefined,lastFrame,existingTaskId:job.providerJobId,onSubmitted:async id=>{await db.generationJob.update({where:{id:jobId},data:{providerJobId:id}});await log('SUBMITTED',`Provider đã nhận job ${id}`,25);},onProgress:async(message,progress)=>log('PROCESSING',message,progress)});
       actualCost=result.actualCost;
       providerUsage=result.providerUsage;
       await log('DOWNLOADING','Đang tải video từ provider',75);
