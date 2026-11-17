@@ -1,6 +1,7 @@
 import { Body, Controller, Get, Headers, Inject, Param, Post, Res } from '@nestjs/common';
 import type { Response } from 'express';
 import { Readable } from 'node:stream';
+import sharp from 'sharp';
 import { StudioService } from './studio.service';
 import { AiStudioService } from './ai-studio.service';
 
@@ -18,9 +19,18 @@ export class AiStudioController {
   @Post('ai/albums/:id/send-to-inbox') sendAlbumToInbox(@Headers('authorization') a: string, @Param('id') id: string) { return this.ai.sendAlbumToInbox(this.user(a), id); }
   @Post('ai/albums/:id/retry') retryAlbum(@Headers('authorization') a: string, @Param('id') id: string, @Body() b: unknown) { return this.ai.retryAlbum(this.user(a), id, b); }
   @Post('ai/jobs/:id/review') review(@Headers('authorization') a: string, @Param('id') id: string, @Body() b: { action: 'approve'|'reject' }) { return this.ai.review(this.user(a), id, b.action); }
+  @Get('ai/jobs/:id/review-context') reviewContext(@Headers('authorization') a: string, @Param('id') id: string) { return this.ai.reviewContext(this.user(a), id); }
   @Get('ai/jobs/:id/image') async media(@Headers('authorization') a: string, @Param('id') id: string, @Res() res: Response) {
     const object = await this.ai.imageObject(this.user(a), id);
     res.setHeader('Content-Type', object.ContentType || 'image/png'); res.setHeader('Cache-Control', 'private, no-store');
     (object.Body as Readable).pipe(res);
+  }
+  @Get('ai/jobs/:id/image-preview') async preview(@Headers('authorization') a: string, @Param('id') id: string, @Res() res: Response) {
+    const object = await this.ai.imageObject(this.user(a), id);
+    res.setHeader('Content-Type', 'image/webp'); res.setHeader('Cache-Control', 'private, no-store');
+    const source = object.Body as Readable;
+    const transform = sharp().rotate().resize(640, 640, { fit: 'inside', withoutEnlargement: true }).webp({ quality: 75 });
+    source.on('error', () => res.destroy()); transform.on('error', () => res.destroy());
+    source.pipe(transform).pipe(res);
   }
 }

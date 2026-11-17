@@ -6,7 +6,7 @@ export async function proxyMcp(req: NextRequest) {
   const headers = new Headers(req.headers);
   for (const name of ['host', 'content-length', 'connection', 'x-forwarded-host', 'x-forwarded-proto']) headers.delete(name);
   try {
-    const response = await fetch(target, { method: req.method, headers, body: req.method === 'GET' || req.method === 'HEAD' ? undefined : await req.arrayBuffer(), redirect: 'manual', cache: 'no-store', signal: AbortSignal.timeout(30000) });
+    const response = await fetch(target, { method: req.method, headers, body: req.method === 'GET' || req.method === 'HEAD' ? undefined : await req.arrayBuffer(), redirect: 'manual', cache: 'no-store', signal: AbortSignal.timeout(120000) });
     const outHeaders = new Headers(response.headers);
     outHeaders.delete('content-length'); outHeaders.delete('content-encoding');
     outHeaders.set('Cache-Control', 'no-store');

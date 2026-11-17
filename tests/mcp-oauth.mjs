@@ -38,6 +38,14 @@ try {
   assert.equal(registered.response.status, 201, JSON.stringify(registered.data));
   const localClient = await json('/oauth/register', { client_name: 'Liêm Studio local', redirect_uris: ['http://127.0.0.1:18080/oauth/film/callback'] });
   assert.equal(localClient.response.status, 201, JSON.stringify(localClient.data));
+  const reviewRequest = new URL(gatewayUrl + '/oauth/authorize');
+  for (const [name, value] of Object.entries({ client_id: registered.data.client_id, redirect_uri: redirect, response_type: 'code', code_challenge: challenge, code_challenge_method: 'S256', state: 'review-scope-test', resource: `${origin}/mcp`, scope: 'film:read film:draft film:review' })) reviewRequest.searchParams.set(name, value);
+  assert.equal((await fetch(reviewRequest)).status, 400, 'ChatGPT callback cannot request review scope');
+  reviewRequest.searchParams.set('client_id', localClient.data.client_id);
+  reviewRequest.searchParams.set('redirect_uri', 'http://127.0.0.1:18080/oauth/film/callback');
+  const localReview = await fetch(reviewRequest);
+  assert.equal(localReview.status, 200, 'Liêm Studio callback can request review scope');
+  assert.match(await localReview.text(), /duyệt hoặc từ chối ảnh/);
   const badRedirect = await json('/oauth/register', { redirect_uris: ['https://attacker.example/callback'] });
   assert.equal(badRedirect.response.status, 400);
   const badLocalPath = await json('/oauth/register', { redirect_uris: ['http://127.0.0.1:18080/steal-code'] });

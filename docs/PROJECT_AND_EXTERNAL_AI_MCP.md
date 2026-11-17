@@ -1,6 +1,6 @@
 # AI Film Studio: chức năng và cách kết nối AI bên ngoài qua MCP
 
-Tài liệu này mô tả **mã đang chạy trong repository**. Dùng nó làm ngữ cảnh cho một AI client khi cần đọc hoặc thao tác với dự án. Danh sách tool thực tế được đăng ký tại `apps/mcp-server/src/main.ts`; API nghiệp vụ ở `apps/api/src`.
+Tài liệu này mô tả **giao diện kết nối trong mã nguồn** để Liêm Studio hoặc hệ thống khác đọc và thao tác với dự án. Danh sách tool thực tế được đăng ký tại `apps/mcp-server/src/main.ts`; API nghiệp vụ ở `apps/api/src`. Tính năng chỉ có trên website sau khi phiên bản tương ứng được triển khai.
 
 ## Dự án làm gì?
 
@@ -28,11 +28,60 @@ Người dùng → AI host có MCP → HTTPS /mcp → MCP gateway → /v1 API
                                                     └─ kho S3
 ```
 
-**Kết nối từ xa:** đăng ký URL `https://<domain-film-studio>/mcp` trong AI host, chọn OAuth nếu host hỗ trợ. Gateway công bố OAuth metadata ở `/.well-known/oauth-protected-resource` và `/.well-known/oauth-authorization-server`, dùng đăng nhập Film Studio, PKCE và scope `film:read film:draft`. URL triển khai trong repository là cùng origin với web; không dùng trực tiếp URL API `/v1` làm MCP server. Người dùng phải có quyền với project; tool chỉ thấy project được cấp quyền. Không đặt JWT, khóa provider hay mật khẩu trong prompt/tài liệu.
+**Kết nối từ xa:** đăng ký URL `https://<domain-film-studio>/mcp` trong AI host, chọn OAuth nếu host hỗ trợ. URL mặc định trong mã Liêm Studio là `https://ai-film.tiemnet.fun/mcp`; đổi bằng `FILM_MCP_URL` khi domain ai-film khác. Gateway công bố OAuth metadata ở `/.well-known/oauth-protected-resource` và `/.well-known/oauth-authorization-server`, dùng đăng nhập Film Studio và PKCE S256. Client thông thường xin `film:read film:draft`; Liêm Studio xin thêm `film:review`. Người dùng phải có quyền với project; tool chỉ thấy project được cấp quyền. Không đặt JWT, khóa provider hay mật khẩu trong prompt/tài liệu.
 
-**Local cho lập trình viên:** đặt `MCP_LOCAL_DEV=true`, chạy API và `pnpm --filter @film/mcp-server dev`, kết nối `http://127.0.0.1:43184/mcp` bằng Bearer JWT của tài khoản thử nghiệm. Chế độ này chỉ nghe loopback, không dành cho AI host từ xa.
+### URL và cổng kết nối
 
-**Liêm's Studio OAuth:** Gateway chấp nhận callback `http://127.0.0.1:<cổng>/oauth/film/callback` hoặc `http://localhost:<cổng>/oauth/film/callback` cho ứng dụng trên cùng máy với trình duyệt. Nếu Liêm's Studio chạy trên domain HTTPS, thêm origin (ví dụ `https://studio.example.com`) vào `MCP_OAUTH_ALLOWED_REDIRECT_ORIGINS` trong môi trường MCP gateway, triển khai lại và đặt `PUBLIC_BASE_URL` của Liêm's Studio đúng origin đó. Chỉ path `/oauth/film/callback` được chấp nhận; URL có query, fragment hoặc userinfo không hợp lệ. Chính sách ChatGPT connector vẫn được giữ.
+| Nơi chạy | Địa chỉ/cổng | Vai trò |
+| --- | --- | --- |
+| Internet | `https://<domain-film-studio>/mcp` trên HTTPS `443` | Endpoint MCP cho Liêm Studio và client bên ngoài. Ví dụ cấu hình mặc định: `https://ai-film.tiemnet.fun/mcp`. |
+| Internet | `https://<domain-film-studio>/.well-known/oauth-protected-resource` và `/.well-known/oauth-authorization-server` | Metadata để client tự tìm OAuth authorization/token/registration endpoint. |
+| Mạng Docker ai-film | `http://mcp:43184` | Gateway MCP nội bộ. Production web proxy chuyển `/mcp`, `/oauth/*` và metadata sang đây; không mở `43184` ra Internet. |
+| Mạng Docker ai-film | `http://api:43181/v1` | API nghiệp vụ do gateway gọi. Không dùng làm URL MCP của client. |
+| Máy chủ ai-film | `127.0.0.1:${FILM_WEB_HOST_PORT:-47180}` | Cổng web production mặc định để reverse proxy HTTPS chuyển tiếp. |
+| Máy chủ Liêm Studio | `127.0.0.1:18081` trong Jenkins production; `127.0.0.1:18080` ở local | Cổng web Liêm Studio cho reverse proxy HTTPS. Production dùng `PUBLIC_BASE_URL=https://congty.tiemnet.fun`; local có thể dùng callback loopback. |
+
+MCP và web ai-film dùng **cùng origin công khai**; client bên ngoài chỉ cần HTTPS `443`. Đừng cấu hình `http://api:43181`, `http://mcp:43184` hoặc cổng host `47180` làm remote MCP URL. Local dev riêng: `MCP_LOCAL_DEV=true`, API `http://127.0.0.1:43181`, gateway `http://127.0.0.1:43184/mcp`; chỉ dùng JWT thử nghiệm trên loopback.
+
+### Kết nối Liêm Studio
+
+1. Triển khai ai-film với `FILM_FRONTEND_URL` hoặc `FRONTEND_URL` là origin HTTPS công khai. Production Compose cho phép callback `https://congty.tiemnet.fun` theo mặc định; có thể ghi đè `MCP_OAUTH_ALLOWED_REDIRECT_ORIGINS` trong secret env của ai-film bằng **origin HTTPS của Liêm Studio** (không thêm `/oauth/film/callback`). Nhiều origin cách nhau bằng dấu phẩy.
+2. Triển khai Liêm Studio với `PUBLIC_BASE_URL` là origin HTTPS đó và `FILM_MCP_URL=https://<domain-film-studio>/mcp`. Ví dụ mặc định là `https://ai-film.tiemnet.fun/mcp`.
+3. Trong Liêm Studio, mở **Model & nhân sự → Film Studio MCP → Kết nối lại Film Studio**. Trình duyệt chuyển sang trang đăng nhập và đồng ý quyền của ai-film; OAuth trả về `PUBLIC_BASE_URL/oauth/film/callback`. Chọn dự án hoặc mở bảng sản xuất để tạo dự án mới.
+4. Nếu gặp `invalid_redirect_uri`, kiểm tra origin trong `MCP_OAUTH_ALLOWED_REDIRECT_ORIGINS`, `PUBLIC_BASE_URL` và callback thực tế. Sau khi thay đổi origin, triển khai lại gateway và kết nối lại để đăng ký OAuth client mới.
+
+Passcode và token MCP ở trang **MCP & xác nhận** của Liêm Studio thuộc **MCP server riêng của Liêm Studio**. Người dùng tự đặt passcode tối thiểu 8 ký tự; không gửi passcode cho AI. Kết nối Liêm Studio → ai-film dùng OAuth PKCE và token tự quản lý, **không dùng passcode hoặc token MCP riêng đó**.
+
+**Callback local:** Gateway cũng chấp nhận `http://127.0.0.1:<cổng>/oauth/film/callback` hoặc `http://localhost:<cổng>/oauth/film/callback` cho ứng dụng chạy cùng máy với trình duyệt. Chỉ path `/oauth/film/callback` được chấp nhận; URL có query, fragment hoặc userinfo không hợp lệ. Chính sách callback ChatGPT connector vẫn được giữ.
+
+Liêm Studio xin scope `film:review` khi kết nối lại. Scope này chỉ cấp cho OAuth client mà mọi callback đã đăng ký đều có path `/oauth/film/callback`; các callback ChatGPT không được xin scope duyệt. Trang đồng ý hiển thị rõ quyền duyệt, và API tiếp tục kiểm tra vai trò `REVIEWER` cho từng ảnh, kịch bản và take. Các tool duyệt chỉ xuất hiện với session có `film:review`. Từ bảng sản xuất Liêm Studio, người dùng có thể tạo/sửa dự án, gửi và nhập kịch bản, tạo ảnh/video, xem trước rồi duyệt ảnh/take, chuyển PNG qua MCP theo chunk, nhận dạng lời thoại của take đã duyệt và lấy SRT. Ảnh vừa tải lên vẫn nằm trong Review Inbox cho đến khi được duyệt.
+
+### Luồng dữ liệu cho hệ thống tích hợp
+
+| Nhu cầu | MCP tools và thứ tự gọi | Điều kiện/kết quả |
+| --- | --- | --- |
+| Tạo/sửa dự án | `film_get_account` → `film_create_project` (`workspaceId`) → `film_get_project` / `film_update_project` | Tài khoản cần quyền `EDITOR` trong workspace/project. `film_find_projects` chỉ trả dự án đang truy cập được. |
+| Gửi và chỉnh kịch bản | `film_submit_byteplus_script` → `film_list_jobs` → `film_get_review_context`; hoặc `film_get_script_transfer` → `film_preview_episode_import` → `film_import_episodes` → `film_get_episode_work` | Nhập JSON cần `baseRevision` hiện tại; người dùng xem cảnh/shot và duyệt qua `film_approve_episode_script`. |
+| Tạo ảnh bằng ai-film | `film_generate_image` → `film_list_jobs` / `film_get_job` → `film_get_generated_image_preview` → `film_review_generated_content(approve)` → `film_get_import_status` → `film_get_image_preview` → `film_review_import_image` | Lần duyệt đầu đưa ảnh vào Review Inbox; lần duyệt thứ hai mới tạo asset version. Provider có phí cần `confirmPaid` và cấu hình key/billing. |
+| Gửi PNG do Liêm Studio tạo | `film_begin_png_upload` → nhiều `film_append_png_chunk` → `film_finish_png_upload` → `film_get_import_status` → `film_review_import_image` | PNG thật ≤ 50 MiB, từng chunk ≤ 192 KiB, SHA-256 khớp, mã C/P/B/F thuộc catalog đã duyệt; upload riêng tư qua MCP, không cần URL file public. |
+| Tạo/duyệt take | `film_get_shot_work` → `film_generate_shot_video` → `film_get_project_takes` / `film_get_take_context` → `film_get_take_video_chunk` → `film_review_take` | Chỉ duyệt sau khi xem video; API kiểm tra quyền và shot/project. Provider có phí cần xác nhận chi phí. |
+| SRT của một shot | `film_start_shot_transcription` với take đã duyệt → `film_get_shot_srt(projectId, jobId)` sau khi job `READY` | Kết quả có `takeId`, `status`, `srt`; Liêm Studio lưu SRT vào SQLite và người dùng gắn vào shot nội bộ để dùng khi dựng tập. Nếu take không có thoại, SRT có thể rỗng. |
+| SRT cả bản phim | `film_get_render_srt(projectId, renderId)` | Render phải thuộc project được chọn và đã có phụ đề. |
+
+MCP trả dữ liệu JSON trong `content[0].text` (một số tool còn có `structuredContent`). Client cần đọc `isError`, không xem HTTP 200 là bằng chứng công việc đã thành công. Tác vụ tạo ảnh/video/phụ đề chạy bất đồng bộ: lưu ID, đọc trạng thái tới khi `READY` hoặc lỗi. Quyết định duyệt là thao tác của người dùng đăng nhập, không phải bước AI tự thực hiện.
+
+### Giới hạn của đồng bộ kế hoạch tự động
+
+Bảng sản xuất Liêm Studio ở trên gọi các tool đã triển khai và cho người dùng thao tác trực tiếp. **Worker đồng bộ theo kế hoạch phim của Liêm Studio dùng một hợp đồng khác và chưa thể chạy trọn luồng tự động với gateway hiện tại.** Hệ thống tích hợp cần phân biệt hai luồng khi đọc schema thực tế qua `tools/list`:
+
+| Worker kế hoạch Liêm Studio yêu cầu | Tình trạng ở gateway ai-film |
+| --- | --- |
+| `film_create_project` với `brief`, `sourcePlanId`, `idempotencyKey`; `film_update_project` với `sourceRevision` | Đã có tên tool, nhưng schema hiện dùng `workspaceId` khi tạo và object `changes` khi sửa; chưa có biên nhận/idempotency theo kế hoạch. |
+| `film_sync_plan_artifact` | Chưa có; các tool gửi kịch bản/catalog hiện là luồng riêng. |
+| `film_generate_character_images`, `film_create_video`, `film_render_project`, `film_get_generation_job` | Chưa có các tên và hợp đồng này. Hiện có `film_generate_image`, `film_generate_shot_video`, `film_get_job` và API render riêng; không xem chúng là tương đương tự động. |
+| `film_upload_asset_binary` | Chưa có tên này; bảng sản xuất dùng ba tool upload PNG theo chunk `film_begin_png_upload` → `film_append_png_chunk` → `film_finish_png_upload`. |
+
+Khi cần bật worker tự đồng bộ, phải thống nhất schema, biên nhận, idempotency, chi phí và trạng thái với [hợp đồng Liêm Studio](https://github.com/NCKH-LongT/cong-ty-lam-phim-liem-studio/blob/main/docs/FILM_PLAN_SYNC.md), rồi cập nhật adapter hoặc gateway. Không báo đã tạo dự án, ảnh hay video nếu worker dừng vì thiếu tool. Phần này không ngăn người dùng thao tác trong bảng sản xuất MCP.
 
 **Quy tắc cho AI client:** bắt đầu bằng `film_find_projects`, lấy đúng `projectId`, rồi `film_get_project_state`. Chỉ đọc cảnh/asset liên quan. Tool tạo kịch bản hoặc ảnh thường tạo **bản nháp chờ duyệt**; không nói đã lưu ảnh nếu chưa có bytes hoặc tool báo lỗi. Khi cần chia sẻ, phải hiểu rằng album được công bố cho **mọi tài khoản Film Studio**, và chỉ gọi `film_share_asset` khi người dùng yêu cầu rõ.
 
@@ -52,7 +101,7 @@ Người dùng → AI host có MCP → HTTPS /mcp → MCP gateway → /v1 API
 | Nhập/sửa script có kiểm tra revision | `film_get_script_transfer`, `film_preview_episode_import`, `film_import_episodes` | Project và JSON script | Preview, xung đột revision hoặc kết quả nhập. |
 | Mở card trong host hỗ trợ MCP Apps | `film_open_studio` | tùy chọn `projectId` | UI resource và trạng thái project. |
 
-`film_get_help` trả hướng dẫn ngắn ngay trong MCP. Các tool khác về prompt, Drive, shot và video được mô tả tại `apps/mcp-server/src/main.ts`. MCP không cung cấp quyền duyệt asset hay kịch bản thay người dùng.
+`film_get_help` trả hướng dẫn ngắn ngay trong MCP. Các tool khác về prompt, Drive, shot và video được mô tả tại `apps/mcp-server/src/main.ts`. Các tool duyệt chỉ xuất hiện sau khi Liêm Studio được người dùng cấp scope `film:review`; quyết định duyệt vẫn do người dùng thực hiện trên trang Liêm Studio và API kiểm tra quyền tài khoản.
 
 ## Chia sẻ asset giữa các dashboard
 

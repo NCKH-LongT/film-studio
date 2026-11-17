@@ -214,6 +214,13 @@ export class AiStudioService {
     if (job.workflow === 'image_prompt_catalog') return this.imagePromptCatalog.approveDraft(userId, job.id);
     return this.sendImageToInbox(userId, job);
   }
+  async reviewContext(userId: string, id: string) {
+    const job = await this.db.generationJob.findUnique({ where: { id }, select: { id: true, projectId: true, workflow: true, status: true, input: true, result: true } });
+    if (!job || !['film_plan', 'asset_image', 'image_prompt_catalog'].includes(job.workflow)) throw new NotFoundException();
+    await this.studio.project(userId, job.projectId);
+    return { id: job.id, projectId: job.projectId, workflow: job.workflow, status: job.status, input: job.input,
+      result: job.workflow === 'asset_image' ? null : job.result };
+  }
   private async approvePlan(userId: string, job: { id: string; projectId: string; input: Prisma.JsonValue; result: Prisma.JsonValue | null }) {
     const plan = filmPlanSchema.safeParse(job.result);
     if (!plan.success) throw new BadRequestException('Generated plan is invalid');

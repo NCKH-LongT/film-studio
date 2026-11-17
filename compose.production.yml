@@ -55,6 +55,7 @@ services:
       <<: *backend-env
       API_URL: http://api:43181
       MCP_PUBLIC_ORIGIN: ${FILM_FRONTEND_URL:-${FRONTEND_URL:?FRONTEND_URL or FILM_FRONTEND_URL is required}}
+      MCP_OAUTH_ALLOWED_REDIRECT_ORIGINS: ${MCP_OAUTH_ALLOWED_REDIRECT_ORIGINS:-https://congty.tiemnet.fun}
     ports: !override []
   ai-worker:
     <<: *backend

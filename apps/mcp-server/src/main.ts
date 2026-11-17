@@ -5,8 +5,9 @@ import { registerAppResource, registerAppTool, RESOURCE_MIME_TYPE } from '@model
 import { readFileSync } from 'node:fs';
 import { lookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { request as httpsRequest } from 'node:https';
+import { Redis } from 'ioredis';
 import { z } from 'zod';
 import { OAuthGateway } from './oauth.js';
 
@@ -27,6 +28,9 @@ const promptTemplates = {
 const app = express(); app.use(express.json({ limit: '1mb' }), express.urlencoded({ extended: false, limit: '16kb' }));
 const oauth = publicOrigin ? new OAuthGateway(publicOrigin, apiUrl, process.env.REDIS_URL || 'redis://localhost:43183') : null;
 oauth?.install(app);
+let uploadRedis: Redis | null = null;
+const uploads = () => uploadRedis ||= new Redis(process.env.REDIS_URL || 'redis://localhost:43183', { maxRetriesPerRequest: 2 });
+const uploadKey = (id: string, kind: 'meta' | 'chunks') => `film:mcp:image-upload:${kind}:${id}`;
 
 function publicAddress(address: string) {
   const ip = address.toLowerCase();
@@ -71,8 +75,9 @@ async function downloadWorkFile(rawUrl: string) {
   throw new Error('Too many file redirects');
 }
 
-function serverFor(token: string) {
-  const server = new McpServer({ name: 'film-studio', version: '0.2.1' }, { instructions: 'Film Studio guide: call film_get_help when users ask how to use this plugin. Start with film_find_projects and film_get_project_state. Read approved script/assets before editing; submit scripts, image catalogs and images as drafts, then ask the user to approve them in Film Studio Web. Use film_list_assets to discover approved asset IDs. To reuse an album across dashboards, call film_share_asset only on an explicit request, then film_import_shared_asset for each target project; film_list_shared_assets discovers published albums. Sharing exposes the album to all Film Studio users. For public Drive folders call film_queue_drive_import, then film_get_import_status. Never claim an upload succeeded without a successful tool result. For portrait image prompts use film_compose_seedance_portrait_prompt; ChatGPT uploads do not guarantee provider acceptance. For complete asset albums read film_get_asset_regeneration_plan and use exact replacement IDs. For a full script rebuild read film_get_asset_catalog and film_get_script_transfer; preview episode reset/import with autoMapAssets enabled before applying. Exact approved file names, logical asset IDs and character names can map automatically; report unresolved or ambiguous image names. Delete episodes only when the user explicitly requests it and has reviewed the reset preview.' });
+function serverFor(token: string, scope: string) {
+  const reviewer = scope.split(' ').includes('film:review');
+  const server = new McpServer({ name: 'film-studio', version: '0.2.1' }, { instructions: 'Film Studio guide: call film_get_help when users ask how to use this plugin. Start with film_find_projects and film_get_project_state. Read approved script/assets before editing; submit scripts, image catalogs and images as drafts, then ask the user to approve them in Film Studio Web or an authorized review client. Use film_list_assets to discover approved asset IDs. To reuse an album across dashboards, call film_share_asset only on an explicit request, then film_import_shared_asset for each target project; film_list_shared_assets discovers published albums. Sharing exposes the album to all Film Studio users. For public Drive folders call film_queue_drive_import, then film_get_import_status. Never claim an upload succeeded without a successful tool result. For portrait image prompts use film_compose_seedance_portrait_prompt; ChatGPT uploads do not guarantee provider acceptance. For complete asset albums read film_get_asset_regeneration_plan and use exact replacement IDs. For a full script rebuild read film_get_asset_catalog and film_get_script_transfer; preview episode reset/import with autoMapAssets enabled before applying. Exact approved file names, logical asset IDs and character names can map automatically; report unresolved or ambiguous image names. Delete episodes only when the user explicitly requests it and has reviewed the reset preview.' });
   const authMeta = { securitySchemes: [{ type: 'oauth2', scopes: ['film:read', 'film:draft'] }] };
   async function call(path: string, method = 'GET', body?: unknown) {
     const r = await fetch(`${apiUrl}/v1/${path}`, { method, headers: { authorization: token, 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -95,6 +100,7 @@ function serverFor(token: string) {
     return data;
   }
   const result = (data: unknown) => ({ content: [{ type: 'text' as const, text: JSON.stringify(data) }] });
+  const reviewMeta = { securitySchemes: [{ type: 'oauth2', scopes: ['film:read', 'film:draft', 'film:review'] }] };
   registerAppResource(server, 'film-studio-board', studioUiUri, {}, async () => ({ contents: [{ uri: studioUiUri, mimeType: RESOURCE_MIME_TYPE, text: studioUi }] }));
   server.registerTool('film_get_help', { description: 'Read a concise Film Studio usage guide, including how to submit scripts, import Drive images, regenerate assets and approve drafts in the web UI. Use when the user asks how to operate the plugin.', inputSchema: {}, annotations: { readOnlyHint: true }, _meta: authMeta }, async () => result({ web: publicOrigin || 'Film Studio Web', steps: [
     'Find the project with film_find_projects, then read film_get_project_state.',
@@ -105,7 +111,7 @@ function serverFor(token: string) {
     'To share approved character, prop or location albums across dashboards, use film_list_assets for the source asset ID, film_share_asset to publish it to the shared library, film_list_shared_assets to find the shared item ID, then film_import_shared_asset with the target project ID. Sharing is visible to all Film Studio users; ask the user before publishing. A missing stored image causes a clear error and is never reported as shared or imported.',
     'For a full rebuild, read film_get_asset_catalog and film_get_script_transfer, preview deletion with film_preview_episode_reset, then use film_delete_episodes only after the user reviews the effects. Import new episodes/shots with film_preview_episode_import and film_import_episodes. With autoMapAssets enabled, use exact approved referenceFileNames, assetIds or character names in scene/shot content; inspect assetMapping.unresolved before applying. For existing shots without asset links, use film_preview_asset_mapping then film_map_script_assets with the returned currentRevision. Explicit version IDs take priority.',
     'In ChatGPT Work select the Film Studio plugin with @. If new tools do not appear after a deploy, refresh the plugin in its detail settings and start a new conversation.'
-  ], approval: 'MCP cannot approve or publish assets. Episode deletion requires workspace owner permission and an explicit user request after preview. Review imported scripts in Film Studio Web.' }));
+  ], approval: reviewer ? 'An authorized review client can approve images, episode scripts and takes after a human examines the preview. API reviewer permissions still apply.' : 'This connection cannot approve assets or takes. Episode deletion requires workspace owner permission and an explicit user request after preview. Review imported scripts in Film Studio Web.' }));
   registerAppTool(server, 'film_open_studio', {
     title: 'Open Film Studio',
     description: 'Show the Film Studio project board inside an MCP Apps capable host. Optionally open one project and its current brief, progress, and review count.',
@@ -123,6 +129,10 @@ function serverFor(token: string) {
     return { content: [{ type: 'text' as const, text: JSON.stringify(data) }], structuredContent: data };
   });
   server.registerTool('film_find_projects', { description: 'Find projects accessible to this user.', inputSchema: { query: z.string().default('') }, annotations: { readOnlyHint: true }, _meta: authMeta }, async ({ query }) => result((await call('projects')).filter((p: {name:string}) => p.name.toLowerCase().includes(query.toLowerCase())).slice(0,20)));
+  server.registerTool('film_get_account', { description: 'List the connected Film Studio account and its workspaces. Use a workspace ID when creating a project.', inputSchema: {}, annotations: { readOnlyHint: true }, _meta: authMeta }, async () => result(await call('auth/me')));
+  server.registerTool('film_create_project', { description: 'Create a Film Studio project in one workspace where the connected account is an editor.', inputSchema: { workspaceId: z.string().uuid(), name: z.string().min(1).max(120), synopsis: z.string().max(5000).default(''), genre: z.string().max(120).default(''), targetDurationMin: z.number().int().min(1).max(600).default(60), audience: z.string().max(120).default(''), visualStyle: z.string().max(500).default(''), language: z.string().min(2).max(10).default('vi'), aspectRatio: z.enum(['16:9', '9:16']).default('16:9') }, annotations: { readOnlyHint: false, destructiveHint: false }, _meta: authMeta }, async body => result(await call('projects', 'POST', body)));
+  server.registerTool('film_get_project', { description: 'Get the project brief and episode list.', inputSchema: { projectId: z.string() }, annotations: { readOnlyHint: true }, _meta: authMeta }, async ({ projectId }) => result(await call(`projects/${encodeURIComponent(projectId)}`)));
+  server.registerTool('film_update_project', { description: 'Change only the supplied project brief fields; requires editor access.', inputSchema: { projectId: z.string(), changes: z.object({ name: z.string().min(1).max(120).optional(), synopsis: z.string().max(5000).optional(), genre: z.string().max(120).optional(), targetDurationMin: z.number().int().min(1).max(600).optional(), audience: z.string().max(120).optional(), visualStyle: z.string().max(500).optional(), language: z.string().min(2).max(10).optional(), aspectRatio: z.enum(['16:9', '9:16']).optional() }).refine(x => Object.keys(x).length > 0) }, annotations: { readOnlyHint: false, destructiveHint: false }, _meta: authMeta }, async ({ projectId, changes }) => result(await call(`projects/${encodeURIComponent(projectId)}`, 'PATCH', changes)));
   server.registerTool('film_get_project_state', { description: 'Read compact canonical project progress and latest approved script revisions.', inputSchema: { projectId: z.string() }, annotations: { readOnlyHint: true }, _meta: authMeta }, async ({ projectId }) => result(await call(`projects/${encodeURIComponent(projectId)}/state`)));
   server.registerTool('film_get_prompt_template', { description: 'Download a complete Film Studio sample document or a ChatGPT Work instruction prompt. Returns exact UTF-8 text, filename and web download URL. Use image-generation-work to create and organize Drive images, script-audit-work to inspect the full screenplay, zip-import-ai-prompt to prepare a ZIP package, or a sample data file to match the import parser.', inputSchema: { kind: z.enum(['production-script', 'byteplus-script', 'image-prompt-catalog', 'image-generation-work', 'script-audit-work', 'zip-import-ai-prompt']) }, annotations: { readOnlyHint: true }, _meta: authMeta }, async ({ kind }) => {
     const fileName = promptTemplates[kind];
@@ -155,6 +165,96 @@ function serverFor(token: string) {
   server.registerTool('film_import_episodes', { description: 'Create or update episodes, scenes and shots using script-transfer JSON. By default autoMapAssets resolves exact approved image filenames, logical IDs and character names to pinned version IDs. Explicit assets:[{logicalId,versionId,role}] take priority. Set autoMapAssets false when deliberately clearing assets with []. Existing nonempty links are preserved when assets is omitted. Requires matching baseRevision. Preview first with the same autoMapAssets setting and report unresolved images to the user; a human approves the new script in Film Studio Web.', inputSchema: { projectId: z.string(), document: z.record(z.string(), z.unknown()), mode: z.enum(['merge', 'override']), autoMapAssets: z.boolean().default(true) }, annotations: { readOnlyHint: false, destructiveHint: false }, _meta: authMeta }, async ({ projectId, document, mode, autoMapAssets }) => result(await call(`projects/${encodeURIComponent(projectId)}/script-transfer`, 'POST', { document, mode, autoMapAssets })));
   server.registerTool('film_get_asset_regeneration_plan', { description: 'Read the current approved image slots of one character, prop, or location album, with exact replacement version IDs and per-image prompts. Does not generate or save images.', inputSchema: { projectId: z.string(), assetId: z.string() }, annotations: { readOnlyHint: true }, _meta: authMeta }, async ({ projectId, assetId }) => result(await call(`projects/${encodeURIComponent(projectId)}/assets/${encodeURIComponent(assetId)}/regeneration-plan`)));
   server.registerTool('film_get_import_status', { description: 'Read import batches and review status.', inputSchema: { projectId: z.string() }, annotations: { readOnlyHint: true }, _meta: authMeta }, async ({ projectId }) => result(await call(`projects/${encodeURIComponent(projectId)}/imports`)));
+  server.registerTool('film_generate_image', { description: 'Queue a mock or BytePlus Seedream image generation job. Paid BytePlus calls require confirmPaid=true and configured billing. The image remains a draft after generation.', inputSchema: { projectId: z.string(), provider: z.enum(['mock','byteplus']), model: z.string(), prompt: z.string().min(1).max(2000), logicalId: z.string().regex(/^[A-Za-z0-9_-]{2,80}$/), name: z.string().min(1).max(120), type: z.enum(['CHARACTER','PROP','LOCATION','COSTUME','IMAGE']), sourceVersionId: z.string().optional(), replaceVersionId: z.string().optional(), confirmPaid: z.boolean().default(false), idempotencyKey: z.string().min(8).max(128) }, annotations: { readOnlyHint: false, destructiveHint: false }, _meta: authMeta }, async ({ projectId, ...body }) => result(await call(`projects/${encodeURIComponent(projectId)}/ai/images`, 'POST', body)));
+  server.registerTool('film_begin_png_upload', { description: 'Begin a private PNG transfer from Liêm Studio. Use append chunks then finish; the image remains in Review Inbox.', inputSchema: { projectId: z.string(), catalogCode: z.string().regex(/^[CPBF]\d{2}$/i), variant: z.string().max(110).default('default'), prompt: z.string().max(10000).default(''), description: z.string().max(5000).default(''), size: z.number().int().min(8).max(50 * 1048576), sha256: z.string().regex(/^[a-f0-9]{64}$/), idempotencyKey: z.string().min(8).max(160) }, annotations: { readOnlyHint: false, destructiveHint: false }, _meta: authMeta }, async body => {
+    const me = await call('auth/me') as { id: string };
+    await call(`projects/${encodeURIComponent(body.projectId)}`);
+    const uploadId = randomBytes(24).toString('base64url');
+    await uploads().set(uploadKey(uploadId, 'meta'), JSON.stringify({ ...body, userId: me.id }), 'EX', 1800);
+    return result({ uploadId, chunkBytes: 196608, expiresInSeconds: 1800 });
+  });
+  server.registerTool('film_append_png_chunk', { description: 'Append the next base64 PNG chunk, up to 192 KiB; chunks must be sequential.', inputSchema: { uploadId: z.string().regex(/^[A-Za-z0-9_-]{32}$/), index: z.number().int().min(0).max(267), base64: z.string().min(1).max(262144) }, annotations: { readOnlyHint: false, destructiveHint: false }, _meta: authMeta }, async ({ uploadId, index, base64 }) => {
+    const meta = await uploads().get(uploadKey(uploadId, 'meta'));
+    if (!meta) throw new Error('Upload expired');
+    const me = await call('auth/me') as { id: string };
+    if (JSON.parse(meta).userId !== me.id) throw new Error('Upload belongs to another account');
+    const bytes = Buffer.from(base64, 'base64');
+    if (!bytes.length || bytes.length > 196608 || bytes.toString('base64') !== base64) throw new Error('Invalid PNG chunk');
+    const current = await uploads().llen(uploadKey(uploadId, 'chunks'));
+    if (index === current - 1) {
+      const previous = await uploads().lindexBuffer(uploadKey(uploadId, 'chunks'), index);
+      if (previous?.equals(bytes)) return result({ uploadId, nextIndex: current });
+    }
+    if (index !== current) throw new Error(`Expected chunk index ${current}`);
+    await uploads().rpush(uploadKey(uploadId, 'chunks'), bytes);
+    await uploads().expire(uploadKey(uploadId, 'chunks'), 1800);
+    return result({ uploadId, nextIndex: index + 1 });
+  });
+  server.registerTool('film_finish_png_upload', { description: 'Validate the complete PNG and send its real bytes to Film Studio Review Inbox.', inputSchema: { uploadId: z.string().regex(/^[A-Za-z0-9_-]{32}$/) }, annotations: { readOnlyHint: false, destructiveHint: false }, _meta: authMeta }, async ({ uploadId }) => {
+    const metaJson = await uploads().get(uploadKey(uploadId, 'meta'));
+    if (!metaJson) throw new Error('Upload expired');
+    const meta = JSON.parse(metaJson) as { userId: string; projectId: string; catalogCode: string; variant: string; prompt: string; description: string; size: number; sha256: string; idempotencyKey: string };
+    const me = await call('auth/me') as { id: string };
+    if (meta.userId !== me.id) throw new Error('Upload belongs to another account');
+    const chunks = await uploads().lrangeBuffer(uploadKey(uploadId, 'chunks'), 0, -1);
+    const bytes = Buffer.concat(chunks);
+    if (bytes.length !== meta.size || createHash('sha256').update(bytes).digest('hex') !== meta.sha256 || !bytes.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))) throw new Error('PNG size, digest or signature mismatch');
+    const uploaded = await callImage(`projects/${encodeURIComponent(meta.projectId)}/generated-images`, { catalogCode: meta.catalogCode.toUpperCase(), variant: meta.variant, prompt: meta.prompt, description: meta.description, idempotencyKey: meta.idempotencyKey }, bytes);
+    await uploads().del(uploadKey(uploadId, 'meta'), uploadKey(uploadId, 'chunks'));
+    return result(uploaded);
+  });
+  server.registerTool('film_get_job', { description: 'Read a Film Studio generation job status and review metadata.', inputSchema: { projectId: z.string(), jobId: z.string() }, annotations: { readOnlyHint: true }, _meta: authMeta }, async ({ projectId, jobId }) => result(await call(`projects/${encodeURIComponent(projectId)}/monitor/jobs/generation/${encodeURIComponent(jobId)}`)));
+  server.registerTool('film_get_review_context', { description: 'Read the full reviewable plan or image prompt catalog before a human decides; generated images use film_get_generated_image_preview.', inputSchema: { jobId: z.string() }, annotations: { readOnlyHint: true }, _meta: authMeta }, async ({ jobId }) => result(await call(`ai/jobs/${encodeURIComponent(jobId)}/review-context`)));
+  server.registerTool('film_list_jobs', { description: 'List recent Film Studio jobs for a project, including image and transcription jobs.', inputSchema: { projectId: z.string() }, annotations: { readOnlyHint: true }, _meta: authMeta }, async ({ projectId }) => result(await call(`projects/${encodeURIComponent(projectId)}/monitor/jobs`)));
+  server.registerTool('film_get_project_takes', { description: 'List all take versions in a project, including pending takes for human review.', inputSchema: { projectId: z.string() }, annotations: { readOnlyHint: true }, _meta: authMeta }, async ({ projectId }) => result(await call(`projects/${encodeURIComponent(projectId)}/take-versions`)));
+  server.registerTool('film_get_shot_takes', { description: 'List video takes for one shot, including pending and approved takes.', inputSchema: { shotId: z.string() }, annotations: { readOnlyHint: true }, _meta: authMeta }, async ({ shotId }) => result(await call(`shots/${encodeURIComponent(shotId)}/takes`)));
+  server.registerTool('film_get_take_context', { description: 'Read one take and its shot, provider and generation context before review.', inputSchema: { takeId: z.string() }, annotations: { readOnlyHint: true }, _meta: authMeta }, async ({ takeId }) => result(await call(`takes/${encodeURIComponent(takeId)}/context`)));
+  server.registerTool('film_get_image_preview', { description: 'Get a small image preview from Review Inbox as base64 WebP. The caller must have access to the item.', inputSchema: { itemId: z.string() }, annotations: { readOnlyHint: true }, _meta: authMeta }, async ({ itemId }) => {
+    const response = await fetch(`${apiUrl}/v1/imports/items/${encodeURIComponent(itemId)}/media?size=thumb`, { headers: { authorization: token }, signal: AbortSignal.timeout(30000) });
+    if (!response.ok) throw new Error(`Image preview HTTP ${response.status}`);
+    const bytes = Buffer.from(await response.arrayBuffer());
+    if (bytes.length > 512000) throw new Error('Image preview too large');
+    return result({ mimeType: response.headers.get('content-type') || 'image/webp', base64: bytes.toString('base64') });
+  });
+  server.registerTool('film_get_generated_image_preview', { description: 'Get a small preview of a generated image job before sending it to Review Inbox.', inputSchema: { jobId: z.string() }, annotations: { readOnlyHint: true }, _meta: authMeta }, async ({ jobId }) => {
+    const response = await fetch(`${apiUrl}/v1/ai/jobs/${encodeURIComponent(jobId)}/image-preview`, { headers: { authorization: token }, signal: AbortSignal.timeout(30000) });
+    if (!response.ok) throw new Error(`Generated image preview HTTP ${response.status}`);
+    const bytes = Buffer.from(await response.arrayBuffer());
+    if (bytes.length > 768000) throw new Error('Generated image preview too large');
+    return result({ mimeType: 'image/webp', base64: bytes.toString('base64') });
+  });
+  server.registerTool('film_get_take_video_chunk', { description: 'Read at most 256 KiB of a take preview video for a connected client player. Never expose the OAuth token in the browser.', inputSchema: { takeId: z.string(), offset: z.number().int().min(0), length: z.number().int().min(1).max(262144).default(262144) }, annotations: { readOnlyHint: true }, _meta: authMeta }, async ({ takeId, offset, length }) => {
+    const response = await fetch(`${apiUrl}/v1/takes/${encodeURIComponent(takeId)}/media`, { headers: { authorization: token, range: `bytes=${offset}-${offset + length - 1}` }, signal: AbortSignal.timeout(30000) });
+    if (response.status !== 206) throw new Error(`Take preview range HTTP ${response.status}`);
+    const range = response.headers.get('content-range') || '';
+    const match = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(range);
+    if (!match || Number(match[1]) !== offset) throw new Error('Invalid take preview range');
+    const bytes = Buffer.from(await response.arrayBuffer());
+    if (!bytes.length || bytes.length > length) throw new Error('Take preview chunk size is invalid');
+    return result({ takeId, offset, total: Number(match[3]), base64: bytes.toString('base64') });
+  });
+  server.registerTool('film_generate_shot_video', { description: 'Queue a video take for an approved shot. Paid provider requests require explicit confirmPaid and provider-specific options; check the shot work packet first.', inputSchema: { shotId: z.string(), request: z.record(z.string(), z.unknown()) }, annotations: { readOnlyHint: false, destructiveHint: false }, _meta: authMeta }, async ({ shotId, request }) => result(await call(`shots/${encodeURIComponent(shotId)}/video-generations`, 'POST', request)));
+  server.registerTool('film_start_shot_transcription', { description: 'Transcribe the audio of one approved take to timed subtitles for its shot. Returns a job ID; poll film_get_shot_srt.', inputSchema: { projectId: z.string(), takeId: z.string(), durationSec: z.number().positive().max(300) }, annotations: { readOnlyHint: false, destructiveHint: false }, _meta: authMeta }, async ({ projectId, takeId, durationSec }) => result(await call(`projects/${encodeURIComponent(projectId)}/timeline/audio-subtitles`, 'POST', { clips: [{ takeId, trimStartSec: 0, durationSec }] })));
+  server.registerTool('film_get_shot_srt', { description: 'Return SRT text from a completed one-take transcription job. The job must belong to this project and contain exactly one take.', inputSchema: { projectId: z.string(), jobId: z.string() }, annotations: { readOnlyHint: true }, _meta: authMeta }, async ({ projectId, jobId }) => {
+    const job = await call(`projects/${encodeURIComponent(projectId)}/timeline/audio-subtitles/${encodeURIComponent(jobId)}`) as { status: string; error?: string; input?: { clips?: Array<{ takeId: string }> }; result?: { subtitles?: Array<{ startSec: number; endSec: number; text: string }> } };
+    if (job.input?.clips?.length !== 1) throw new Error('SRT job must contain exactly one shot take');
+    const stamp = (seconds: number) => { const ms = Math.round(seconds * 1000); return `${String(Math.floor(ms / 3600000)).padStart(2,'0')}:${String(Math.floor(ms / 60000) % 60).padStart(2,'0')}:${String(Math.floor(ms / 1000) % 60).padStart(2,'0')},${String(ms % 1000).padStart(3,'0')}`; };
+    const subtitles = job.status === 'READY' && Array.isArray(job.result?.subtitles) ? job.result.subtitles : [];
+    return result({ jobId, takeId: job.input.clips[0]?.takeId, status: job.status, error: job.error || null, srt: subtitles.map((line, index) => `${index+1}\n${stamp(line.startSec)} --> ${stamp(line.endSec)}\n${line.text.trim()}\n`).join('\n') });
+  });
+  server.registerTool('film_get_render_srt', { description: 'Download the SRT text belonging to a completed render in the selected project.', inputSchema: { projectId: z.string(), renderId: z.string() }, annotations: { readOnlyHint: true }, _meta: authMeta }, async ({ projectId, renderId }) => {
+    const renders = await call(`projects/${encodeURIComponent(projectId)}/renders`) as Array<{ id: string }>;
+    if (!renders.some(render => render.id === renderId)) throw new Error('Render does not belong to this project');
+    const response = await fetch(`${apiUrl}/v1/renders/${encodeURIComponent(renderId)}/subtitles`, { headers: { authorization: token }, signal: AbortSignal.timeout(30000) });
+    if (!response.ok) throw new Error(`Film Studio SRT HTTP ${response.status}`);
+    return result({ renderId, srt: await response.text() });
+  });
+  if (reviewer) {
+    server.registerTool('film_review_generated_content', { description: 'Human review of one READY film plan, image prompt catalog or generated image job. Approving an image sends it to Review Inbox; review the import item separately.', inputSchema: { jobId: z.string(), action: z.enum(['approve','reject']) }, annotations: { readOnlyHint: false, destructiveHint: true }, _meta: reviewMeta }, async ({ jobId, action }) => result(await call(`ai/jobs/${encodeURIComponent(jobId)}/review`, 'POST', { action })));
+    server.registerTool('film_review_import_image', { description: 'Human review of one image item in Review Inbox. Approve creates an immutable asset version; reject discards the candidate.', inputSchema: { itemId: z.string(), action: z.enum(['approve','reject']), supersedeNewer: z.boolean().default(false) }, annotations: { readOnlyHint: false, destructiveHint: true }, _meta: reviewMeta }, async ({ itemId, action, supersedeNewer }) => result(await call(`imports/items/${encodeURIComponent(itemId)}/review`, 'POST', { action, supersedeNewer })));
+    server.registerTool('film_review_take', { description: 'Human review of a pending video take. Read film_get_take_context and watch the preview before approving or rejecting.', inputSchema: { takeId: z.string(), action: z.enum(['approve','reject']) }, annotations: { readOnlyHint: false, destructiveHint: true }, _meta: reviewMeta }, async ({ takeId, action }) => result(await call(`takes/${encodeURIComponent(takeId)}/review`, 'POST', { action })));
+    server.registerTool('film_approve_episode_script', { description: 'Human approval of one episode script version after reading its scenes and shots.', inputSchema: { episodeId: z.string() }, annotations: { readOnlyHint: false, destructiveHint: true }, _meta: reviewMeta }, async ({ episodeId }) => result(await call(`episodes/${encodeURIComponent(episodeId)}/approve`, 'POST')));
+  }
   server.registerTool('film_queue_drive_import', { description: 'Use this when the user gives a public Google Drive folder URL and asks to import its images into a Film Studio project. The server downloads real image files into Review Inbox; call film_get_import_status to check progress. Images become approved assets only after review in Film Studio Web.', inputSchema: { projectId: z.string().describe('Film Studio project ID from film_find_projects or film_get_project_state'), folderUrl: z.string().url().max(2048).describe('Public Google Drive folder URL, such as https://drive.google.com/drive/folders/...') }, annotations: { readOnlyHint: false, destructiveHint: false }, _meta: authMeta }, async ({ projectId, folderUrl }) => {
     const batch = await call(`projects/${encodeURIComponent(projectId)}/drive-imports`, 'POST', { folderUrl }) as { id: string; status: string; items?: unknown[] };
     return result({ batchId: batch.id, status: batch.status, itemCount: batch.items?.length || 0, nextStep: 'Check film_get_import_status, then review the downloaded images in Film Studio Web → Review Inbox.' });
@@ -219,12 +319,12 @@ function serverFor(token: string) {
 app.post('/mcp', async (req, res) => {
   const origin = req.header('origin'); if (localDev && origin && !/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)) { res.status(403).json({ error: 'Origin not allowed' }); return; }
   const header = req.header('authorization');
-  const token = localDev ? header : await oauth!.bearer(header);
-  if (!token?.startsWith('Bearer ')) {
+  const session = localDev ? (header?.startsWith('Bearer ') ? { token: header, scope: 'film:read film:draft film:review' } : null) : await oauth!.bearer(header);
+  if (!session?.token.startsWith('Bearer ')) {
     if (oauth) res.set('WWW-Authenticate', `Bearer resource_metadata="${oauth.origin}/.well-known/oauth-protected-resource", scope="film:read film:draft"`);
     res.status(401).json({ error: 'Bearer token required' }); return;
   }
-  const server = serverFor(token); const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+  const server = serverFor(session.token, session.scope); const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
   res.once('close', () => { void server.close(); });
   try { await server.connect(transport); await transport.handleRequest(req, res, req.body); } catch (error) { if (!res.headersSent) res.status(500).json({ error: error instanceof Error ? error.message : 'MCP error' }); }
 });
