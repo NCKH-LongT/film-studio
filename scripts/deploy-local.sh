@@ -38,7 +38,7 @@ pending_tag() {
   printf '%s\n' "$value"
 }
 validate_env() {
-  local file="$1" jwt postgres s3 frontend firebase_bucket firebase_key
+  local file="$1" jwt postgres s3 frontend firebase_bucket firebase_key captcha_enabled turnstile_site_key turnstile_secret_key
   jwt="$(read_value FILM_JWT_SECRET "$file")"
   [[ -n "$jwt" ]] || jwt="$(read_value JWT_SECRET "$file")"
   postgres="$(read_value FILM_POSTGRES_PASSWORD "$file")"
@@ -49,11 +49,17 @@ validate_env() {
   [[ -n "$frontend" ]] || frontend="$(read_value FRONTEND_URL "$file")"
   firebase_bucket="$(read_value FIREBASE_STORAGE_BUCKET "$file")"
   firebase_key="$(read_value FIREBASE_SERVICE_ACCOUNT_JSON_BASE64 "$file")"
+  captcha_enabled="$(read_value CAPTCHA_ENABLED "$file")"
+  turnstile_site_key="$(read_value TURNSTILE_SITE_KEY "$file")"
+  turnstile_secret_key="$(read_value TURNSTILE_SECRET_KEY "$file")"
   [[ "${#jwt}" -ge 32 ]] || { echo 'Add JWT_SECRET (at least 32 characters) to filmstudio-prod-env' >&2; return 1; }
   [[ "$postgres" =~ ^[a-zA-Z0-9_-]+$ ]] || { echo 'POSTGRES_PASSWORD must use letters, digits, _ or -' >&2; return 1; }
   [[ "$postgres" != film_dev_only && "$postgres" != film ]] || { echo 'Replace the development PostgreSQL password in filmstudio-prod-env' >&2; return 1; }
   [[ "${#s3}" -ge 8 ]] || { echo 'Add S3_SECRET_KEY (at least 8 characters) to filmstudio-prod-env' >&2; return 1; }
   [[ -n "$frontend" ]] || { echo 'Add FRONTEND_URL to filmstudio-prod-env' >&2; return 1; }
+  if [[ "$captcha_enabled" == true ]]; then
+    [[ -n "$turnstile_site_key" && -n "$turnstile_secret_key" ]] || { echo 'Set both TURNSTILE_SITE_KEY and TURNSTILE_SECRET_KEY when CAPTCHA_ENABLED=true in filmstudio-prod-env' >&2; return 1; }
+  fi
   if [[ -n "$firebase_bucket" || -n "$firebase_key" ]]; then
     [[ -n "$firebase_bucket" && -n "$firebase_key" ]] || { echo 'Set both FIREBASE_STORAGE_BUCKET and FIREBASE_SERVICE_ACCOUNT_JSON_BASE64 in filmstudio-prod-env' >&2; return 1; }
     if ! FIREBASE_KEY_FOR_VALIDATION="$firebase_key" node - "$firebase_bucket" <<'NODE'

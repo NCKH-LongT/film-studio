@@ -72,20 +72,23 @@ export class StudioService {
     return this.db.user.update({ where: { id: targetId }, data: { role }, select: { id: true, email: true, role: true } });
   }
   async login(email: string, password: string, turnstileToken?: string) {
+    await this.verifyTurnstile(turnstileToken);
+    const user = await this.db.user.findUnique({ where: { email: email.trim().toLowerCase() } });
+    if (!user || !(await compare(password, user.passwordHash))) throw new UnauthorizedException('Invalid credentials');
+    return this.tokens(user.id, user.email);
+  }
+  private async verifyTurnstile(turnstileToken?: string, expectedAction?: string) {
     if (process.env.CAPTCHA_ENABLED === 'true') {
       if (!process.env.TURNSTILE_SECRET_KEY) throw new UnauthorizedException('Cloudflare CAPTCHA chưa được cấu hình');
       if (!turnstileToken || turnstileToken.length > 2048) throw new UnauthorizedException('Cloudflare verification required');
-      let verified: { success?: boolean; hostname?: string };
+      let verified: { success?: boolean; hostname?: string; action?: string };
       try {
         const response = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ secret: process.env.TURNSTILE_SECRET_KEY, response: turnstileToken }), signal: AbortSignal.timeout(10000) });
         verified = await response.json();
       } catch { throw new UnauthorizedException('Cloudflare verification unavailable'); }
       const expectedHostname = new URL(process.env.FRONTEND_URL || 'http://localhost:43180').hostname;
-      if (!verified.success || verified.hostname !== expectedHostname) throw new UnauthorizedException('Cloudflare verification failed');
+      if (!verified.success || verified.hostname !== expectedHostname || (expectedAction && verified.action !== expectedAction)) throw new UnauthorizedException('Cloudflare verification failed');
     }
-    const user = await this.db.user.findUnique({ where: { email: email.trim().toLowerCase() } });
-    if (!user || !(await compare(password, user.passwordHash))) throw new UnauthorizedException('Invalid credentials');
-    return this.tokens(user.id, user.email);
   }
   async refresh(token: string) {
     const key = sha256(token);
@@ -94,7 +97,8 @@ export class StudioService {
     await this.db.refreshToken.update({ where: { id: existing.id }, data: { revokedAt: new Date() } });
     return this.tokens(existing.userId, existing.user.email);
   }
-  async authorizeMcp(refreshToken: string) {
+  async authorizeMcp(refreshToken: string, turnstileToken?: string) {
+    await this.verifyTurnstile(turnstileToken, 'mcp_oauth');
     const existing = await this.db.refreshToken.findUnique({ where: { hash: sha256(refreshToken) }, include: { user: true } });
     if (!existing || existing.revokedAt || existing.expiresAt < new Date()) throw new UnauthorizedException('Invalid refresh token');
     const updated = await this.db.refreshToken.updateMany({ where: { id: existing.id, revokedAt: null, expiresAt: { gt: new Date() } }, data: { revokedAt: new Date() } });

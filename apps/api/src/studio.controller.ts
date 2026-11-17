@@ -35,7 +35,7 @@ export class StudioController {
   @Get('health') health() { return { ok: true, service: 'film-studio-api' }; }
   @Post('auth/login') login(@Body() b: { email: string; password: string; turnstileToken?: string }) { return this.studio.login(b.email, b.password, b.turnstileToken); }
   @Post('auth/refresh') refresh(@Body() b: { refreshToken: string }) { return this.studio.refresh(b.refreshToken); }
-  @Post('auth/authorize-mcp') authorizeMcp(@Body() b: { refreshToken: string }) { return this.studio.authorizeMcp(b.refreshToken); }
+  @Post('auth/authorize-mcp') authorizeMcp(@Body() b: { refreshToken: string; turnstileToken?: string }) { return this.studio.authorizeMcp(b.refreshToken, b.turnstileToken); }
   @Post('bridge/pair/start') pairStart(@Headers('authorization') a: string, @Body() b: { workspaceId: string }) { return this.studio.startBridgePair(this.user(a), b.workspaceId); }
   @Post('bridge/pair/complete') pairComplete(@Body() b: { code: string; name: string }) { return this.studio.completeBridgePair(b.code, b.name); }
   @Post('bridge/devices/:id/revoke') revokeBridge(@Headers('authorization') a: string, @Param('id') id: string) { return this.studio.revokeBridge(this.user(a), id); }

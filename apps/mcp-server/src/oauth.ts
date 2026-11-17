@@ -23,6 +23,7 @@ export class OAuthGateway {
   private readonly redis: Redis;
   constructor(readonly origin: string, private readonly apiUrl: string, redisUrl: string) {
     if (new URL(origin).origin !== origin || !origin.startsWith('https://')) throw new Error('MCP_PUBLIC_ORIGIN must be an HTTPS origin');
+    if (process.env.CAPTCHA_ENABLED === 'true' && !process.env.TURNSTILE_SITE_KEY) throw new Error('TURNSTILE_SITE_KEY is required when CAPTCHA_ENABLED=true');
     this.resource = `${origin}/mcp`;
     this.redis = new Redis(redisUrl, { maxRetriesPerRequest: 2 });
   }
@@ -92,6 +93,12 @@ export class OAuthGateway {
         await this.redis.del(key('request', ticket));
         return res.redirect(303, this.callback(auth, { error: 'access_denied', state: auth.state }));
       }
+      if (!['approve', 'approve-session'].includes(req.body?.decision)) return res.status(400).send('Invalid authorization decision');
+      const turnstileToken = typeof req.body?.['cf-turnstile-response'] === 'string' ? req.body['cf-turnstile-response'] : '';
+      if (process.env.CAPTCHA_ENABLED === 'true' && !turnstileToken) {
+        res.set({ 'Cache-Control': 'no-store', 'Content-Security-Policy': this.loginCsp() });
+        return res.status(400).type('html').send(this.loginPage(ticket, 'Film Studio', 'Vui lòng hoàn tất CAPTCHA trước khi tiếp tục.', Boolean(cookie(req, 'film_refresh')), auth.scope.includes('film:review')));
+      }
       let tokens: { accessToken: string; refreshToken: string };
       if (req.body?.decision === 'approve-session') {
         const refreshToken = cookie(req, 'film_refresh');
@@ -99,7 +106,7 @@ export class OAuthGateway {
           res.set({ 'Cache-Control': 'no-store', 'Content-Security-Policy': this.loginCsp() });
           return res.status(401).type('html').send(this.loginPage(ticket, 'Film Studio', 'Không tìm thấy phiên web. Hãy đăng nhập bằng email và mật khẩu.', false, auth.scope.includes('film:review')));
         }
-        const session = await fetch(`${this.apiUrl}/v1/auth/authorize-mcp`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ refreshToken }), signal: AbortSignal.timeout(10000) });
+        const session = await fetch(`${this.apiUrl}/v1/auth/authorize-mcp`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ refreshToken, turnstileToken }), signal: AbortSignal.timeout(10000) });
         if (session.ok) {
           const pair = await session.json() as { web: { accessToken: string; refreshToken: string }; mcp: { accessToken: string; refreshToken: string } };
           if (!pair.web?.accessToken || !pair.web?.refreshToken || !pair.mcp?.accessToken || !pair.mcp?.refreshToken) return res.status(502).send('Film Studio session response invalid');
@@ -108,13 +115,12 @@ export class OAuthGateway {
           tokens = pair.mcp;
         } else if (session.status === 401) {
           res.set({ 'Cache-Control': 'no-store', 'Content-Security-Policy': this.loginCsp() });
-          return res.status(401).type('html').send(this.loginPage(ticket, 'Film Studio', 'Phiên web đã hết hạn. Hãy đăng nhập bằng email và mật khẩu.', false, auth.scope.includes('film:review')));
+          return res.status(401).type('html').send(this.loginPage(ticket, 'Film Studio', process.env.CAPTCHA_ENABLED === 'true' ? 'CAPTCHA không hợp lệ hoặc phiên web đã hết hạn. Hãy thử lại hoặc đăng nhập bằng email và mật khẩu.' : 'Phiên web đã hết hạn. Hãy đăng nhập bằng email và mật khẩu.', process.env.CAPTCHA_ENABLED === 'true' && Boolean(cookie(req, 'film_refresh')), auth.scope.includes('film:review')));
         } else return res.status(502).send('Film Studio session service unavailable');
       } else {
         const email = String(req.body?.email || '').slice(0, 320);
         const password = String(req.body?.password || '').slice(0, 1024);
         if (!email || !password) return res.status(400).send('Email and password are required');
-        const turnstileToken = String(req.body?.['cf-turnstile-response'] || '').slice(0, 2048);
         const login = await fetch(`${this.apiUrl}/v1/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email, password, turnstileToken }), signal: AbortSignal.timeout(10000) });
         if (!login.ok) {
           if (login.status !== 401) return res.status(502).send('Film Studio login service unavailable');
@@ -122,7 +128,7 @@ export class OAuthGateway {
         if (remaining <= 0) return this.expiredPage(res);
         if (!await this.redis.expire(key('request', ticket), Math.min(authorizationTtlSeconds, remaining))) return this.expiredPage(res);
         res.set({ 'Cache-Control': 'no-store', 'Content-Security-Policy': this.loginCsp() });
-        return res.status(401).type('html').send(this.loginPage(ticket, 'Film Studio', 'Thông tin đăng nhập không đúng.', false, auth.scope.includes('film:review')));
+        return res.status(401).type('html').send(this.loginPage(ticket, 'Film Studio', process.env.CAPTCHA_ENABLED === 'true' ? 'Thông tin đăng nhập không đúng hoặc CAPTCHA đã hết hạn. Hãy thử lại.' : 'Thông tin đăng nhập không đúng.', false, auth.scope.includes('film:review')));
         }
         tokens = await login.json() as { accessToken: string; refreshToken: string };
       }
@@ -202,9 +208,10 @@ export class OAuthGateway {
     return { access_token: access, refresh_token: refresh, token_type: 'Bearer', expires_in: 840, scope: session.scope };
   }
   private loginPage(ticket: string, client: string, error = '', webSessionAvailable = false, review = false) {
-    const sessionAction = webSessionAvailable ? '<p>Đã tìm thấy phiên Film Studio trên trình duyệt này.</p><button name="decision" value="approve-session" formnovalidate>Tiếp tục bằng phiên web</button><p>Hoặc đăng nhập bằng email và mật khẩu:</p>' : '';
-    const captcha = process.env.CAPTCHA_ENABLED === 'true' && process.env.TURNSTILE_SITE_KEY ? `<div class="cf-turnstile" data-sitekey="${escapeHtml(process.env.TURNSTILE_SITE_KEY)}"></div><script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>` : '';
-    return `<!doctype html><html lang="vi"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Kết nối Film Studio</title><style>body{font:16px system-ui;background:#f7f7f7;color:#222;max-width:430px;margin:8vh auto;padding:24px}form{background:white;padding:28px;border-radius:14px;box-shadow:0 4px 28px #0001}label{display:block;margin:18px 0 6px}input,button{box-sizing:border-box;width:100%;padding:12px;font:inherit}button{margin-top:20px;background:#222;color:white;border:0;border-radius:6px;cursor:pointer}.error{color:#b00}</style><form method="post" action="${escapeHtml(this.origin)}/oauth/authorize"><h1>Kết nối Film Studio</h1><p>Cho phép ${escapeHtml(client)} đọc dự án, tạo nội dung${review ? ', duyệt hoặc từ chối ảnh, kịch bản và take theo quyền tài khoản Film Studio của bạn' : ' và gửi bản nháp để bạn duyệt trong Film Studio'}.</p>${error ? `<p class="error">${escapeHtml(error)}</p>` : ''}<input type="hidden" name="ticket" value="${escapeHtml(ticket)}">${sessionAction}<label>Email</label><input name="email" type="email" required autocomplete="username"><label>Mật khẩu</label><input name="password" type="password" required autocomplete="current-password">${captcha}<button name="decision" value="approve">Đăng nhập và cho phép</button><button name="decision" value="deny" formnovalidate style="background:#ddd;color:#222">Hủy</button></form></html>`;
+    const sessionAction = webSessionAvailable ? `<p>Đã tìm thấy phiên Film Studio trên trình duyệt này.${process.env.CAPTCHA_ENABLED === 'true' ? ' Hoàn tất CAPTCHA rồi chọn cách tiếp tục.' : ''}</p>` : '';
+    const sessionButton = webSessionAvailable ? '<button name="decision" value="approve-session" formnovalidate>Tiếp tục bằng phiên web</button>' : '';
+    const captcha = process.env.CAPTCHA_ENABLED === 'true' ? `<div class="cf-turnstile" data-sitekey="${escapeHtml(process.env.TURNSTILE_SITE_KEY || '')}" data-action="mcp_oauth"></div><script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>` : '';
+    return `<!doctype html><html lang="vi"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Kết nối Film Studio</title><style>body{font:16px system-ui;background:#f7f7f7;color:#222;max-width:430px;margin:8vh auto;padding:24px}form{background:white;padding:28px;border-radius:14px;box-shadow:0 4px 28px #0001}label{display:block;margin:18px 0 6px}input,button{box-sizing:border-box;width:100%;padding:12px;font:inherit}button{margin-top:20px;background:#222;color:white;border:0;border-radius:6px;cursor:pointer}.error{color:#b00}</style><form method="post" action="${escapeHtml(this.origin)}/oauth/authorize"><h1>Kết nối Film Studio</h1><p>Cho phép ${escapeHtml(client)} đọc dự án, tạo nội dung${review ? ', duyệt hoặc từ chối ảnh, kịch bản và take theo quyền tài khoản Film Studio của bạn' : ' và gửi bản nháp để bạn duyệt trong Film Studio'}.</p>${error ? `<p class="error">${escapeHtml(error)}</p>` : ''}<input type="hidden" name="ticket" value="${escapeHtml(ticket)}">${sessionAction}<label>Email</label><input name="email" type="email" required autocomplete="username"><label>Mật khẩu</label><input name="password" type="password" required autocomplete="current-password">${captcha}${sessionButton}<button name="decision" value="approve">Đăng nhập và cho phép</button><button name="decision" value="deny" formnovalidate style="background:#ddd;color:#222">Hủy</button></form></html>`;
   }
   // Chrome applies form-action to the 303 redirect as well as the form POST.
   // The OAuth callback is a registered ChatGPT URL, so restricting form-action
