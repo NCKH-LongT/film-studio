@@ -8,6 +8,7 @@ import { resolveWanVideoSettings } from './wan-video-settings';
 import { videoImageProvenance } from './video-image-provenance';
 import { oldImageVersions } from './asset-version-retention';
 import { composeShotVideoPrompt } from './video-prompt-composer';
+import { resolveShotVideoReferences } from './shot-video-references';
 
 type Provider = 'viggle' | 'kling' | 'seedance' | 'wan';
 const guides: Record<Provider, { workflow: string; guidance: string; docs: string }> = {
@@ -59,26 +60,7 @@ export class ProductionVideoService {
     const wanCapabilities = provider === 'wan' ? wanVideoCapabilities(wanModel) : null;
     const content = shot.scene.content && typeof shot.scene.content === 'object' && !Array.isArray(shot.scene.content) ? shot.scene.content as Record<string, unknown> : {};
     const shotContent = shot.content && typeof shot.content === 'object' && !Array.isArray(shot.content) ? shot.content as Record<string, unknown> : {};
-    const shotFiles = Array.isArray(shotContent.referenceFileNames) ? shotContent.referenceFileNames.filter((value): value is string => typeof value === 'string') : null;
-    const fileNameOf = (link: { assetVersion: { metadata: unknown }; asset: { name: string } }) => {
-      const metadata = link.assetVersion.metadata && typeof link.assetVersion.metadata === 'object' && !Array.isArray(link.assetVersion.metadata) ? link.assetVersion.metadata as Record<string, unknown> : {};
-      return String(metadata.fileName || metadata.imageName || link.asset.name);
-    };
-    const effectiveLinks = [...shot.links, ...shot.scene.links.filter(sceneLink => !shot.links.some(shotLink => shotLink.role === sceneLink.role && (shotLink.assetId === sceneLink.assetId || fileNameOf(shotLink) === fileNameOf(sceneLink))))];
-    const attachments: { code: string; name: string; role: string; fileName: string; variant: string; designPrompt: string; assetVersionId: string | null; mediaPath: string | null }[] = shot.scene.references.filter(reference => reference.role !== 'voice' && (!shotFiles || shotFiles.includes(reference.fileName))).sort((a, b) => a.design.code.localeCompare(b.design.code) || a.fileName.localeCompare(b.fileName)).map(reference => {
-      const pinned = effectiveLinks.find(link => link.role === reference.role && link.asset.logicalId === reference.design.code && link.assetVersion.storageKey && (link.assetVersion.metadata as Record<string, unknown>)?.fileName === reference.fileName);
-      return { code: reference.design.code, name: reference.design.name, role: reference.role, fileName: reference.fileName, variant: reference.variant, designPrompt: reference.design.prompt, assetVersionId: pinned?.assetVersionId || null, mediaPath: pinned ? `/api/studio/assets/versions/${pinned.assetVersionId}/media` : null };
-    });
-    // Script-transfer imports can pin approved images without a production-map catalog.
-    for (const link of effectiveLinks) {
-      if (!link.assetVersion.storageKey) continue;
-      const metadata = link.assetVersion.metadata && typeof link.assetVersion.metadata === 'object' && !Array.isArray(link.assetVersion.metadata) ? link.assetVersion.metadata as Record<string, unknown> : {};
-      const fileName = typeof metadata.fileName === 'string' ? metadata.fileName : typeof metadata.imageName === 'string' ? metadata.imageName : link.asset.name;
-      if (shotFiles && !shotFiles.includes(fileName)) continue;
-      if (attachments.some(item => item.assetVersionId === link.assetVersionId && item.role === link.role)) continue;
-      attachments.push({ code: link.asset.logicalId, name: link.asset.name, role: link.role, fileName, variant: String(metadata.variant || 'default'), designPrompt: link.assetVersion.markdown || '', assetVersionId: link.assetVersionId, mediaPath: `/api/studio/assets/versions/${link.assetVersionId}/media` });
-    }
-    const missingReferences = shotFiles ? shotFiles.filter(fileName => !attachments.some(item => item.fileName === fileName && item.assetVersionId)) : attachments.filter(item => !item.assetVersionId).map(item => item.fileName);
+    const { attachments, missingReferences, effectiveLinks } = resolveShotVideoReferences(shot.links, shot.scene.links, shot.scene.references, shotContent.referenceFileNames);
     const frameVersions = await this.db.assetVersion.findMany({ where: { id: { in: shot.frames.map(frame => frame.assetVersionId) }, storageKey: { not: null } }, select: { id: true } });
     const availableFrameIds = new Set(frameVersions.map(version => version.id));
     const firstFrame = shot.frames.find(frame => frame.role === 'first' && frame.status === 'READY' && availableFrameIds.has(frame.assetVersionId));

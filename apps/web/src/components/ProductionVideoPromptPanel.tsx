@@ -7,6 +7,8 @@ import { VideoAssetPicker, type VideoImageChoice } from './VideoAssetPicker';
 
 type Reference = { id: string; code: string; name: string; fileName: string; role: string; assetVersionId: string | null };
 type Asset = { id: string; logicalId: string; name: string; type: string; versions: { id: string; versionNo: number; storageKey?: string | null; metadata?: Record<string, unknown> | null }[] };
+type ShotImage = { id: string; role: string; asset: { logicalId: string; name: string }; assetVersion: { id: string; versionNo: number; metadata?: Record<string, unknown> | null } };
+type PromptShot = { id: string; stableId: string; links: ShotImage[] };
 type MapScene = { id: string; number: string; references: Reference[] };
 type ProductionMap = { episodes: { scenes: MapScene[] }[] } | null;
 type Package = { provider: string; workflow: string; prompt: string; maxPromptChars: number; docs: string; guidance: string; attachments: Reference[]; unresolvedReferences: string[]; firstFrameAssetVersionId: string | null; submissionImageIds: string[]; availableImageIds: string[]; imageChoices: VideoImageChoice[]; imageProvenance: ImageProvenance[]; maxReferenceImages: number; durationSec: number; aspectRatio: string; providerModel: string; sourceStale: boolean; missingPrerequisites: string[]; readyForManualHandoff: boolean; automaticSubmissionAvailable: boolean; providerConfigured: boolean; paidEnabled: boolean };
@@ -27,7 +29,7 @@ function initialOptions(provider: PaidVideoOptions['provider'], seconds: number,
   return { provider, durationSec: Math.max(4, Math.min(capabilities?.maxDurationSec || 15, duration)), resolution: '720p', aspectRatio, generateAudio: capabilities?.supportsAudio ?? true, watermark: false };
 }
 
-export function ProductionVideoPromptPanel({ projectId, sceneId, shots, assets, canReview, onLinked }: { projectId: string; sceneId: string; shots: { id: string; stableId: string }[]; assets: Asset[]; canReview: boolean; onLinked: () => Promise<unknown> }) {
+export function ProductionVideoPromptPanel({ projectId, sceneId, shots, assets, canReview, onLinked }: { projectId: string; sceneId: string; shots: PromptShot[]; assets: Asset[]; canReview: boolean; onLinked: () => Promise<unknown> }) {
   const [map, setMap] = useState<ProductionMap>(null);
   const [mapLoaded, setMapLoaded] = useState(false);
   const [shotId, setShotId] = useState('');
@@ -79,6 +81,7 @@ export function ProductionVideoPromptPanel({ projectId, sceneId, shots, assets, 
   useEffect(() => { setTakes([]); setJob(null); setConfirmed(false); setPicker(null); void loadTakes(shotId); }, [shotId, loadTakes]);
   useEffect(() => { if (!shotId) return; const timer = setInterval(() => { void loadTakes(shotId); if (job && ['QUEUED','PROCESSING'].includes(job.status)) void fetch(`/api/studio/projects/${projectId}/monitor/jobs/generation/${job.id}`).then(response => response.ok ? response.json() : null).then(value => { if (value) { setJob(value); if (['FAILED','READY'].includes(value.status)) setStatus(''); } }).catch(() => {}); }, 4000); return () => clearInterval(timer); }, [shotId, projectId, job?.id, job?.status, loadTakes]);
   const scene = map?.episodes.flatMap(episode => episode.scenes).find(item => item.id === sceneId);
+  const selectedShot = shots.find(shot => shot.id === shotId);
   const rejectedIndexes = job?.work?.provider === 'seedance' && job.error ? seedanceRejectedImageIndexes(job.error) : [];
   const rejectedImages = job?.work?.referenceImages?.filter(item => rejectedIndexes.includes(item.contentIndex)) || [];
   const imageToImageSelections = provider === 'seedance' ? selectedImages.filter(id => pack?.imageProvenance.some(image => image.assetVersionId === id && image.source === 'seedream_image_to_image')) : [];
@@ -173,9 +176,10 @@ export function ProductionVideoPromptPanel({ projectId, sceneId, shots, assets, 
     finally { setBusy(false); }
   }
   return <div className="script-subsection production-prompt" aria-label="Bản đồ ảnh và prompt video">
-    <h4>Bản đồ ảnh cảnh {scene?.number}</h4>
+    <h4>{scene ? `Bản đồ ảnh cảnh ${scene.number}` : 'Ảnh tham chiếu và prompt video'}</h4>
     <p className="muted">Ảnh có dấu ✓ đã duyệt và ghim đúng phiên bản. Ảnh thiếu cần nhập qua Drive hoặc Review Inbox.</p>
-    {!scene && <p className="muted">Chưa có bộ prompt ảnh C/P/B/F cho cảnh này. Nếu kịch bản MCP đã ghim ảnh trực tiếp vào shot, bạn vẫn có thể tạo gói prompt video bên dưới; ảnh đã ghim sẽ được dùng.</p>}
+    {!scene && <p className="muted">Chưa có bản đồ ảnh theo cảnh. Ảnh do MCP ghim trực tiếp vào shot được hiển thị bên dưới và dùng khi tạo gói prompt video.</p>}
+    {!!selectedShot?.links.length && <div><h5>Ảnh đã ghim vào {selectedShot.stableId}</h5><div className="catalog-ref-grid" aria-label="Ảnh tham chiếu của shot đã chọn">{selectedShot.links.map(link => { const fileName = String(link.assetVersion.metadata?.fileName || link.assetVersion.metadata?.imageName || link.asset.name); return <div key={link.id}><img src={`/api/studio/assets/versions/${link.assetVersion.id}/media?size=thumb`} alt={fileName} loading="lazy" /><small>@{link.asset.logicalId} · {fileName} · v{link.assetVersion.versionNo}</small></div>; })}</div></div>}
     <div className="catalog-ref-grid">{scene?.references.map(ref => <div key={ref.id}>
       {ref.assetVersionId ? <a href={`/api/studio/assets/versions/${ref.assetVersionId}/media`} target="_blank" rel="noopener noreferrer"><img src={`/api/studio/assets/versions/${ref.assetVersionId}/media`} alt={ref.fileName} /></a> : <div className="review-icon">{ref.role === 'voice' ? '♪' : '○'}</div>}
       <small>{ref.code} · {ref.fileName}{ref.assetVersionId ? ' ✓' : ''}</small>
