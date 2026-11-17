@@ -25,7 +25,7 @@ const promptTemplates = {
   'script-audit-work': 'script-audit-work-sample.md',
   'zip-import-ai-prompt': 'zip-import-ai-prompt.md'
 } as const;
-const app = express(); app.use(express.json({ limit: '1mb' }), express.urlencoded({ extended: false, limit: '16kb' }));
+const app = express(); app.use(express.json({ limit: '6mb' }), express.urlencoded({ extended: false, limit: '16kb' }));
 const oauth = publicOrigin ? new OAuthGateway(publicOrigin, apiUrl, process.env.REDIS_URL || 'redis://localhost:43183') : null;
 oauth?.install(app);
 let uploadRedis: Redis | null = null;
@@ -130,9 +130,24 @@ function serverFor(token: string, scope: string) {
   });
   server.registerTool('film_find_projects', { description: 'Find projects accessible to this user.', inputSchema: { query: z.string().default('') }, annotations: { readOnlyHint: true }, _meta: authMeta }, async ({ query }) => result((await call('projects')).filter((p: {name:string}) => p.name.toLowerCase().includes(query.toLowerCase())).slice(0,20)));
   server.registerTool('film_get_account', { description: 'List the connected Film Studio account and its workspaces. Use a workspace ID when creating a project.', inputSchema: {}, annotations: { readOnlyHint: true }, _meta: authMeta }, async () => result(await call('auth/me')));
-  server.registerTool('film_create_project', { description: 'Create a Film Studio project in one workspace where the connected account is an editor.', inputSchema: { workspaceId: z.string().uuid(), name: z.string().min(1).max(120), synopsis: z.string().max(5000).default(''), genre: z.string().max(120).default(''), targetDurationMin: z.number().int().min(1).max(600).default(60), audience: z.string().max(120).default(''), visualStyle: z.string().max(500).default(''), language: z.string().min(2).max(10).default('vi'), aspectRatio: z.enum(['16:9', '9:16']).default('16:9') }, annotations: { readOnlyHint: false, destructiveHint: false }, _meta: authMeta }, async body => result(await call('projects', 'POST', body)));
+  server.registerTool('film_create_project', { description: 'Create a Film Studio project. Plan workers may pass brief/sourcePlanId/idempotencyKey to bind a project durably; interactive callers may pass workspaceId and synopsis.', inputSchema: { workspaceId: z.string().uuid().optional(), name: z.string().min(1).max(180), brief: z.string().max(12000).optional(), sourcePlanId: z.string().min(1).max(160).optional(), idempotencyKey: z.string().min(8).max(160).optional(), synopsis: z.string().max(5000).optional(), genre: z.string().max(120).optional(), targetDurationMin: z.number().int().min(1).max(600).optional(), audience: z.string().max(120).optional(), visualStyle: z.string().max(500).optional(), language: z.string().min(2).max(10).optional(), aspectRatio: z.enum(['16:9', '9:16']).optional() }, annotations: { readOnlyHint: false, destructiveHint: false }, _meta: authMeta }, async body => {
+    if (body.sourcePlanId || body.idempotencyKey || body.brief !== undefined) {
+      if (!body.sourcePlanId || !body.idempotencyKey || body.brief === undefined) throw new Error('Plan creation requires brief, sourcePlanId and idempotencyKey');
+      return result(await call('external-plans/projects', 'POST', { name: body.name, brief: body.brief, sourcePlanId: body.sourcePlanId, idempotencyKey: body.idempotencyKey }));
+    }
+    if (!body.workspaceId) throw new Error('workspaceId is required for interactive project creation');
+    return result(await call('projects', 'POST', body));
+  });
   server.registerTool('film_get_project', { description: 'Get the project brief and episode list.', inputSchema: { projectId: z.string() }, annotations: { readOnlyHint: true }, _meta: authMeta }, async ({ projectId }) => result(await call(`projects/${encodeURIComponent(projectId)}`)));
-  server.registerTool('film_update_project', { description: 'Change only the supplied project brief fields; requires editor access.', inputSchema: { projectId: z.string(), changes: z.object({ name: z.string().min(1).max(120).optional(), synopsis: z.string().max(5000).optional(), genre: z.string().max(120).optional(), targetDurationMin: z.number().int().min(1).max(600).optional(), audience: z.string().max(120).optional(), visualStyle: z.string().max(500).optional(), language: z.string().min(2).max(10).optional(), aspectRatio: z.enum(['16:9', '9:16']).optional() }).refine(x => Object.keys(x).length > 0) }, annotations: { readOnlyHint: false, destructiveHint: false }, _meta: authMeta }, async ({ projectId, changes }) => result(await call(`projects/${encodeURIComponent(projectId)}`, 'PATCH', changes)));
+  server.registerTool('film_update_project', { description: 'Update project metadata. Plan workers use sourcePlanId/sourceRevision/idempotencyKey and receive a durable receipt.', inputSchema: { projectId: z.string(), name: z.string().min(1).max(180).optional(), brief: z.string().max(12000).optional(), scope: z.object({ episode: z.unknown(), shot_group: z.unknown(), shot: z.unknown() }).optional(), sourcePlanId: z.string().min(1).max(160).optional(), sourceRevision: z.number().int().nonnegative().optional(), idempotencyKey: z.string().min(8).max(160).optional(), changes: z.object({ name: z.string().min(1).max(120).optional(), synopsis: z.string().max(5000).optional(), genre: z.string().max(120).optional(), targetDurationMin: z.number().int().min(1).max(600).optional(), audience: z.string().max(120).optional(), visualStyle: z.string().max(500).optional(), language: z.string().min(2).max(10).optional(), aspectRatio: z.enum(['16:9', '9:16']).optional() }).optional() }, annotations: { readOnlyHint: false, destructiveHint: false }, _meta: authMeta }, async ({ projectId, changes, ...body }) => {
+    if (body.sourcePlanId || body.idempotencyKey) {
+      if (!body.sourcePlanId || !body.idempotencyKey || body.sourceRevision === undefined || !body.scope || !body.name || body.brief === undefined) throw new Error('Plan update requires name, brief, scope, sourcePlanId, sourceRevision and idempotencyKey');
+      return result(await call(`external-plans/projects/${encodeURIComponent(projectId)}/update`, 'POST', body));
+    }
+    if (!changes) throw new Error('changes is required for interactive project update');
+    return result(await call(`projects/${encodeURIComponent(projectId)}`, 'PATCH', changes));
+  });
+  server.registerTool('film_sync_plan_artifact', { description: 'Store an immutable, source-linked plan handoff as a draft for review. Arbitrary content is preserved verbatim and never parsed as screenplay.', inputSchema: { projectId: z.string(), sourcePlanId: z.string().min(1).max(160), sourceJobId: z.string().min(1).max(160), sourceRunId: z.string().min(1).max(160), inputRevision: z.number().int().nonnegative(), kind: z.enum(['brief','story','script','shots','characters','environment','package','takes','edit','music','master']), content: z.string().max(1000000), internalReview: z.enum(['approved','auto_passed']), idempotencyKey: z.string().min(8).max(160) }, annotations: { readOnlyHint: false, destructiveHint: false }, _meta: authMeta }, async ({ projectId, ...body }) => result(await call(`external-plans/projects/${encodeURIComponent(projectId)}/artifacts`, 'POST', body)));
   server.registerTool('film_get_project_state', { description: 'Read compact canonical project progress and latest approved script revisions.', inputSchema: { projectId: z.string() }, annotations: { readOnlyHint: true }, _meta: authMeta }, async ({ projectId }) => result(await call(`projects/${encodeURIComponent(projectId)}/state`)));
   server.registerTool('film_get_prompt_template', { description: 'Download a complete Film Studio sample document or a ChatGPT Work instruction prompt. Returns exact UTF-8 text, filename and web download URL. Use image-generation-work to create and organize Drive images, script-audit-work to inspect the full screenplay, zip-import-ai-prompt to prepare a ZIP package, or a sample data file to match the import parser.', inputSchema: { kind: z.enum(['production-script', 'byteplus-script', 'image-prompt-catalog', 'image-generation-work', 'script-audit-work', 'zip-import-ai-prompt']) }, annotations: { readOnlyHint: true }, _meta: authMeta }, async ({ kind }) => {
     const fileName = promptTemplates[kind];
@@ -204,6 +219,39 @@ function serverFor(token: string, scope: string) {
     return result(uploaded);
   });
   server.registerTool('film_get_job', { description: 'Read a Film Studio generation job status and review metadata.', inputSchema: { projectId: z.string(), jobId: z.string() }, annotations: { readOnlyHint: true }, _meta: authMeta }, async ({ projectId, jobId }) => result(await call(`projects/${encodeURIComponent(projectId)}/monitor/jobs/generation/${encodeURIComponent(jobId)}`)));
+  server.registerTool('film_get_generation_job', { description: 'Read one plan media or render job with normalized status, verified file links and measured duration when ready.', inputSchema: { projectId: z.string(), jobId: z.string() }, annotations: { readOnlyHint: true }, _meta: authMeta }, async ({ projectId, jobId }) => result(await call(`external-plans/projects/${encodeURIComponent(projectId)}/jobs/${encodeURIComponent(jobId)}`)));
+  const planMediaSchema = { projectId: z.string(), sourcePlanId: z.string().min(1).max(160), sourceJobId: z.string().min(1).max(160), inputRevision: z.number().int().nonnegative(), input: z.record(z.string(), z.unknown()), idempotencyKey: z.string().min(8).max(160), budgetUsd: z.number().nonnegative().nullable() };
+  const waitingMedia = (projectId: string, error: string) => result({ projectId, status: 'waiting_review', error });
+  server.registerTool('film_generate_character_images', { description: 'Queue Seedream character image only for an explicit approved C-code target in input.filmTarget. Finite USD caps currently pause before any paid call.', inputSchema: { ...planMediaSchema, provider: z.literal('seedream') }, annotations: { readOnlyHint: false, destructiveHint: false }, _meta: authMeta }, async ({ projectId, sourcePlanId, input, idempotencyKey, budgetUsd }) => {
+    await call(`external-plans/projects/${encodeURIComponent(projectId)}/source/${encodeURIComponent(sourcePlanId)}`);
+    if (budgetUsd !== null) return waitingMedia(projectId, 'Cần hạn mức USD được thực thi ở provider trước khi tạo ảnh có phí.');
+    const target = input.filmTarget as { catalogCode?: string } | undefined;
+    if (!target || typeof target.catalogCode !== 'string' || !/^C\d{2}$/i.test(target.catalogCode)) return waitingMedia(projectId, 'Chọn mã nhân vật Cxx đã duyệt trong input.filmTarget.catalogCode.');
+    const catalog = await call(`projects/${encodeURIComponent(projectId)}/image-prompts`) as { entries?: Array<{ code: string; name: string }> } | null;
+    const entry = catalog?.entries?.find(value => value.code.toUpperCase() === target.catalogCode!.toUpperCase());
+    if (!entry) return waitingMedia(projectId, 'Mã nhân vật chưa có trong catalog đã duyệt.');
+    const prompt = await call(`projects/${encodeURIComponent(projectId)}/image-prompts/compose`, 'POST', { code: entry.code }) as { prompt?: string; references?: unknown[]; missingReferences?: unknown[] };
+    if (!prompt.prompt || prompt.references?.length || prompt.missingReferences?.length) return waitingMedia(projectId, 'Prompt cần ảnh tham chiếu hoặc chưa có nội dung đã duyệt.');
+    const job = await call(`projects/${encodeURIComponent(projectId)}/ai/images`, 'POST', { provider: 'byteplus', model: 'dola-seedream-5-0-flash-260915', prompt: prompt.prompt, logicalId: entry.code, name: entry.name, type: 'CHARACTER', confirmPaid: true, idempotencyKey }) as { id: string };
+    return result(await call(`external-plans/projects/${encodeURIComponent(projectId)}/jobs/${encodeURIComponent(job.id)}`));
+  });
+  server.registerTool('film_create_video', { description: 'Queue a take only when input.filmTarget supplies an approved shotId and a provider request. Finite USD caps pause before paid generation.', inputSchema: planMediaSchema, annotations: { readOnlyHint: false, destructiveHint: false }, _meta: authMeta }, async ({ projectId, sourcePlanId, input, idempotencyKey, budgetUsd }) => {
+    await call(`external-plans/projects/${encodeURIComponent(projectId)}/source/${encodeURIComponent(sourcePlanId)}`);
+    if (budgetUsd !== null) return waitingMedia(projectId, 'Cần hạn mức USD được thực thi ở provider trước khi tạo video có phí.');
+    const target = input.filmTarget as { shotId?: string; request?: Record<string, unknown> } | undefined;
+    if (!target?.shotId || !target.request) return waitingMedia(projectId, 'Chọn shotId và request provider trong input.filmTarget sau khi duyệt kịch bản, ảnh.');
+    const work = await call(`shots/${encodeURIComponent(target.shotId)}/work`) as { scene?: { episode?: { projectId?: string } } };
+    if (work.scene?.episode?.projectId !== projectId) throw new Error('Shot does not belong to the linked project');
+    const job = await call(`shots/${encodeURIComponent(target.shotId)}/video-generations`, 'POST', { ...target.request, confirmPaid: true, idempotencyKey }) as { id: string };
+    return result(await call(`external-plans/projects/${encodeURIComponent(projectId)}/jobs/${encodeURIComponent(job.id)}`));
+  });
+  server.registerTool('film_render_project', { description: 'Render an approved timeline version explicitly selected in input.filmTarget.timelineVersionId; no model is called.', inputSchema: planMediaSchema, annotations: { readOnlyHint: false, destructiveHint: false }, _meta: authMeta }, async ({ projectId, sourcePlanId, input, idempotencyKey }) => {
+    await call(`external-plans/projects/${encodeURIComponent(projectId)}/source/${encodeURIComponent(sourcePlanId)}`);
+    const target = input.filmTarget as { timelineVersionId?: string } | undefined;
+    if (!target?.timelineVersionId) return waitingMedia(projectId, 'Chọn timelineVersionId đã duyệt trong input.filmTarget.');
+    const job = await call(`projects/${encodeURIComponent(projectId)}/renders`, 'POST', { timelineVersionId: target.timelineVersionId, idempotencyKey }) as { id: string };
+    return result(await call(`external-plans/projects/${encodeURIComponent(projectId)}/jobs/${encodeURIComponent(job.id)}`));
+  });
   server.registerTool('film_get_review_context', { description: 'Read the full reviewable plan or image prompt catalog before a human decides; generated images use film_get_generated_image_preview.', inputSchema: { jobId: z.string() }, annotations: { readOnlyHint: true }, _meta: authMeta }, async ({ jobId }) => result(await call(`ai/jobs/${encodeURIComponent(jobId)}/review-context`)));
   server.registerTool('film_list_jobs', { description: 'List recent Film Studio jobs for a project, including image and transcription jobs.', inputSchema: { projectId: z.string() }, annotations: { readOnlyHint: true }, _meta: authMeta }, async ({ projectId }) => result(await call(`projects/${encodeURIComponent(projectId)}/monitor/jobs`)));
   server.registerTool('film_get_project_takes', { description: 'List all take versions in a project, including pending takes for human review.', inputSchema: { projectId: z.string() }, annotations: { readOnlyHint: true }, _meta: authMeta }, async ({ projectId }) => result(await call(`projects/${encodeURIComponent(projectId)}/take-versions`)));
@@ -282,6 +330,14 @@ function serverFor(token: string, scope: string) {
     const idempotencyKey = createHash('sha256').update(`${projectId}:${catalogCode.toUpperCase()}:${variant || 'default'}:${file.file_id}`).digest('hex');
     const uploaded = await callImage(`projects/${encodeURIComponent(projectId)}/generated-images`, { catalogCode: catalogCode.toUpperCase(), variant: variant || 'default', prompt: prompt || '', description: description || '', idempotencyKey }, bytes);
     return result({ ...uploaded, nextStep: 'Review the image in Film Studio Web → Review Inbox; after approval it can map to scene and shot references.' });
+  });
+  server.registerTool('film_upload_asset_binary', { description: 'Upload one real PNG under an approved catalog code into Review Inbox. The returned asset_id is the draft import item, version is draft; a human must still approve the image.', inputSchema: { projectId: z.string(), catalogCode: z.string().regex(/^[BP]\d{2}$/i), variant: z.literal('default'), mimeType: z.literal('image/png'), dataBase64: z.string().min(1).max(5600000), idempotencyKey: z.string().min(8).max(160) }, annotations: { readOnlyHint: false, destructiveHint: false }, _meta: authMeta }, async ({ projectId, catalogCode, variant, dataBase64, idempotencyKey }) => {
+    const bytes = Buffer.from(dataBase64, 'base64');
+    if (!bytes.length || bytes.length > 4 * 1048576 || bytes.toString('base64') !== dataBase64 || !bytes.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))) throw new Error('Expected a valid PNG base64 under 4 MiB');
+    const uploaded = await callImage(`projects/${encodeURIComponent(projectId)}/generated-images`, { catalogCode: catalogCode.toUpperCase(), variant, idempotencyKey }, bytes) as { itemId: string; batchId: string; mediaState: string; reviewStatus: string };
+    if (!uploaded.itemId || uploaded.mediaState !== 'READY') throw new Error('Film Studio did not confirm a stored image draft');
+    const media = await call(`external-plans/projects/${encodeURIComponent(projectId)}/import-items/${encodeURIComponent(uploaded.itemId)}/media-url`) as { url: string };
+    return result({ projectId, batchId: uploaded.batchId, itemId: uploaded.itemId, reviewStatus: uploaded.reviewStatus, files: [{ url: media.url, kind: 'png', asset_id: uploaded.itemId, version: 'draft' }] });
   });
   server.registerTool('film_upload_asset_replacement', {
     description: 'Upload one actual ChatGPT-generated PNG to replace exactly one approved image slot in an existing character, prop, or location set after human Review Inbox approval. First call film_get_asset_regeneration_plan, then use its assetId and sourceVersionId as replaceVersionId. Never claim replacement until review is approved.',

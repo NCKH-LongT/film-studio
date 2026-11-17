@@ -70,18 +70,22 @@ Liêm Studio xin scope `film:review` khi kết nối lại. Scope này chỉ c�
 
 MCP trả dữ liệu JSON trong `content[0].text` (một số tool còn có `structuredContent`). Client cần đọc `isError`, không xem HTTP 200 là bằng chứng công việc đã thành công. Tác vụ tạo ảnh/video/phụ đề chạy bất đồng bộ: lưu ID, đọc trạng thái tới khi `READY` hoặc lỗi. Quyết định duyệt là thao tác của người dùng đăng nhập, không phải bước AI tự thực hiện.
 
-### Giới hạn của đồng bộ kế hoạch tự động
+### Đồng bộ kế hoạch Liêm Studio
 
-Bảng sản xuất Liêm Studio ở trên gọi các tool đã triển khai và cho người dùng thao tác trực tiếp. **Worker đồng bộ theo kế hoạch phim của Liêm Studio dùng một hợp đồng khác và chưa thể chạy trọn luồng tự động với gateway hiện tại.** Hệ thống tích hợp cần phân biệt hai luồng khi đọc schema thực tế qua `tools/list`:
+Gateway công bố schema cho cả tám tool trong hợp đồng worker kế hoạch. Bản ghi `ExternalPlanLink` gắn một `sourcePlanId` với đúng một project theo chủ tài khoản; `ExternalPlanReceipt` lưu cập nhật metadata và nội dung bàn giao nguyên văn, có khóa idempotency. Bản nháp đồng bộ **chưa tự biến thành kịch bản hoặc catalog đã duyệt**.
 
-| Worker kế hoạch Liêm Studio yêu cầu | Tình trạng ở gateway ai-film |
+| Tool | Hành vi hiện tại |
 | --- | --- |
-| `film_create_project` với `brief`, `sourcePlanId`, `idempotencyKey`; `film_update_project` với `sourceRevision` | Đã có tên tool, nhưng schema hiện dùng `workspaceId` khi tạo và object `changes` khi sửa; chưa có biên nhận/idempotency theo kế hoạch. |
-| `film_sync_plan_artifact` | Chưa có; các tool gửi kịch bản/catalog hiện là luồng riêng. |
-| `film_generate_character_images`, `film_create_video`, `film_render_project`, `film_get_generation_job` | Chưa có các tên và hợp đồng này. Hiện có `film_generate_image`, `film_generate_shot_video`, `film_get_job` và API render riêng; không xem chúng là tương đương tự động. |
-| `film_upload_asset_binary` | Chưa có tên này; bảng sản xuất dùng ba tool upload PNG theo chunk `film_begin_png_upload` → `film_append_png_chunk` → `film_finish_png_upload`. |
+| `film_create_project` | Nhận `name`, `brief`, `sourcePlanId`, `idempotencyKey`; tự chọn workspace đầu tiên mà tài khoản có quyền sửa, tạo liên kết bền vững, trả `{projectId,name}`. Đường dùng bảng sản xuất với `workspaceId` vẫn dùng được. |
+| `film_update_project` | Nhận metadata, `scope`, `sourceRevision`, `idempotencyKey`; từ chối phiên bản cũ và trả `receiptId`. Đường dùng `changes` cũ vẫn dùng được. |
+| `film_sync_plan_artifact` | Lưu `content` nguyên văn thành bản nháp bất biến với `sourceJobId`, `sourceRunId`, `inputRevision`, `internalReview`; trả `status:"draft"` và `receiptId`. Người dùng tiếp tục chuyển bản nháp thành kịch bản/catalog có cấu trúc rồi duyệt trên Film Studio. |
+| `film_generate_character_images` | Chỉ gửi Seedream khi `input.filmTarget.catalogCode` là mã `Cxx` trong catalog đã duyệt, prompt không thiếu tham chiếu và `budgetUsd=null`. Thiếu đích hoặc có hạn mức USD hữu hạn: `waiting_review`, không gọi model. |
+| `film_create_video` | Chỉ gửi tạo take khi `input.filmTarget` có `shotId` thuộc project và `request` provider hợp lệ, `budgetUsd=null`; API vẫn kiểm kịch bản và ảnh đã duyệt. Thiếu dữ liệu hoặc hạn mức USD hữu hạn: `waiting_review`. |
+| `film_render_project` | Nhận `input.filmTarget.timelineVersionId`; API chỉ render timeline đã duyệt. Thiếu ID thì `waiting_review`. |
+| `film_get_generation_job` | Chuẩn hóa job ảnh, take và render thành `queued`, `running`, `waiting_review`, `succeeded`, `failed`; chỉ trả file khi kho lưu trữ đã có. URL media ký hạn tối đa 7 ngày và kiểm quyền project khi tải; take chưa duyệt có thể hết hạn sau 24 giờ. |
+| `film_upload_asset_binary` | Nhận PNG base64 ≤ 4 MiB, mã `Bxx`/`Pxx` và key; lưu vào Review Inbox, trả URL có hạn dùng cùng `asset_id` là **ID bản nháp**, `version:"draft"`. Chỉ sau duyệt mới có `AssetVersion`. |
 
-Khi cần bật worker tự đồng bộ, phải thống nhất schema, biên nhận, idempotency, chi phí và trạng thái với [hợp đồng Liêm Studio](https://github.com/NCKH-LongT/cong-ty-lam-phim-liem-studio/blob/main/docs/FILM_PLAN_SYNC.md), rồi cập nhật adapter hoặc gateway. Không báo đã tạo dự án, ảnh hay video nếu worker dừng vì thiếu tool. Phần này không ngăn người dùng thao tác trong bảng sản xuất MCP.
+Worker Liêm Studio hiện gửi gói `input` chưa có `filmTarget`; vì thế các bước media sẽ chờ người dùng chọn đúng mã nhân vật, shot hoặc timeline. Hạn mức USD hữu hạn cũng chờ vì API provider chưa khóa ngân sách USD một cách nguyên tử. Không diễn giải `waiting_review` là đã tạo media. Tool ảnh/video có phí chỉ được gọi sau khi đủ các điều kiện trên và API kiểm tra `confirmPaid`/key/provider. Khi triển khai, chạy migration trước khi khởi động API và gateway; sau đó đọc lại `tools/list` với OAuth đã kết nối. Lần kiểm tra này chỉ đọc schema và chạy test mô phỏng, không tạo project thật hoặc gọi model có phí.
 
 **Quy tắc cho AI client:** bắt đầu bằng `film_find_projects`, lấy đúng `projectId`, rồi `film_get_project_state`. Chỉ đọc cảnh/asset liên quan. Tool tạo kịch bản hoặc ảnh thường tạo **bản nháp chờ duyệt**; không nói đã lưu ảnh nếu chưa có bytes hoặc tool báo lỗi. Khi cần chia sẻ, phải hiểu rằng album được công bố cho **mọi tài khoản Film Studio**, và chỉ gọi `film_share_asset` khi người dùng yêu cầu rõ.
 

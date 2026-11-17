@@ -382,7 +382,10 @@ export class StudioService {
     catch { throw new BadRequestException('Biến thể ảnh không hợp lệ'); }
     const idempotencyKey = raw.idempotencyKey || '';
     const batch = await this.createBatch(userId, projectId, 'mcp', idempotencyKey);
-    const item = await this.addItem(userId, batch.id, { logicalId: `MIMG_${sha256(`${code}:${fileName}:${idempotencyKey}`).slice(0, 32)}`, type: entry.kind, name: entry.name, metadata: { groupLogicalId: code, groupName: entry.name, catalogCode: code, fileName, variant: raw.variant || 'default', prompt: raw.prompt || entry.body, description: raw.description || '', source: 'chatgpt-work' }, requiresBinary: true });
+    const logicalId = `MIMG_${sha256(`${code}:${fileName}:${idempotencyKey}`).slice(0, 32)}`;
+    const existing = await this.db.importItem.findFirst({ where: { batchId: batch.id, logicalId }, orderBy: { createdAt: 'asc' } });
+    if (existing?.storageKey && !existing.storageKey.endsWith(`/${sha256(file.buffer)}`)) throw new ConflictException('Idempotency key đã dùng với PNG khác');
+    const item = existing || await this.addItem(userId, batch.id, { logicalId, type: entry.kind, name: entry.name, metadata: { groupLogicalId: code, groupName: entry.name, catalogCode: code, fileName, variant: raw.variant || 'default', prompt: raw.prompt || entry.body, description: raw.description || '', source: 'chatgpt-work' }, requiresBinary: true });
     const uploaded = await this.uploadItem(userId, item.id, { ...file, originalname: fileName });
     return { batchId: batch.id, itemId: uploaded.id, mediaState: uploaded.mediaState, firebasePath: (uploaded.normalizedData as Record<string, unknown>)?.firebasePath || null, reviewStatus: uploaded.reviewStatus };
   }

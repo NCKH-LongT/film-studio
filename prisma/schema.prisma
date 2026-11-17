@@ -227,7 +227,33 @@ model Project {
   productionSources ProductionSource[]
   referenceDesigns ReferenceDesign[]
   statsSnapshot ProjectStatsSnapshot?
+  externalPlanLink ExternalPlanLink?
+  externalPlanReceipts ExternalPlanReceipt[]
   @@index([createdByUserId])
+}
+
+model ExternalPlanLink {
+  projectId String @id
+  ownerUserId String
+  sourcePlanId String
+  createdAt DateTime @default(now())
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  @@unique([ownerUserId, sourcePlanId])
+}
+
+model ExternalPlanReceipt {
+  id String @id @default(cuid())
+  projectId String
+  idempotencyKey String
+  operation String
+  requestHash String
+  sourceRevision Int?
+  content String? @db.Text
+  response Json
+  createdAt DateTime @default(now())
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  @@unique([projectId, idempotencyKey])
+  @@index([projectId, operation, createdAt])
 }
 
 model ProductionSource {
