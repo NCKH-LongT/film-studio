@@ -72,6 +72,7 @@ Liêm Studio xin scope `film:review` khi kết nối lại. Scope này chỉ c�
 | Nhu cầu | MCP tools và thứ tự gọi | Điều kiện/kết quả |
 | --- | --- | --- |
 | Tạo/sửa dự án | `film_get_account` → `film_create_project` (`workspaceId`) → `film_get_project` / `film_update_project` | Tài khoản cần quyền `EDITOR` trong workspace/project. `film_find_projects` chỉ trả dự án đang truy cập được. |
+| Cân nhắc chi phí trước khi tạo media | `film_get_generation_pricing({durationSec:5})` → tùy chọn `film_get_generation_cost_stats({projectId})` | Công cụ chỉ đọc: giá nhà cung cấp tham khảo, giá token Film Studio đang cấu hình và số job/chi phí đã ghi nhận. Không gửi yêu cầu tạo ảnh/video. |
 | Gửi và chỉnh kịch bản | `film_submit_byteplus_script` → `film_list_jobs` → `film_get_review_context`; hoặc `film_get_script_transfer` → `film_preview_episode_import` → `film_import_episodes` → `film_get_episode_work` | Nhập JSON cần `baseRevision` hiện tại; người dùng xem cảnh/shot và duyệt qua `film_approve_episode_script`. |
 | Tạo ảnh bằng ai-film | `film_generate_image` → `film_list_jobs` / `film_get_job` → `film_get_generated_image_preview` → `film_review_generated_content(approve)` → `film_get_import_status` → `film_get_image_preview` → `film_review_import_image` | Lần duyệt đầu đưa ảnh vào Review Inbox; lần duyệt thứ hai mới tạo asset version. Provider có phí cần `confirmPaid` và cấu hình key/billing. |
 | Gửi PNG do Liêm Studio tạo | `film_begin_png_upload` → nhiều `film_append_png_chunk` → `film_finish_png_upload` → `film_get_import_status` → `film_review_import_image` | PNG thật ≤ 50 MiB, từng chunk ≤ 192 KiB, SHA-256 khớp, mã C/P/B/F thuộc catalog đã duyệt; upload riêng tư qua MCP, không cần URL file public. |
@@ -80,6 +81,14 @@ Liêm Studio xin scope `film:review` khi kết nối lại. Scope này chỉ c�
 | SRT cả bản phim | `film_get_render_srt(projectId, renderId)` | Render phải thuộc project được chọn và đã có phụ đề. |
 
 MCP trả dữ liệu JSON trong `content[0].text` (một số tool còn có `structuredContent`). Client cần đọc `isError`, không xem HTTP 200 là bằng chứng công việc đã thành công. Tác vụ tạo ảnh/video/phụ đề chạy bất đồng bộ: lưu ID, đọc trạng thái tới khi `READY` hoặc lỗi. Quyết định duyệt là thao tác của người dùng đăng nhập, không phải bước AI tự thực hiện.
+
+### Giá ảnh/video và thống kê cho client MCP
+
+`film_get_generation_pricing` trả giá niêm yết BytePlus được đối chiếu ngày **17/11/2026**, URL nguồn, cùng bảng giá token đang cấu hình trong Film Studio. Model ảnh Film Studio dùng là `dola-seedream-5-0-flash-260915`: **0,018 USD/ảnh xuất thành công**; ảnh đầu vào miễn phí theo [bảng giá ModelArk](https://docs.byteplus.com/en/docs/modelark/model-pricing). Một yêu cầu tạo nhiều ảnh tính theo số ảnh thành công. Giá này là giá nhà cung cấp tham khảo, không phải số token trừ ví hoặc hóa đơn thực tế của tài khoản.
+
+Video Seedance phụ thuộc **model, độ phân giải, tùy chọn và số output token**. Tool trả các ví dụ giá BytePlus cho **một video 5 giây, 16:9, không có video đầu vào** (ví dụ Seedance 2.5: 480p 0,514 USD; 720p 1,156 USD; 1080p 2,843 USD). Đây là ví dụ tham khảo, không phải đơn giá cố định theo giây. Nếu cần dự toán chính xác cho request cụ thể, dùng calculator của BytePlus hoặc số `usage`/hóa đơn provider sau khi job hoàn thành. Film Studio hiện tính token Seedance theo `seedancePerSecond × durationSec` do admin đặt, bất kể model/độ phân giải; client nên hiển thị khoản token này riêng với USD nhà cung cấp.
+
+`film_get_generation_cost_stats` trả số job theo `provider`, `model`, `status`, tổng `billedTokens`, `meteredTokens`, ước tính USD lúc tạo job và `actualCostUsdReported` nếu provider đã trả con số đó. Không truyền `projectId` thì chỉ tính job do tài khoản OAuth hiện tại tạo; truyền `projectId` thì kiểm quyền xem và thống kê toàn project. `actualCostUsdReported=null` nghĩa là provider **không trả dữ liệu**, không phải miễn phí. Job lỗi/từ chối vẫn hiện trong thống kê; ước tính không được cộng thành chi phí thực. Giá có thể đổi; kiểm nguồn và bảng giá trong tài khoản BytePlus trước khi ra quyết định chi phí lớn.
 
 ### Đồng bộ kế hoạch Liêm Studio
 
@@ -105,6 +114,8 @@ Worker Liêm Studio lấy `input.filmTarget` từ **Kế hoạch → Chọn đí
 | Mục đích | Tool | Đầu vào chính | Kết quả |
 | --- | --- | --- | --- |
 | Tìm phim | `film_find_projects` | `query` | ID, tên và `webUrl` của project có quyền truy cập. |
+| Xem giá trước khi tạo media | `film_get_generation_pricing` | tùy chọn `durationSec` (mặc định 5) | Giá Seedream, ví dụ Seedance, mức token nội bộ cập nhật theo admin. |
+| Xem thống kê chi phí | `film_get_generation_cost_stats` | tùy chọn `projectId` | Số job và chi phí ghi nhận theo model, trạng thái; quyền đọc project được kiểm tra. |
 | Lấy link mở trên web | `film_get_project_web_links` | `projectId` | `webUrl` và `links` cho overview, Review Inbox, assets, script, AI Studio, jobs, timeline. |
 | Đọc trạng thái | `film_get_project_state` | `projectId` | Brief, tiến độ, script revision. |
 | Đọc cảnh/shot | `film_get_work_packet`, `film_get_episode_work`, `film_get_shot_work` | ID tương ứng | Ngữ cảnh và asset đã ghim. |

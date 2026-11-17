@@ -120,6 +120,7 @@ function serverFor(token: string, scope: string) {
   registerAppResource(server, 'film-studio-board', studioUiUri, {}, async () => ({ contents: [{ uri: studioUiUri, mimeType: RESOURCE_MIME_TYPE, text: studioUi }] }));
   server.registerTool('film_get_help', { description: 'Read a concise Film Studio usage guide, including how to submit scripts, import Drive images, regenerate assets and approve drafts in the web UI. Use when the user asks how to operate the plugin.', inputSchema: {}, annotations: { readOnlyHint: true }, _meta: authMeta }, async () => result({ web: publicOrigin || 'Film Studio Web', steps: [
     'Find the project with film_find_projects, then read film_get_project_state. Use film_get_project_web_links to give the user a browser link for the project or a review tab.',
+    'Before asking for paid image or video generation, call film_get_generation_pricing for the current Film Studio token tariff and provider reference examples. Use film_get_generation_cost_stats to review recorded usage.',
     'Submit screenplay with film_submit_byteplus_script or image catalog with film_submit_image_prompt_catalog. These are drafts; approve in Web → AI Studio, then Review Inbox.',
     'For public Drive images call film_queue_drive_import, poll film_get_import_status and approve images in Web → Review Inbox.',
     'For generated PNGs call film_upload_generated_image with the actual file; for replacement albums read film_get_asset_regeneration_plan, then call film_upload_asset_replacement for each version ID.',
@@ -128,6 +129,43 @@ function serverFor(token: string, scope: string) {
     'For a full rebuild, read film_get_asset_catalog and film_get_script_transfer, preview deletion with film_preview_episode_reset, then use film_delete_episodes only after the user reviews the effects. Import new episodes/shots with film_preview_episode_import and film_import_episodes. With autoMapAssets enabled, use exact approved referenceFileNames, assetIds or character names in scene/shot content; inspect assetMapping.unresolved before applying. For existing shots without asset links, use film_preview_asset_mapping then film_map_script_assets with the returned currentRevision. Explicit version IDs take priority.',
     'In ChatGPT Work select the Film Studio plugin with @. If new tools do not appear after a deploy, refresh the plugin in its detail settings and start a new conversation.'
   ], approval: reviewer ? 'An authorized review client can approve images, episode scripts and takes after a human examines the preview. API reviewer permissions still apply.' : 'This connection cannot approve assets or takes. Episode deletion requires workspace owner permission and an explicit user request after preview. Review imported scripts in Film Studio Web.' }));
+  server.registerTool('film_get_generation_pricing', { description: 'Read Film Studio token charges and BytePlus reference prices for Seedream images and Seedance videos before paid generation. No provider request is made.', inputSchema: { durationSec: z.number().int().min(4).max(30).default(5) }, annotations: { readOnlyHint: true }, _meta: authMeta }, async ({ durationSec }) => {
+    const pricing = await call('token-pricing') as { vndPer1000: number; seedreamPerImage: number; seedancePerSecond: number; updatedAt: string | null };
+    return result({
+      sourceCheckedAt: '2026-11-17',
+      sourceUrl: 'https://docs.byteplus.com/en/docs/modelark/model-pricing',
+      seedream: { provider: 'BytePlus ModelArk', model: 'dola-seedream-5-0-flash-260915', usdPerSuccessfulOutputImage: 0.018, inputImageUsd: 0, unit: 'USD/image' },
+      seedance: {
+        provider: 'BytePlus ModelArk',
+        pricingBasis: 'Actual provider charge depends on output tokens, model, resolution and request options. The following are published examples for one 5-second 16:9 video without video input, not fixed per-second rates.',
+        exampleUsdPerFiveSecondVideo: [
+          { model: 'dreamina-seedance-2-5-260628', byResolution: { '480p': 0.514, '720p': 1.156, '1080p': 2.843 } },
+          { model: 'dreamina-seedance-2-0-260128', byResolution: { '480p': 0.35, '720p': 0.76, '1080p': 1.87, '4k': 3.89 } },
+          { model: 'dreamina-seedance-2-0-fast-260128', byResolution: { '480p': 0.28, '720p': 0.60 } },
+          { model: 'dreamina-seedance-2-0-mini-260615', byResolution: { '480p': 0.18, '720p': 0.38 } }
+        ],
+        otherSupportedModels: ['seedance-1-0-pro-250528', 'seedance-1-0-pro-fast-251015'],
+        otherModelsNote: 'See the provider calculator for a model-specific estimate.'
+      },
+      toolCoverage: [
+        { tools: ['film_generate_image', 'film_generate_character_images'], provider: 'byteplus', model: 'dola-seedream-5-0-flash-260915', pricing: 'seedream' },
+        { tools: ['film_generate_shot_video', 'film_create_video'], provider: 'seedance', pricing: 'seedance' },
+        { tools: ['film_generate_shot_video', 'film_create_video'], provider: 'viggle', pricing: 'unknown; check the Viggle account quote before submitting' },
+        { tools: ['film_generate_shot_video', 'film_create_video'], provider: 'kling', pricing: 'unknown; check the Kling account quote before submitting' },
+        { tools: ['film_generate_image', 'film_generate_shot_video'], provider: 'mock', pricing: 'no external model charge' }
+      ],
+      filmStudioTokens: {
+        updatedAt: pricing.updatedAt,
+        vndPer1000Tokens: pricing.vndPer1000,
+        seedreamPerImage: pricing.seedreamPerImage,
+        seedancePerSecond: pricing.seedancePerSecond,
+        exampleVideoDurationSec: durationSec,
+        exampleVideoTokens: Math.ceil(durationSec * pricing.seedancePerSecond),
+        note: 'Film Studio tokens are an administrator-configured charge, separate from the provider USD list price. A zero value may mean pricing has not been configured.'
+      }
+    });
+  });
+  server.registerTool('film_get_generation_cost_stats', { description: 'Read recorded image/video generation job counts and Film Studio token charges by provider, model and status. Optionally scope to a project the connected user may view. Missing provider actual USD charges remain null.', inputSchema: { projectId: z.string().min(1).optional() }, annotations: { readOnlyHint: true }, _meta: authMeta }, async ({ projectId }) => result(await call(`generation-costs${projectId ? `?projectId=${encodeURIComponent(projectId)}` : ''}`)));
   registerAppTool(server, 'film_open_studio', {
     title: 'Open Film Studio',
     description: 'Show the Film Studio project board inside an MCP Apps capable host. Optionally open one project and its current brief, progress, and review count.',

@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Headers, Inject, Param, Post, Put } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, Headers, Inject, Param, Post, Put, Query } from '@nestjs/common';
 import { StudioService } from './studio.service';
 import { TokenBillingService } from './token-billing.service';
 import { NotificationService } from './notification.service';
@@ -11,6 +11,12 @@ export class TokenBillingController {
   @Get('me/token-balance') balance(@Headers('authorization') auth: string) { return this.billing.balance(this.user(auth)); }
   @Put('me/profile') update(@Headers('authorization') auth: string, @Body() body: { displayName?: string; discordWebhookUrl?: string | null }) { return this.billing.updateProfile(this.user(auth), body); }
   @Get('token-pricing') pricing(@Headers('authorization') auth: string) { this.user(auth); return this.billing.pricing(); }
+  @Get('generation-costs') async generationCosts(@Headers('authorization') auth: string, @Query('projectId') projectId?: string) {
+    const userId = this.user(auth);
+    if (projectId !== undefined && (typeof projectId !== 'string' || !projectId || projectId.length > 120)) throw new BadRequestException('projectId không hợp lệ');
+    if (projectId) await this.studio.project(userId, projectId);
+    return this.billing.generationCosts(userId, projectId);
+  }
   @Put('admin/token-pricing') setPricing(@Headers('authorization') auth: string, @Body() body: { vndPer1000?: number; seedreamPerImage?: number; seedancePerSecond?: number }) { return this.billing.setPricing(this.user(auth), body); }
   @Get('admin/token-summary') summary(@Headers('authorization') auth: string) { return this.billing.adminSummary(this.user(auth)); }
   @Post('admin/users/:id/tokens') grant(@Headers('authorization') auth: string, @Param('id') id: string, @Body() body: { tokens?: number; reason?: string; requestId?: string }) { return this.billing.grant(this.user(auth), id, body); }

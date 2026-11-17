@@ -12,7 +12,36 @@ const safeCompare = (a: string, b: string) => /^[a-f0-9]{64}$/i.test(a) && /^[a-
 @Injectable()
 export class TokenBillingService {
   constructor(@Inject(Db) private db: Db, @Inject(NotificationService) private notifications: NotificationService) {}
-  async pricing() { return this.db.tokenPricing.upsert({ where: { id: 'default' }, create: { id: 'default' }, update: {} }); }
+  async pricing() { return await this.db.tokenPricing.findUnique({ where: { id: 'default' } }) || { id: 'default', vndPer1000: 0, seedreamPerImage: 0, seedancePerSecond: 0, updatedAt: null }; }
+  async generationCosts(userId: string, projectId?: string) {
+    const rows = await this.db.generationJob.groupBy({
+      by: ['provider', 'model', 'status'],
+      where: {
+        ...(projectId ? { projectId } : { actorUserId: userId }),
+        OR: [
+          { provider: 'byteplus', workflow: 'asset_image' },
+          { provider: { in: ['seedance', 'viggle', 'kling'] }, workflow: 'provider_image_to_video' }
+        ]
+      },
+      _count: { id: true, actualCost: true },
+      _sum: { billedTokens: true, meteredTokens: true, estimatedCost: true, actualCost: true }
+    });
+    return {
+      scope: projectId ? 'project' : 'account',
+      projectId: projectId || null,
+      generatedAt: new Date().toISOString(),
+      rows: rows.map(row => ({
+        kind: row.provider === 'byteplus' ? 'image' : 'video',
+        provider: row.provider, model: row.model, status: row.status,
+        jobs: row._count.id, actualCostReportedJobs: row._count.actualCost,
+        billedTokens: row._sum.billedTokens || 0,
+        meteredTokens: row._sum.meteredTokens || 0,
+        estimatedCostUsd: row._sum.estimatedCost?.toString() || null,
+        actualCostUsdReported: row._sum.actualCost?.toString() || null
+      })),
+      notes: ['Rows include failed and rejected jobs so charges are not hidden.', 'estimatedCostUsd is a quote recorded when jobs were created, not money spent.', 'actualCostUsdReported only sums jobs for which the provider returned an explicit USD charge; null means unavailable, not zero.', 'billedTokens reflects Film Studio wallet charges after recorded refunds; meteredTokens includes admin usage.']
+    };
+  }
   async setPricing(actorId: string, body: { vndPer1000?: number; seedreamPerImage?: number; seedancePerSecond?: number }) {
     const actor = await this.db.user.findUnique({ where: { id: actorId }, select: { role: true } });
     if (actor?.role !== 'ADMIN') throw new ForbiddenException('Chỉ admin được cấu hình giá token');
