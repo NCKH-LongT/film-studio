@@ -15,6 +15,22 @@ const localDev = process.env.MCP_LOCAL_DEV === 'true';
 const publicOrigin = process.env.MCP_PUBLIC_ORIGIN;
 if (!localDev && !publicOrigin) throw new Error('Set MCP_PUBLIC_ORIGIN to the public HTTPS origin');
 const apiUrl = process.env.API_URL || 'http://localhost:43181';
+const webOrigin = process.env.FRONTEND_URL || publicOrigin || 'http://localhost:43180';
+const projectWebUrl = (projectId: string, tab?: string) => {
+  const url = new URL(`/projects/${encodeURIComponent(projectId)}`, webOrigin);
+  if (tab) url.searchParams.set('tab', tab);
+  return url.toString();
+};
+const projectWebLinks = (projectId: string) => ({
+  overview: projectWebUrl(projectId),
+  reviewInbox: projectWebUrl(projectId, 'imports'),
+  assets: projectWebUrl(projectId, 'assets'),
+  script: projectWebUrl(projectId, 'script'),
+  ai: projectWebUrl(projectId, 'ai'),
+  jobs: projectWebUrl(projectId, 'jobs'),
+  timeline: new URL(`/projects/${encodeURIComponent(projectId)}/timeline`, webOrigin).toString()
+});
+const withProjectWebUrl = <T extends { id?: string; projectId?: string }>(data: T) => ({ ...data, webUrl: projectWebUrl(data.projectId || data.id || '') });
 const studioUi = readFileSync(new URL('./studio-ui.html', import.meta.url), 'utf8');
 const studioUiUri = 'ui://film-studio/project-board/v1.html';
 const promptTemplates = {
@@ -103,7 +119,7 @@ function serverFor(token: string, scope: string) {
   const reviewMeta = { securitySchemes: [{ type: 'oauth2', scopes: ['film:read', 'film:draft', 'film:review'] }] };
   registerAppResource(server, 'film-studio-board', studioUiUri, {}, async () => ({ contents: [{ uri: studioUiUri, mimeType: RESOURCE_MIME_TYPE, text: studioUi }] }));
   server.registerTool('film_get_help', { description: 'Read a concise Film Studio usage guide, including how to submit scripts, import Drive images, regenerate assets and approve drafts in the web UI. Use when the user asks how to operate the plugin.', inputSchema: {}, annotations: { readOnlyHint: true }, _meta: authMeta }, async () => result({ web: publicOrigin || 'Film Studio Web', steps: [
-    'Find the project with film_find_projects, then read film_get_project_state.',
+    'Find the project with film_find_projects, then read film_get_project_state. Use film_get_project_web_links to give the user a browser link for the project or a review tab.',
     'Submit screenplay with film_submit_byteplus_script or image catalog with film_submit_image_prompt_catalog. These are drafts; approve in Web → AI Studio, then Review Inbox.',
     'For public Drive images call film_queue_drive_import, poll film_get_import_status and approve images in Web → Review Inbox.',
     'For generated PNGs call film_upload_generated_image with the actual file; for replacement albums read film_get_asset_regeneration_plan, then call film_upload_asset_replacement for each version ID.',
@@ -121,24 +137,28 @@ function serverFor(token: string, scope: string) {
   }, async ({ projectId }) => {
     const allProjects = await call('projects') as Array<{ id: string; name: string; synopsis?: string; genre?: string; targetDurationMin?: number; language?: string; aspectRatio?: string }>;
     const projects = allProjects.slice(0, 30)
-      .map(({ id, name, synopsis, genre, targetDurationMin, language, aspectRatio }) => ({ id, name, synopsis, genre, targetDurationMin, language, aspectRatio }));
+      .map(({ id, name, synopsis, genre, targetDurationMin, language, aspectRatio }) => ({ id, name, synopsis, genre, targetDurationMin, language, aspectRatio, webUrl: projectWebUrl(id) }));
     const selected = projectId ? allProjects.find(project => project.id === projectId) : undefined;
     if (projectId && !selected) throw new Error('Project not found or access denied');
     const state = selected ? await call(`projects/${encodeURIComponent(selected.id)}/state`) : null;
-    const data = { projects, selected, state };
+    const data = { projects, selected: selected ? withProjectWebUrl(selected) : null, state, webLinks: selected ? projectWebLinks(selected.id) : null };
     return { content: [{ type: 'text' as const, text: JSON.stringify(data) }], structuredContent: data };
   });
-  server.registerTool('film_find_projects', { description: 'Find projects accessible to this user.', inputSchema: { query: z.string().default('') }, annotations: { readOnlyHint: true }, _meta: authMeta }, async ({ query }) => result((await call('projects')).filter((p: {name:string}) => p.name.toLowerCase().includes(query.toLowerCase())).slice(0,20)));
+  server.registerTool('film_find_projects', { description: 'Find projects accessible to this user. Each project includes webUrl to open it in a browser.', inputSchema: { query: z.string().default('') }, annotations: { readOnlyHint: true }, _meta: authMeta }, async ({ query }) => result((await call('projects')).filter((p: {name:string}) => p.name.toLowerCase().includes(query.toLowerCase())).slice(0,20).map((p: {id:string}) => withProjectWebUrl(p))));
+  server.registerTool('film_get_project_web_links', { description: 'Get browser URLs for an accessible Film Studio project: overview, Review Inbox, assets, script, AI Studio, jobs and timeline. The browser user must sign in and have project access.', inputSchema: { projectId: z.string().min(1) }, annotations: { readOnlyHint: true }, _meta: authMeta }, async ({ projectId }) => {
+    const project = await call(`projects/${encodeURIComponent(projectId)}`) as { id: string; name: string };
+    return result({ projectId: project.id, name: project.name, webUrl: projectWebUrl(project.id), links: projectWebLinks(project.id) });
+  });
   server.registerTool('film_get_account', { description: 'List the connected Film Studio account and its workspaces. Use a workspace ID when creating a project.', inputSchema: {}, annotations: { readOnlyHint: true }, _meta: authMeta }, async () => result(await call('auth/me')));
   server.registerTool('film_create_project', { description: 'Create a Film Studio project. Plan workers may pass brief/sourcePlanId/idempotencyKey to bind a project durably; interactive callers may pass workspaceId and synopsis.', inputSchema: { workspaceId: z.string().uuid().optional(), name: z.string().min(1).max(180), brief: z.string().max(12000).optional(), sourcePlanId: z.string().min(1).max(160).optional(), idempotencyKey: z.string().min(8).max(160).optional(), synopsis: z.string().max(5000).optional(), genre: z.string().max(120).optional(), targetDurationMin: z.number().int().min(1).max(600).optional(), audience: z.string().max(120).optional(), visualStyle: z.string().max(500).optional(), language: z.string().min(2).max(10).optional(), aspectRatio: z.enum(['16:9', '9:16']).optional() }, annotations: { readOnlyHint: false, destructiveHint: false }, _meta: authMeta }, async body => {
     if (body.sourcePlanId || body.idempotencyKey || body.brief !== undefined) {
       if (!body.sourcePlanId || !body.idempotencyKey || body.brief === undefined) throw new Error('Plan creation requires brief, sourcePlanId and idempotencyKey');
-      return result(await call('external-plans/projects', 'POST', { name: body.name, brief: body.brief, sourcePlanId: body.sourcePlanId, idempotencyKey: body.idempotencyKey }));
+      return result(withProjectWebUrl(await call('external-plans/projects', 'POST', { name: body.name, brief: body.brief, sourcePlanId: body.sourcePlanId, idempotencyKey: body.idempotencyKey })));
     }
     if (!body.workspaceId) throw new Error('workspaceId is required for interactive project creation');
-    return result(await call('projects', 'POST', body));
+    return result(withProjectWebUrl(await call('projects', 'POST', body)));
   });
-  server.registerTool('film_get_project', { description: 'Get the project brief and episode list.', inputSchema: { projectId: z.string() }, annotations: { readOnlyHint: true }, _meta: authMeta }, async ({ projectId }) => result(await call(`projects/${encodeURIComponent(projectId)}`)));
+  server.registerTool('film_get_project', { description: 'Get the project brief, episode list and browser webUrl.', inputSchema: { projectId: z.string() }, annotations: { readOnlyHint: true }, _meta: authMeta }, async ({ projectId }) => result(withProjectWebUrl(await call(`projects/${encodeURIComponent(projectId)}`))));
   server.registerTool('film_update_project', { description: 'Update project metadata. Plan workers use sourcePlanId/sourceRevision/idempotencyKey and receive a durable receipt.', inputSchema: { projectId: z.string(), name: z.string().min(1).max(180).optional(), brief: z.string().max(12000).optional(), scope: z.object({ episode: z.unknown(), shot_group: z.unknown(), shot: z.unknown() }).optional(), sourcePlanId: z.string().min(1).max(160).optional(), sourceRevision: z.number().int().nonnegative().optional(), idempotencyKey: z.string().min(8).max(160).optional(), changes: z.object({ name: z.string().min(1).max(120).optional(), synopsis: z.string().max(5000).optional(), genre: z.string().max(120).optional(), targetDurationMin: z.number().int().min(1).max(600).optional(), audience: z.string().max(120).optional(), visualStyle: z.string().max(500).optional(), language: z.string().min(2).max(10).optional(), aspectRatio: z.enum(['16:9', '9:16']).optional() }).optional() }, annotations: { readOnlyHint: false, destructiveHint: false }, _meta: authMeta }, async ({ projectId, changes, ...body }) => {
     if (body.sourcePlanId || body.idempotencyKey) {
       if (!body.sourcePlanId || !body.idempotencyKey || body.sourceRevision === undefined || !body.scope || !body.name || body.brief === undefined) throw new Error('Plan update requires name, brief, scope, sourcePlanId, sourceRevision and idempotencyKey');

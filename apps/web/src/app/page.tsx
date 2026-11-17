@@ -1,5 +1,5 @@
 'use client';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ScriptStudio } from '../components/ScriptStudio';
 import { BridgePanel } from '../components/BridgePanel';
 import { ProjectOverview } from '../components/ProjectOverview';
@@ -29,6 +29,8 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
 export default function Home() {
   const [user, setUser] = useState<User | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
+  const [projectListLoaded, setProjectListLoaded] = useState(false);
+  const initialLinkHandled = useRef(false);
   const [selected, setSelected] = useState<Project | null>(null);
   const [batches, setBatches] = useState<Batch[]>([]);
   const [assets, setAssets] = useState<Asset[]>([]);
@@ -52,7 +54,8 @@ export default function Home() {
       const me = await api<User>('auth/me');
       setUser(me);
       setProjects(await api<Project[]>('projects'));
-    } catch { setUser(null); }
+      setProjectListLoaded(true);
+    } catch { setUser(null); setProjectListLoaded(false); }
   }, []);
   useEffect(() => { void reload(); }, [reload]);
   useEffect(() => {
@@ -75,12 +78,18 @@ export default function Home() {
     return () => { active = false; window.clearInterval(timer); window.removeEventListener('film-wallet-updated', onWalletUpdated); window.removeEventListener('focus', refreshWallet); document.removeEventListener('visibilitychange', onVisible); };
   }, [user?.id, user?.role]);
   useEffect(() => {
+    if (!projectListLoaded || initialLinkHandled.current) return;
     const id = new URLSearchParams(window.location.search).get('project');
-    if (id && projects.length && selected?.id !== id) {
+    if (id) {
       const project = projects.find(item => item.id === id);
-      if (project) { setSelected(project); setTab('overview'); setUtility(null); }
+      if (project) {
+        const requestedTab = new URLSearchParams(window.location.search).get('tab');
+        const tabs: MainTab[] = ['overview', 'imports', 'assets', 'script', 'ai', 'jobs'];
+        setSelected(project); setTab(tabs.find(tab => tab === requestedTab) || 'overview'); setUtility(null);
+      } else setError('Dự án không tồn tại hoặc bạn không có quyền truy cập.');
     }
-  }, [projects, selected?.id]);
+    initialLinkHandled.current = true;
+  }, [projects, projectListLoaded]);
   const loadProject = useCallback(async (id: string) => {
     const [project, imports, library] = await Promise.all([
       api<Project>(`projects/${id}`),

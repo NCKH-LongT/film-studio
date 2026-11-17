@@ -52,6 +52,8 @@ Người dùng → AI host có MCP → HTTPS /mcp → MCP gateway → /v1 API
 
 MCP và web ai-film dùng **cùng origin công khai**; client bên ngoài chỉ cần HTTPS `443`. Đừng cấu hình `http://api:43181`, `http://mcp:43184` hoặc cổng host `47180` làm remote MCP URL. Local dev riêng: `MCP_LOCAL_DEV=true`, API `http://127.0.0.1:43181`, gateway `http://127.0.0.1:43184/mcp`; chỉ dùng JWT thử nghiệm trên loopback.
 
+**Link mở dự án trên web:** `https://ai-film.tiemnet.fun/projects/<projectId>` chuyển tới đúng dự án trong dashboard. Thêm `?tab=imports`, `?tab=assets`, `?tab=script`, `?tab=ai` hoặc `?tab=jobs` để mở khu vực tương ứng; timeline ở `/projects/<projectId>/timeline`. MCP tool `film_get_project_web_links({projectId})` kiểm tra quyền đọc dự án rồi trả tất cả URL. `film_find_projects`, `film_get_project`, `film_create_project` và `film_open_studio` cũng trả `webUrl` cho dự án; card MCP Apps có nút mở web. Đây là link điều hướng, **không phải link chia sẻ công khai**: người mở vẫn phải đăng nhập và có quyền với project. Sau khi triển khai bản web mới, nếu link vẫn trả 404 thì kiểm tra phiên bản web đang chạy và cấu hình reverse proxy chuyển toàn bộ `/projects/*` đến Next.js.
+
 ### Kết nối Liêm Studio
 
 1. Triển khai ai-film với `FILM_FRONTEND_URL` hoặc `FRONTEND_URL` là origin HTTPS công khai. Production Compose cho phép callback `https://congty.tiemnet.fun` theo mặc định; có thể ghi đè `MCP_OAUTH_ALLOWED_REDIRECT_ORIGINS` trong secret env của ai-film bằng **origin HTTPS của Liêm Studio** (không thêm `/oauth/film/callback`). Nhiều origin cách nhau bằng dấu phẩy.
@@ -102,7 +104,8 @@ Worker Liêm Studio lấy `input.filmTarget` từ **Kế hoạch → Chọn đí
 
 | Mục đích | Tool | Đầu vào chính | Kết quả |
 | --- | --- | --- | --- |
-| Tìm phim | `film_find_projects` | `query` | ID và tên project có quyền truy cập. |
+| Tìm phim | `film_find_projects` | `query` | ID, tên và `webUrl` của project có quyền truy cập. |
+| Lấy link mở trên web | `film_get_project_web_links` | `projectId` | `webUrl` và `links` cho overview, Review Inbox, assets, script, AI Studio, jobs, timeline. |
 | Đọc trạng thái | `film_get_project_state` | `projectId` | Brief, tiến độ, script revision. |
 | Đọc cảnh/shot | `film_get_work_packet`, `film_get_episode_work`, `film_get_shot_work` | ID tương ứng | Ngữ cảnh và asset đã ghim. |
 | Liệt kê asset dự án | `film_list_assets` | `projectId`, tùy chọn `type`, `query`, `offset`, `limit` | `assets[]`, `total`, `nextOffset`; mỗi asset có `id`, `logicalId`, `type`, `masterVersionId`, `versionIds`. |

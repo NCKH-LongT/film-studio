@@ -17,6 +17,7 @@
     <section id="details" class="card" hidden>
       <h2 id="title"></h2><p id="synopsis"></p><div id="tags" class="tags"></div>
       <p id="progress" class="muted"></p>
+      <div class="actions"><a id="projectWeb" target="_blank" rel="noopener noreferrer">Mở dự án trên web ↗</a><a id="reviewWeb" target="_blank" rel="noopener noreferrer">Mở Review Inbox ↗</a><a id="timelineWeb" target="_blank" rel="noopener noreferrer">Mở Timeline ↗</a></div>
       <label for="instruction">Yêu cầu sáng tác</label>
       <textarea id="instruction" placeholder="Ví dụ: Viết ba cảnh mở đầu và đề xuất nhân vật chính..."></textarea>
       <div class="actions"><button id="story" class="primary">Tạo cốt truyện và cảnh</button><button id="image">Đề xuất hình asset</button><button id="refresh">Làm mới</button></div>
@@ -28,7 +29,7 @@
     <p id="status" role="status"></p><p id="error" role="alert"></p>
   </main>
   <script type="module">
-    const elements = Object.fromEntries(['project','details','title','synopsis','tags','progress','instruction','story','image','refresh','driveUrl','driveImport','status','error'].map(id => [id,document.getElementById(id)]));
+    const elements = Object.fromEntries(['project','details','title','synopsis','tags','progress','projectWeb','reviewWeb','timelineWeb','instruction','story','image','refresh','driveUrl','driveImport','status','error'].map(id => [id,document.getElementById(id)]));
     let rpcId = 0, snapshot = null;
     const pending = new Map();
     const request = (method,params) => new Promise((resolve,reject) => { const id = ++rpcId; pending.set(id,{resolve,reject}); window.parent.postMessage({jsonrpc:'2.0',id,method,params},'*'); });
@@ -50,6 +51,9 @@
       elements.tags.replaceChildren();
       for (const value of [project.genre,project.targetDurationMin ? `${project.targetDurationMin} phút` : '',project.language,project.aspectRatio]) if (value) { const tag = document.createElement('span'); tag.textContent = value; elements.tags.append(tag); }
       elements.progress.textContent = `Tập hiện tại: ${data.state?.currentEpisode ?? 'chưa có'} · Chờ duyệt: ${data.state?.pendingReviews ?? 0}`;
+      elements.projectWeb.href = project.webUrl;
+      elements.reviewWeb.href = data.webLinks?.reviewInbox || project.webUrl;
+      elements.timelineWeb.href = data.webLinks?.timeline || project.webUrl;
     }
     function receive(result) {
       if (result?.isError) { showError(result.content?.find(block => block.type === 'text')?.text || 'MCP tool failed'); return; }
