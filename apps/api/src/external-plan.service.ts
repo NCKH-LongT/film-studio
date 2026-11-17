@@ -145,7 +145,7 @@ export class ExternalPlanService {
     return { ...basic, status: 'waiting_review', error: 'Render chưa có file MP4 xác minh' };
   }
 
-  async media(kind: string, id: string, token: string) {
+  async media(kind: string, id: string, token: string, range?: string) {
     const secret = process.env.JWT_SECRET;
     if (!secret) throw new NotFoundException();
     let claims: unknown;
@@ -167,6 +167,6 @@ export class ExternalPlanService {
       storageKey = render?.storageKey?.startsWith(`renders/${data.projectId}/${id}/`) ? render.storageKey : null;
     }
     if (!storageKey) throw new NotFoundException('Media không còn sẵn có');
-    return this.s3.send(new GetObjectCommand({ Bucket: this.bucket, Key: storageKey }));
+    return this.s3.send(new GetObjectCommand({ Bucket: this.bucket, Key: storageKey, ...(range && /^bytes=(?:\d+-\d*|-\d+)$/.test(range) ? { Range: range } : {}) }));
   }
 }

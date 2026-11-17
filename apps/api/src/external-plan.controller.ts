@@ -20,8 +20,11 @@ export class ExternalPlanController {
     res.setHeader('Cache-Control', 'private, max-age=300');
     (object.Body as Readable).pipe(res);
   }
-  @Get('external-plans/media/:kind/:id') async jobMedia(@Param('kind') kind: string, @Param('id') id: string, @Query('token') token: string, @Res() res: Response) {
-    const object = await this.plans.media(kind, id, token || '');
+  @Get('external-plans/media/:kind/:id') async jobMedia(@Param('kind') kind: string, @Param('id') id: string, @Query('token') token: string, @Headers('range') range: string | undefined, @Res() res: Response) {
+    const object = await this.plans.media(kind, id, token || '', range);
+    if (object.ContentRange) { res.status(206); res.setHeader('Content-Range', object.ContentRange); }
+    if (object.ContentLength != null) res.setHeader('Content-Length', object.ContentLength);
+    res.setHeader('Accept-Ranges', 'bytes');
     res.setHeader('Content-Type', object.ContentType || (kind === 'generation' ? 'image/png' : 'video/mp4'));
     res.setHeader('Cache-Control', 'private, max-age=300');
     (object.Body as Readable).pipe(res);

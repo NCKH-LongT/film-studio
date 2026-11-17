@@ -25,4 +25,14 @@ describe('signed external plan media proxy', () => {
     expect(response.status).toBe(404);
     expect(fetchMock).not.toHaveBeenCalled();
   });
+
+  it('forwards byte ranges for video review and preserves the partial response', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response('part', { status: 206, headers: { 'content-type': 'video/mp4', 'content-range': 'bytes 0-3/100', 'accept-ranges': 'bytes' } }));
+    vi.stubGlobal('fetch', fetchMock);
+    const req = { ...request('media/take/take_1'), headers: new Headers({ range: 'bytes=0-3' }) } as Parameters<typeof GET>[0];
+    const response = await GET(req, { params: Promise.resolve({ path: ['media', 'take', 'take_1'] }) });
+    expect(response.status).toBe(206);
+    expect(response.headers.get('content-range')).toBe('bytes 0-3/100');
+    expect(fetchMock.mock.calls[0]![1].headers).toEqual({ Range: 'bytes=0-3' });
+  });
 });
