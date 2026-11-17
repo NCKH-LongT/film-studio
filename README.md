@@ -100,3 +100,9 @@ These are cold snapshots of the PostgreSQL, Redis and object-store Compose volum
 - [Video provider workflows](docs/VIDEO_PROVIDERS_VIGGLE_KLING.md)
 
 Keep API keys, `.env`, personal media and backups out of Git. Paid provider calls require both `ENABLE_PAID_PROVIDERS=true` and a deliberate request from the UI/API.
+
+### Approval from Liêm Studio
+
+OAuth clients with `film:review` can use `film_import_approved_episodes` to import and approve the exact reviewed script in one serializable transaction. It uses the script-transfer document and `baseRevision`, requires project REVIEWER permission, rejects partial/changed episode contents and automatic image mapping, and returns immutable `approvedVersions`. Identical retries reuse an existing version. Ordinary imports remain drafts. Deploy API and MCP together; Liêm Studio queues the approval and waits for the receipt before dependent media generation.
+
+Asset catalog versions now include `sourceItemId` and `sha256` so clients can reconcile an image approval after a lost response against the actual reviewed Inbox item. This adds no provider calls or billing.

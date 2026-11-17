@@ -198,7 +198,7 @@ export class StudioService {
           slots.add(slot); return true;
         });
         return { id: asset.id, logicalId: asset.logicalId, type: asset.type, name: asset.name, description: asset.description,
-          versions: versions.map(version => ({ versionId: version.id, versionNo: version.versionNo, mediaPath: `/api/studio/assets/versions/${version.id}/media`, metadata: version.metadata, markdown: version.markdown, episodes: version.episodes })) };
+          versions: versions.map(version => ({ versionId: version.id, versionNo: version.versionNo, sourceItemId: version.sourceItemId, sha256: version.sha256, mediaPath: `/api/studio/assets/versions/${version.id}/media`, metadata: version.metadata, markdown: version.markdown, episodes: version.episodes })) };
       }),
     };
   }

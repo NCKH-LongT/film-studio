@@ -180,7 +180,13 @@ export class ScriptTransferService {
   }
   async import(userId: string, projectId: string, raw: unknown) {
     await this.studio.project(userId, projectId, 'EDITOR');
-    const { document, mode, autoMapAssets } = this.input(raw, projectId);
+    const { document, mode, autoMapAssets, approve } = this.input(raw, projectId);
+    if (approve) {
+      await this.studio.project(userId, projectId, 'REVIEWER');
+      if (!document.episodes.length || document.episodes.some(ep => !ep.scenes.length))
+        throw new BadRequestException('Chỉ duyệt tập có cảnh và nội dung đã xem');
+      if (autoMapAssets) throw new BadRequestException('Ánh xạ ảnh và xem phiên bản trước khi duyệt; không tự đổi ảnh trong lúc duyệt');
+    }
     try {
       return await this.db.$transaction(async tx => {
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${projectId + ':script-transfer'}))`;
@@ -248,8 +254,30 @@ export class ScriptTransferService {
           await tx.shot.updateMany({ where: { id: { in: ids } }, data: { status: 'STALE', approvedVideoTakeId: null } });
           await tx.shotFrame.updateMany({ where: { shotId: { in: ids }, role: 'actual_last' }, data: { status: 'STALE' } });
         }
-        const episodesAfter = this.documentEpisodes(await this.rows(tx, projectId));
-        return { applied: changes.length, mode, revision: scriptRevision(episodesAfter), staleShots: changedShotIds.size,
+        const afterRows = await this.rows(tx, projectId);
+        const episodesAfter = this.documentEpisodes(afterRows);
+        const approvedVersions: { episodeId: string; number: number; versionId: string; versionNo: number }[] = [];
+        if (approve) {
+          const reviewed = document.episodes.map(ep => ({ ...ep, scenes: ep.scenes.map(scene => ({ ...scene,
+            assets: scene.assets || [], shots: scene.shots.map(shot => ({ ...shot, assets: shot.assets || [] })).sort((a,b) => a.order-b.order),
+          })).sort((a,b) => a.order-b.order) })).sort((a,b) => a.number-b.number);
+          const actual = episodesAfter.filter(ep => reviewed.some(wanted => wanted.number === ep.number));
+          if (!isDeepStrictEqual(actual, reviewed)) throw new ConflictException('Phạm vi duyệt thiếu cảnh/shot hoặc khác nội dung đã xem');
+          // Snapshot and approval share the import transaction and revision guard.
+          // No window in which a later edit could be approved on the user's behalf.
+          for (const ep of afterRows.filter(ep => document.episodes.some(wanted => wanted.number === ep.number))) {
+            const scenes = await tx.scene.findMany({ where: { episodeId: ep.id }, orderBy: { order: 'asc' }, include: { shots: { orderBy: { order: 'asc' } }, links: true } });
+            const structuredJson = JSON.parse(JSON.stringify({ schemaVersion: '1.0', episodeId: ep.id, scenes }));
+            const latest = await tx.scriptVersion.findFirst({ where: { episodeId: ep.id }, orderBy: { versionNo: 'desc' } });
+            const version = latest?.status === 'APPROVED' && isDeepStrictEqual(latest.structuredJson, structuredJson) ? latest
+              : await tx.scriptVersion.create({ data: { episodeId: ep.id, versionNo: (latest?.versionNo || 0) + 1,
+                  markdown: scenes.map(scene => `## ${scene.title}\n${String((scene.content as Record<string, unknown>)?.action || '')}`).join('\n\n'),
+                  structuredJson, status: 'APPROVED', parentVersionId: latest?.id } });
+            approvedVersions.push({ episodeId: ep.id, number: ep.number, versionId: version.id, versionNo: version.versionNo });
+          }
+        }
+        return { projectId, applied: changes.length, mode, revision: scriptRevision(episodesAfter), staleShots: changedShotIds.size,
+          ...(approve ? { status: 'APPROVED', approvedVersions } : {}),
           assetMapping: { enabled: !!autoMapAssets, scenesMapped: mapping.scenesMapped, shotsMapped: mapping.shotsMapped, unresolved: mapping.warnings.slice(0, 100), unresolvedCount: mapping.warnings.length, shotsWithoutImages: mapping.shotsWithoutImages.length, shotsWithoutImagesSample: mapping.shotsWithoutImages.slice(0, 100) } };
       }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, timeout: 120000 });
     } catch (error) {
