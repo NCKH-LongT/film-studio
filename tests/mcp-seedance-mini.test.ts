@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { seedanceMiniModel, seedanceMiniRequest, type SeedanceMiniPack } from '../apps/mcp-server/src/seedance-mini';
 
 const pack: SeedanceMiniPack = {
-  projectId: 'film-one', shotId: 'shot-one', providerModel: seedanceMiniModel,
+  projectId: 'film-one', shotId: 'shot-one', providerModel: seedanceMiniModel, scriptVersionId: 'script-one',
   prompt: 'Camera follows the character through the rain', durationSec: 5, aspectRatio: '16:9',
   submissionImageIds: ['approved-one', 'approved-two'], availableImageIds: ['approved-one', 'approved-two', 'approved-three'],
   maxReferenceImages: 9, missingPrerequisites: [], providerConfigured: true, paidEnabled: true,
@@ -24,6 +24,7 @@ describe('Liêm Studio Seedance 2.0 Mini handoff', () => {
     expect(() => seedanceMiniRequest(pack, { ...input, projectId: 'film-two' })).toThrow('không thuộc project');
     expect(() => seedanceMiniRequest({ ...pack, missingPrerequisites: ['kịch bản đã duyệt'] }, input)).toThrow('chưa sẵn sàng');
     expect(() => seedanceMiniRequest(pack, { ...input, imageVersionIds: ['foreign-image'] })).toThrow('ảnh đã duyệt');
+    expect(() => seedanceMiniRequest(pack, { ...input, expectedScriptVersionId: 'script-two' })).toThrow('Kịch bản shot đã đổi');
     expect(() => seedanceMiniRequest({ ...pack, providerConfigured: false }, input)).toThrow('API key');
     expect(() => seedanceMiniRequest({ ...pack, paidEnabled: false }, input)).toThrow('chưa được bật');
   });

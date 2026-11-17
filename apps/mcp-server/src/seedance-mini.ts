@@ -4,6 +4,7 @@ export type SeedanceMiniPack = {
   projectId: string;
   shotId: string;
   providerModel: string;
+  scriptVersionId?: string | null;
   prompt: string;
   durationSec: number;
   aspectRatio: string;
@@ -20,6 +21,7 @@ export type SeedanceMiniInput = {
   shotId: string;
   idempotencyKey: string;
   confirmPaid: true;
+  expectedScriptVersionId?: string;
   prompt?: string;
   imageVersionIds?: string[];
   durationSec?: number;
@@ -31,6 +33,7 @@ export type SeedanceMiniInput = {
 export function seedanceMiniRequest(pack: SeedanceMiniPack, input: SeedanceMiniInput) {
   if (pack.projectId !== input.projectId || pack.shotId !== input.shotId) throw new Error('Shot không thuộc project đã chọn');
   if (pack.providerModel !== seedanceMiniModel) throw new Error('Gói prompt không dùng Seedance 2.0 Mini');
+  if (input.expectedScriptVersionId && pack.scriptVersionId !== input.expectedScriptVersionId) throw new Error('Kịch bản shot đã đổi sau khi chuẩn bị prompt; đọc lại gói shot trước khi tạo video');
   if (pack.missingPrerequisites.length) throw new Error(`Shot chưa sẵn sàng: ${pack.missingPrerequisites.join(', ')}`);
   if (!pack.providerConfigured) throw new Error('BytePlus API key hoặc model Seedance 2.0 Mini chưa được cấu hình');
   if (!pack.paidEnabled) throw new Error('Provider trả phí chưa được bật');
