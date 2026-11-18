@@ -3,9 +3,10 @@ import { useCallback, useEffect, useState } from 'react';
 
 type Take = { id: string; status: string; createdAt: string };
 
-export function VideoPanel({ shotId, canReview, canEdit, onApproved }: { shotId: string; canReview: boolean; canEdit: boolean; onApproved: () => Promise<void> }) {
+export function VideoPanel({ shotId, initialPrompt, canReview, canEdit, onApproved }: { shotId: string; initialPrompt: string; canReview: boolean; canEdit: boolean; onApproved: () => Promise<void> }) {
   const [takes, setTakes] = useState<Take[]>([]);
-  const [prompt, setPrompt] = useState('A cinematic shot with consistent character and lighting.');
+  const [editedPrompt, setEditedPrompt] = useState<string | null>(null);
+  const prompt = editedPrompt ?? initialPrompt;
   const [duration, setDuration] = useState(5);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -54,7 +55,7 @@ export function VideoPanel({ shotId, canReview, canEdit, onApproved }: { shotId:
 
   return <div className="video-panel">
     <h4>Video takes</h4>
-    {canEdit && <><p className="muted">Mock clips verify the full production flow without a paid provider.</p><div className="inline-form"><input aria-label="Video prompt" value={prompt} onChange={event => setPrompt(event.target.value)} /><select aria-label="Duration" value={duration} onChange={event => setDuration(Number(event.target.value))}>{[3, 5, 7, 10].map(seconds => <option key={seconds} value={seconds}>{seconds}s</option>)}</select><button className="primary" disabled={busy || !prompt} onClick={() => void generate()}>Generate mock take</button></div></>}
+    {canEdit && <><p className="muted">Mock clips verify the full production flow without a paid provider.</p><div className="inline-form"><textarea aria-label="Video prompt" rows={3} value={prompt} onChange={event => setEditedPrompt(event.target.value)} /><select aria-label="Duration" value={duration} onChange={event => setDuration(Number(event.target.value))}>{[3, 5, 7, 10].map(seconds => <option key={seconds} value={seconds}>{seconds}s</option>)}</select><button className="primary" disabled={busy || !prompt.trim()} onClick={() => void generate()}>Generate mock take</button></div></>}
     {status && <p className="muted" role="status">{status}</p>}
     {error && <p className="error" role="alert">{error}</p>}
     {takes.map(take => <div className={`take-card${take.status === 'REJECTED' ? ' no-media' : ''}`} key={take.id}>
