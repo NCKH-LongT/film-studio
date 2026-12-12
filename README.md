@@ -1,23 +1,25 @@
 # AI Film Studio
 
-Bản thử nghiệm cục bộ cho quy trình làm phim bằng AI: từ brief, kịch bản, chia tập/cảnh, tạo và duyệt asset, đến công việc sản xuất và xuất MP4. Chế độ mock giúp nghiên cứu luồng mà không cần gọi dịch vụ AI trả phí. [Trạng thái triển khai](docs/IMPLEMENTATION_STATUS.md) phân biệt chức năng đã có với phần còn cần phát triển; các đặc tả gốc nằm trong [`docs`](docs).
+**Language: [English](README.md) · [Tiếng Việt](README.vi.md)**
 
-**Duy trì bởi [NCKH-LongT](https://github.com/NCKH-LongT) · [truonglongkt2021](https://github.com/truonglongkt2021).** Bản hiện tại chia sẻ cho nghiên cứu phi thương mại theo [PolyForm Noncommercial 1.0.0](LICENSE).
+A local pilot for an AI-assisted film production workflow: briefs, screenplay planning, reviewed image assets, production tasks, mock generation and MP4 export. Mock mode lets you study the workflow without paid AI calls. The original specifications are in [`docs`](docs), and [implementation status](docs/IMPLEMENTATION_STATUS.md) records what works and what still needs development.
 
-## Tổng quan
+Maintained by [NCKH-LongT](https://github.com/NCKH-LongT) and [truonglongkt2021](https://github.com/truonglongkt2021). The current project-owned code and documentation are shared for noncommercial study and research under [PolyForm Noncommercial 1.0.0](LICENSE).
 
-| Thành phần | Vai trò |
+## At a glance
+
+| Component | Responsibility |
 | --- | --- |
-| `apps/web` | Giao diện dự án, kịch bản, thư viện asset và AI Studio |
-| `apps/api` | API, phân quyền, quy trình duyệt và dữ liệu |
-| `apps/ai-worker`, `apps/media-worker`, `apps/render-worker` | Công việc AI, media và kết xuất |
-| `apps/mcp-server`, `apps/local-bridge` | Tích hợp MCP và thư mục làm việc cục bộ |
-| `packages` | Schema và thư viện dùng chung |
-| `docs` | Hướng dẫn, kiến trúc, trạng thái và ảnh chụp giao diện |
+| `apps/web` | Project, screenplay, asset library and AI Studio UI |
+| `apps/api` | API, permissions, review workflows and persistence |
+| `apps/ai-worker`, `apps/media-worker`, `apps/render-worker` | AI jobs, media jobs and rendering |
+| `apps/mcp-server`, `apps/local-bridge` | MCP integration and local-folder bridge |
+| `packages` | Shared schemas and libraries |
+| `docs` | Guides, architecture, status and screenshots |
 
-**Xem giao diện:** [Dashboard](docs/screenshots/01-dashboard.png) · [Script Studio](docs/screenshots/03-script-studio.png) · [AI Studio](docs/screenshots/04-ai-studio.png).
+**Screenshots:** [Dashboard](docs/screenshots/01-dashboard.png) · [Script Studio](docs/screenshots/03-script-studio.png) · [AI Studio](docs/screenshots/04-ai-studio.png).
 
-> Đây là local pilot. Các dịch vụ bên ngoài như OpenAI, Gemini, Google Drive, Firebase, BytePlus và nhà cung cấp video chỉ hoạt động khi được cấu hình và có thể phát sinh phí. Đừng đưa khóa hoặc media riêng tư vào Git.
+> This is a local pilot. External services such as OpenAI, Gemini, Google Drive, Firebase, BytePlus and video providers need separate configuration and may incur charges. Keep keys and private media out of Git.
 
 ## Requirements
 
@@ -104,8 +106,8 @@ These are cold snapshots of the PostgreSQL, Redis and object-store Compose volum
 - [Google Drive asset import](docs/DRIVE_ASSET_IMPORT.md)
 - [Firebase image storage and ChatGPT Work upload](docs/FIREBASE_IMAGE_WORKFLOW.md)
 - [Job monitor and temporary Redis logs](docs/JOB_MONITOR.md)
-- [Bộ prompt ảnh theo mã và cảnh](docs/IMAGE_PROMPT_CATALOG.md)
-- [Nhập kịch bản và bộ prompt ảnh thành bản đồ sản xuất](docs/PRODUCTION_TWO_FILE_IMPORT.md)
+- [Image prompt catalog](docs/IMAGE_PROMPT_CATALOG.md)
+- [Script and prompt import into the production map](docs/PRODUCTION_TWO_FILE_IMPORT.md)
 - [BytePlus-style script workflow (Vietnamese)](docs/BYTEPLUS_SCRIPT_WORKFLOW.md)
 - [Implementation roadmap](docs/IMPLEMENTATION_ROADMAP.md)
 - [Current status and gaps](docs/IMPLEMENTATION_STATUS.md)
@@ -125,7 +127,7 @@ OAuth clients with `film:review` can use `film_import_approved_episodes` to impo
 Asset catalog versions now include `sourceItemId` and `sha256` so clients can reconcile an image approval after a lost response against the actual reviewed Inbox item. This adds no provider calls or billing.
 
 
-## License and contribution
+## License and contributions
 
 Original project code and documentation in the current version are available under [PolyForm Noncommercial 1.0.0](LICENSE) for noncommercial study, research, testing, modification and distribution. Commercial use requires a separate agreement with the rights holder via [NCKH-LongT](https://github.com/NCKH-LongT). This is a source-available license, not OSI open source. Earlier copies distributed under Apache 2.0 retain the rights granted to those copies; changing this repository's license does not revoke them. Third-party packages, APIs, prompts, sample material and other assets keep their own terms.
 
