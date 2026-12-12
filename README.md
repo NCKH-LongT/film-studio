@@ -1,6 +1,23 @@
 # AI Film Studio
 
-Local pilot for film briefs, in-app AI story/image drafts, asset intake, screenplay planning, mock generation and MP4 export. The original specifications remain in [`docs`](docs); [implementation status](docs/IMPLEMENTATION_STATUS.md) records what works and what still needs development.
+Bản thử nghiệm cục bộ cho quy trình làm phim bằng AI: từ brief, kịch bản, chia tập/cảnh, tạo và duyệt asset, đến công việc sản xuất và xuất MP4. Chế độ mock giúp nghiên cứu luồng mà không cần gọi dịch vụ AI trả phí. [Trạng thái triển khai](docs/IMPLEMENTATION_STATUS.md) phân biệt chức năng đã có với phần còn cần phát triển; các đặc tả gốc nằm trong [`docs`](docs).
+
+**Duy trì bởi [NCKH-LongT](https://github.com/NCKH-LongT) · [truonglongkt2021](https://github.com/truonglongkt2021).** Bản hiện tại chia sẻ cho nghiên cứu phi thương mại theo [PolyForm Noncommercial 1.0.0](LICENSE).
+
+## Tổng quan
+
+| Thành phần | Vai trò |
+| --- | --- |
+| `apps/web` | Giao diện dự án, kịch bản, thư viện asset và AI Studio |
+| `apps/api` | API, phân quyền, quy trình duyệt và dữ liệu |
+| `apps/ai-worker`, `apps/media-worker`, `apps/render-worker` | Công việc AI, media và kết xuất |
+| `apps/mcp-server`, `apps/local-bridge` | Tích hợp MCP và thư mục làm việc cục bộ |
+| `packages` | Schema và thư viện dùng chung |
+| `docs` | Hướng dẫn, kiến trúc, trạng thái và ảnh chụp giao diện |
+
+**Xem giao diện:** [Dashboard](docs/screenshots/01-dashboard.png) · [Script Studio](docs/screenshots/03-script-studio.png) · [AI Studio](docs/screenshots/04-ai-studio.png).
+
+> Đây là local pilot. Các dịch vụ bên ngoài như OpenAI, Gemini, Google Drive, Firebase, BytePlus và nhà cung cấp video chỉ hoạt động khi được cấu hình và có thể phát sinh phí. Đừng đưa khóa hoặc media riêng tư vào Git.
 
 ## Requirements
 
@@ -106,3 +123,10 @@ Keep API keys, `.env`, personal media and backups out of Git. Paid provider call
 OAuth clients with `film:review` can use `film_import_approved_episodes` to import and approve the exact reviewed script in one serializable transaction. It uses the script-transfer document and `baseRevision`, requires project REVIEWER permission, rejects partial/changed episode contents and automatic image mapping, and returns immutable `approvedVersions`. Identical retries reuse an existing version. Ordinary imports remain drafts. Deploy API and MCP together; Liêm Studio queues the approval and waits for the receipt before dependent media generation.
 
 Asset catalog versions now include `sourceItemId` and `sha256` so clients can reconcile an image approval after a lost response against the actual reviewed Inbox item. This adds no provider calls or billing.
+
+
+## License and contribution
+
+Original project code and documentation in the current version are available under [PolyForm Noncommercial 1.0.0](LICENSE) for noncommercial study, research, testing, modification and distribution. Commercial use requires a separate agreement with the rights holder via [NCKH-LongT](https://github.com/NCKH-LongT). This is a source-available license, not OSI open source. Earlier copies distributed under Apache 2.0 retain the rights granted to those copies; changing this repository's license does not revoke them. Third-party packages, APIs, prompts, sample material and other assets keep their own terms.
+
+Issues and pull requests for reproducible bugs, documentation and mock-mode improvements are welcome. Run `pnpm check` before proposing code changes. Do not submit credentials, personal media or private project data; report security concerns privately to the maintainers via GitHub.
